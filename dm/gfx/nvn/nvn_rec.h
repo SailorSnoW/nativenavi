@@ -381,6 +381,8 @@ static void rx_commit(int cur, DmCommitFB *own, uint64_t ubc) {
         id<MTL4CommandBuffer> qb[RX_PEND_MAX + 1];
         for (int i = 0; i < nb; i++) qb[i] = bl[(NSUInteger)i];
         pthread_mutex_lock(&g_res_commit_mu);
+        uint64_t at = bp_now();   // after any replay-ahead hold: the queue wait starts here
+        for (id fb in fbs) if (fb != NSNull.null) gpu_tag_commit(fb, at);
         [g_q4 commit:qb count:(NSUInteger)nb options:o];
         rx_mark_locked();
         pthread_mutex_unlock(&g_res_commit_mu);
@@ -864,6 +866,7 @@ static void rec_commit(id cb, DmCommitFB *fb, int end) {
     ubc_wait(ubc_head());
     id<MTL4CommandBuffer> buffers[] = {cb};
     MTL4CommitOptions *o = commit_opts(fb);
+    gpu_tag_commit(fb, bp_now());
     if (o) [g_q4 commit:buffers count:1 options:o];
     else [g_q4 commit:buffers count:1];
     rx_mark();

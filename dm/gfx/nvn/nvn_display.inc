@@ -177,6 +177,8 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
         pthread_mutex_unlock(&g_pq_mu);
     }
     [g_present_alloc4[alloc_i] reset];
+    uint64_t hold_v = atomic_load(&g_present_hold_v);
+    if (hold_v && g_present_hold) [g_q4 waitForEvent:g_present_hold value:hold_v];
     [g_q4 waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
@@ -186,7 +188,9 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     int fx_kind = kind == PRESENT_METALFX;
     cb_end(cb, drs);
     MTL4CommitOptions *o = [MTL4CommitOptions new];
+    __block double committed = 0;   // CACurrentMediaTime right before the commit: the GPU times' base
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        if (!f.error && gpu_time_valid(f.GPUStartTime, f.GPUEndTime) && f.GPUStartTime >= committed) nvn_queue_history_put(&g_present_history, ticket, (f.GPUStartTime - committed) * 1e3);
         if (f.error) { MLOG("[RED] display command buffer error: %s", f.error.description.UTF8String); gpu_lost_check(f.error, "display"); }
         if (latch_ts > 0 && f.GPUEndTime > latch_ts) atomic_fetch_add(&g_link_latch_late_gpu, 1);
         pthread_mutex_lock(&g_pq_mu);
@@ -199,6 +203,7 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     }];
     id<MTL4CommandBuffer> buffers[] = {cb};
     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+    committed = CACurrentMediaTime();
     [g_q4 commit:buffers count:1 options:o];
     if (target_ts > 0) {
         static double leads[300], e2e[300];   // e2e: game enqueue -> system-scheduled present

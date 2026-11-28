@@ -146,7 +146,7 @@ static void sub_cut(void) {
         if (k < SEG_CLK_N) sc->cm[sc->ncm++] = (uint16_t)k;
     }
     cbs_list *cbs = cbs_take(); uint64_t cbs_fence = g_fence + 1; cbs_fly_put(cbs_fence, cbs);
-    DmCommitFB *o = [DmCommitFB new];
+    DmCommitFB *o = [DmCommitFB new]; o->gpu_tag = f + 1;
     atomic_fetch_add(&g_seg_inflight, 1);
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> cb) {
         atomic_fetch_sub(&g_seg_inflight, 1);

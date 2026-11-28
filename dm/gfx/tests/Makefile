@@ -94,7 +94,7 @@ pygpu_%:
 check_py_gpu: $(addprefix pygpu_,$(basename $(notdir $(PY_GPU))))
 # What scripts/test.py asks: the run list, the Python files above, and the tests it runs one at a time. SERIAL_TESTS measure time against the display, the GPU or a
 # sleeping thread (presents, the display link, pacing, pipeline compile waits): beside other tests on the GPU their timings are another machine's
-SERIAL_TESTS = t_link_latch_cb t_link_ticks t_present_snap t_present_crop t_present_alloc t_present_rescue t_perf_order t_gpu_timing t_counter_clock t_pso_stall t_pso_race \
+SERIAL_TESTS = t_link_latch_cb t_link_ticks t_present_snap t_present_crop t_present_alloc t_present_probes t_present_rescue t_perf_order t_gpu_timing t_counter_clock t_pso_stall t_pso_race \
 	t_pso_look_wait t_pso_bg_look t_upload_idle t_thermal t_pace t_fstep t_ubc_wait t_wait_event t_pool_stats t_alias_takeover
 print-run:
 	@echo $(RUN_TESTS)
@@ -376,6 +376,12 @@ t_present_alloc: t_present_alloc.m $(MTL_T_DEP)
 .PHONY: check_t_present_alloc
 check_t_present_alloc: t_present_alloc
 	MTL_DEBUG_LAYER=1 ./t_present_alloc
+t_present_probes: t_present_probes.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_present_probes.m $(MTL_T_OBJ) $(FW)
+.PHONY: check_t_present_probes
+check_t_present_probes: t_present_probes
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./t_present_probes
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_present_probes
 # A GPU whose access macOS revoked (DM_TEST_GPU_LOST, set by the test): the front end told once, the game's waits released, presents stopped
 t_gpu_lost: t_gpu_lost.m t_gpu_lost_front.c $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_gpu_lost.m t_gpu_lost_front.c $(MTL_T_OBJ) $(FW)

@@ -507,6 +507,7 @@ int mtl_link_tick(uint64_t n, double *target, double *lead_ms, int *ticks, doubl
     *target = e.target; *lead_ms = e.lead_ms; *ticks = e.ticks; *gap_ms = e.gap_ms;
     return 1;
 }
+int mtl_present_queue_ms(uint64_t n, double *ms) { return nvn_queue_history_get(&g_present_history, n, ms); }
 static _Atomic uint64_t g_drawable_ns;
 uint64_t mtl_drawable_ns_take(void) { return atomic_exchange(&g_drawable_ns, 0); }
 // CoreGraphics' display modes: thread-safe, read on the game thread
@@ -519,6 +520,13 @@ int mtl_display_hz(void) {
 }
 static _Atomic uint64_t g_present_stall_ns;   // unit tests only
 void mtl_present_test_stall(uint64_t ns) { g_present_stall_ns = ns; }
+// unit tests only: a drawable the display has not released yet; set between presents only
+static id<MTLSharedEvent> g_present_hold;
+static _Atomic uint64_t g_present_hold_v;
+void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v) {
+    if (!ev) { atomic_store(&g_present_hold_v, 0); g_present_hold = nil; return; }
+    g_present_hold = ev; atomic_store(&g_present_hold_v, v);
+}
 static void present_pipeline(MTLPixelFormat format) {
     if (!g_blit_pso || g_blit_fmt != format) {
         NSError *e = nil;

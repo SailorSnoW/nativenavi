@@ -392,10 +392,12 @@ static void ws_report(uint64_t frame, uint64_t frames) {
 static _Atomic uint64_t g_sub_cmt;   // with no encode thread, the last committed (mtl_sub_commit)
 static _Atomic int g_seg_inflight;
 static int cut_busy_limit(void);     // 0 unbounded, 1 GPU-idle (default), N bounded depth
-// kept as blocks: several merged submissions' feedback can ride on one commit
-@interface DmCommitFB : NSObject { @public NSMutableArray *blocks; }
+// kept as blocks: several merged submissions' feedback can ride on one commit. gpu_tag: the frame its GPU time counts for, + 1 (0 = none; gpu_tag_commit)
+@interface DmCommitFB : NSObject { @public NSMutableArray *blocks; uint64_t gpu_tag; }
 - (void)addFeedbackHandler:(void (^)(id<MTL4CommitFeedback>))b;
 @end
+static uint64_t bp_now(void);
+static void gpu_tag_commit(DmCommitFB *fb, uint64_t t);
 @implementation DmCommitFB
 - (instancetype)init { if ((self = [super init])) blocks = [NSMutableArray array]; return self; }
 - (void)addFeedbackHandler:(void (^)(id<MTL4CommitFeedback>))b { [blocks addObject:[b copy]]; }
