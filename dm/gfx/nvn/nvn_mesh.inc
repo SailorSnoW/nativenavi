@@ -129,7 +129,8 @@ static void mesh_scratch_bind(id<MTL4RenderCommandEncoder> en) {
     if (over) RED_ONCE(173, "mesh scratch: %u mesh groups found none of the %u slices free and drew nothing (dmsh_abi.h DMSH_MESH_SCRATCH_*: the GPU ran more groups at once than the pool was sized for)", over, head[DMSH_MESH_SCRATCH_MASK] + 1);
     enc_r_vbuf(en, DMSH_MESH_SCRATCH_SLOT, gpu);
 }
-static void mtk_encode(id<MTL4RenderCommandEncoder> en) {
+// 0: binding the task or mesh stage ended the pass (a texture upgrade), nothing drawn
+static int mtk_encode(id<MTL4RenderCommandEncoder> en) {
     NvShader *ts = g_mtk.ts, *ms = g_mtk.ms;
     [en setArgumentTable:g_vt atStages:MTLRenderStageMesh];
     if (ms->rf.mesh_spill) mesh_scratch_bind(en);
@@ -143,16 +144,19 @@ static void mtk_encode(id<MTL4RenderCommandEncoder> en) {
     }
     [en setArgumentTable:g_ot atStages:MTLRenderStageObject];
     if (ts) { args_dirty(3); encode_args(en, ts, 3, 0); }
+    if (g_enc != en) return 0;
     za_check(draw_gpu, "object table slot", DMSH_MESH_DRAW_SLOT);
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ot, draw_gpu, DMSH_MESH_DRAW_SLOT);
     else [g_ot setAddress:draw_gpu atIndex:DMSH_MESH_DRAW_SLOT];
     args_dirty(4); encode_args(en, ms, 4, 1);
+    if (g_enc != en) return 0;
     // no task: object threadgroups are blocks of DMSH_MESH_GRID workgroups
     MTLSize to = MTLSizeMake(ts ? ts->mesh_threads : 1, 1, 1), tm = MTLSizeMake(ms->mesh_threads, 1, 1);
     if (g_mtk.ind) {
         za_check(g_mtk.ind, "indirect mesh draw record", -1);
         [en drawMeshThreadgroupsWithIndirectBuffer:g_mtk.ind + (ts ? 0 : 16) threadsPerObjectThreadgroup:to threadsPerMeshThreadgroup:tm];
     } else [en drawMeshThreadgroups:MTLSizeMake(ts ? g_mtk.count : (g_mtk.count + DMSH_MESH_GRID - 1) / DMSH_MESH_GRID, 1, 1) threadsPerObjectThreadgroup:to threadsPerMeshThreadgroup:tm];
+    return 1;
 }
 // NVN's indirect record is {count, first}, Metal's {x, y, z}: mdx_run converts it on the GPU before the pass (a CPU read would wait for the GPU).
 static void mesh_tasks_draw(const p_draw *dw) {

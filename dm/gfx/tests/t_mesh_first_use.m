@@ -1,7 +1,8 @@
 // Native DrawMeshTasks has no fallback when its pipeline is missing. Its very first
 // submission must draw, including task payloads and programs with no fragment stage.
 // A mesh shader with no task draws more workgroups than Metal's mesh grid holds (DMSH_MESH_GRID) through its object
-// function's blocks (dmsh_meshstage.py main0_o), directly and indirectly: every workgroup draws its own pixel once.
+// function's blocks (dmsh_meshstage.py main0_o), directly and indirectly: every workgroup draws its own pixel once. A binding of the mesh stage that ends the pass (a texture remade
+// with the format-view usage) draws in the next pass.
 #define nvn_game_fps nvn_game_fps_mtl_default
 #include "../nvn/nvn_mtl.m"
 #undef nvn_game_fps
@@ -45,6 +46,10 @@ int main(void) { @autoreleasepool {
         "  m.set_vertex(0, V{float4(c.x - 0.25f * dx, c.y + 0.25f * dy, z, 1)}); m.set_vertex(1, V{float4(c.x + 0.75f * dx, c.y + 0.25f * dy, z, 1)});\n"
         "  m.set_vertex(2, V{float4(c.x - 0.25f * dx, c.y - 0.75f * dy, z, 1)}); m.set_index(0,0); m.set_index(1,1); m.set_index(2,2); m.set_primitive_count(1); }\n"
         "[[mesh]] void tasked(Mesh m, const object_data Payload& p [[payload]], uint tid [[thread_index_in_threadgroup]]) { if (!tid) triangle(m, p.first); }\n"
+        // its argument block at buffer 0 holds texture slot 0, read so that the binding stays (the texture holds zeros)
+        "struct TexArgs { texture2d<uint> t [[id(0)]]; };\n"
+        "[[mesh]] void textured(Mesh m, const object_data Block& b [[payload]], constant TexArgs& a [[buffer(0)]], uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {\n"
+        "  if (!tid) triangle(m, b.first + tg + (a.t.read(uint2(0)).x == 0x7fffffffu ? 1u : 0u)); }\n"
         "vertex float4 vertex_only(uint vid [[vertex_id]]) { const float2 p[] = {float2(-1,-1),float2(3,-1),float2(-1,3)}; return float4(p[vid % 3], float(vid / 3 + 1) * 0.125f, 1); }\n"
         "fragment float4 color() { return float4(0,1,0,1); }\n"
         options:nil error:&error];
@@ -146,6 +151,42 @@ int main(void) { @autoreleasepool {
             res_remove(pixels);
         }
         P(nvnQueueFinish)(&queue); mtl_drain(); mtl_tex_release(&bc); mtl_tex_release(&bd); P(nvnMemoryPoolFinalize)(&rp); free(rec);
+    }
+    // A mesh stage's texture whose view needs a format view: binding it remakes the texture (tex_upgrade_pfv), and its copy ends the pass. The draw is encoded again in the next pass,
+    // not on the ended encoder
+    {
+        enum { TID = 40 };
+        NvShader *tx = shader(library, @"textured", 4); tx->mesh_kind = 2; tx->mesh_notask = 1; tx->mesh_threads = 32; tx->mesh_obj = ms->mesh_obj;
+        tx->ae = [tx->fn newArgumentEncoderWithBufferIndex:0]; require(tx->ae != nil, "the textured mesh function has an argument block"); tx->arg_len = tx->ae.encodedLength;
+        tx->rf.nb = 1; tx->rf.b[0] = (nvn_rbind){.kind = NVN_RB_TEX, .reg = 0, .aid = 0, .dtt = MTLTextureType2D, .dpf = NVN_DPF_UINT};
+        prog_t tp = {0}; NvProg *tpp = [NvProg new]; tpp->sh[4] = tx; tpp->sh[1] = fs;
+        tp.magic = MAGIC('P','R','O','G'); tp.serial = nvn_new_serial(); serial_put(tp.serial, tpp);
+        tex_t img = {.magic = MAGIC('T','E','X',0), .serial = nvn_new_serial()};
+        img.d = (nvn_texdesc){.target = NVN_TEXTURE_TARGET_2D, .format = NVN_FORMAT_R32F, .width = 4, .height = 4, .depth = 1, .levels = 1, .samples = 1};
+        nvn_tex_layout(&img.d, &img.L); mtl_tex_init(&img);
+        id<MTLTexture> made = tex_mtl(&img); require(made && !made.buffer && !(made.usage & MTLTextureUsagePixelFormatView), "an R32F texture with no format-view usage and storage of its own");
+        view_t uview = {0}; uview.set_format = 1; uview.format = NVN_FORMAT_R32UI; mtl_reg_tex(TID, &img, &uview);
+        printf("mesh only, a texture remade while its stage binds\n");
+        P(nvnCommandBufferBeginRecording)(&command);
+        P(nvnCommandBufferSetRenderTargets)(&command, 1, colors, NULL, (const NVNtexture *)&depth, NULL);
+        P(nvnCommandBufferSetViewports)(&command, 0, 1, viewport); P(nvnCommandBufferSetScissor)(&command, 0, 0, W, H);
+        P(nvnCommandBufferSetDepthRange)(&command, 0, 1); P(nvnCommandBufferBindDepthStencilState)(&command, &ds);
+        P(nvnCommandBufferClearDepthStencil)(&command, 1, 1, 0, 0); P(nvnCommandBufferClearColor)(&command, 0, blue, 15);
+        P(nvnCommandBufferBindProgram)(&command, (const NVNprogram *)&tp, 0xc3);
+        P(nvnCommandBufferBindTexture)(&command, 7, 0, (NVNtextureHandle)TID);   // NVN's mesh stage
+        draw(&command, 1, 1);
+        NVNcommandHandle handle = P(nvnCommandBufferEndRecording)(&command);
+        P(nvnQueueSubmitCommands)(&queue, 1, &handle); P(nvnQueueFinish)(&queue);
+        CHECK(tex_mtl(&img) != made && (tex_mtl(&img).usage & MTLTextureUsagePixelFormatView), "binding the mesh stage remade the texture with the format-view usage");
+        id<MTLBuffer> pixels = [g_dev newBufferWithLength:W * H * 8 options:MTLResourceStorageModeShared]; res_add(pixels);
+        mtl_sub_begin();
+        enc_b_copy_texture_buffer(blit(), tex_mtl(&depth), 0, 0, MTLOriginMake(0,0,0), MTLSizeMake(W,H,1), pixels, 0, W * 4, W * H * 4);
+        enc_b_copy_texture_buffer(blit(), tex_mtl(&color), 0, 0, MTLOriginMake(0,0,0), MTLSizeMake(W,H,1), pixels, W * H * 4, W * 4, W * H * 4);
+        require(mtl_wait(mtl_sub_commit(), 5000000000ull), "readback finishes"); CHECK(!mtl_last_commit_error(), "Metal reports no execution error");
+        const float *z = pixels.contents; const uint8_t green[] = {0, 255, 0, 255}; int good = 1;
+        for (int i = 0; i < W * H; i++) good &= z[i] == 0.125f && !memcmp((const uint8_t *)pixels.contents + W * H * 4 + i * 4, green, 4);
+        CHECK(good, "the draw whose binding ended its pass draws in the next pass");
+        res_remove(pixels); mtl_reg_tex(TID, NULL, NULL); mtl_tex_release(&img);
     }
     P(nvnQueueFinish)(&queue); mtl_drain();
     P(nvnCommandBufferFinalize)(&command); mtl_tex_release(&color); mtl_tex_release(&depth);

@@ -337,6 +337,12 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     if (dw && dw->prim == DM_PRIM_MESH_TASKS) mesh_tasks_draw(dw); else draw_(dw, di);
     cp_end(5, start);
 }
+// a binding ended the draw's pass: encoded once more, in the next one
+static void draw_again(const p_draw *dw, const p_draw_idx *di) {
+    static int again; if (again) { RED_ONCE(130, "binding a draw's arguments ended its render pass twice; draw skipped"); return; }
+    PD("M %llu binding the draw's arguments ended the render pass (texture upgrade); encoded again", g_stat_pass);
+    again = 1; draw(dw, di); again = 0;
+}
 static void draw_(const p_draw *dw, const p_draw_idx *di) {
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);   // c0 + 0x644 of the stages that read the driver segment
     if (passdump()) { NvProg *p = g_mtk_raster ? g_mtk_raster : S.prog ? prog_get(S.prog) : nil;
@@ -503,11 +509,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     // Binding a view can upgrade its texture through blit(), which ends the pass: the fragment stage is then bound in the next pass only, and drawing on the ended encoder crashes in the driver.
     if (pr->sh[0]) encode_args(en, pr->sh[0], pr->sh[0]->stage == 4 ? 4 : 0, 1);
     if (g_enc == en && pr->sh[1] && !S.rast_discard) encode_args(en, pr->sh[1], 1, 0);
-    if (g_enc != en) {
-        static int again; if (again) { RED_ONCE(130, "binding a draw's arguments ended its render pass twice; draw skipped"); return; }
-        PD("M %llu binding the draw's arguments ended the render pass (texture upgrade); encoded again", g_stat_pass);
-        again = 1; draw(dw, di); again = 0; return;
-    }
+    if (g_enc != en) { draw_again(dw, di); return; }
     // encode_args does not know the draw's map
     if (pr->sh[1] && !S.rast_discard) {
         NvShader *fs = pr->sh[1];
@@ -591,7 +593,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     udc_note_draw(pr, raster_mask);
     swrite_note(pr); order_note(pr);
     if (g_fsp_pass) { fsp_encode(en, mp, dw, di); if (g_fsm_na) fsm_run(en); rp_end(); return; }
-    if (g_mtk.on) { mtk_encode(en); return; }
+    if (g_mtk.on) { if (!mtk_encode(en)) draw_again(dw, di); return; }
     if (g_wl.on) { wl_encode(en); return; }
     // a draw of 0 primitives is not encoded: Metal's validation aborts on a zero count
     if ((dw && dw->ind) || (di && di->ind)) {   // NVN's records have the layouts of MTLDraw(Indexed)PrimitivesIndirectArguments
