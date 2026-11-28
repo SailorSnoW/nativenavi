@@ -3,7 +3,8 @@
 # A container may hold no base game; the selected update is then taken as the whole game (NO_BASE; docs/reference/packing.md, "A NUP with complete standalone updates").
 # Writes under the build folder: extract/v<version>/ExeFS/, RomFS.img (straight from the container), control.nacp, icon.jpg; aoc/<index>.img per DLC (DM_AOC_DIR).
 # An update's RomFS is packed on its own, never laid over the base: a NUP's update holds the patched RomFS.
-# Usage: pack_nup.py <game.nup> [--version N] [--work-dir DIR]   (exit 1 on error)
+# --verify checks every file against its size and SHA-256 in one read and writes nothing: every damaged file is listed, where a build stops at the first.
+# Usage: pack_nup.py <game.nup> [--version N] [--work-dir DIR] [--verify]   (exit 1 on error)
 import argparse, hashlib, mmap, os, shutil, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dm/tools'))
@@ -167,6 +168,23 @@ class Nup:
         class Buf(bytearray):
             write = bytearray.extend
         b = Buf(); self.copy(i, b); return bytes(b)
+
+
+class Sink:
+    """copy()'s out when the content is only checked: it keeps nothing"""
+    def write(self, b): return len(b)
+
+
+def verify(n, say=print):
+    """Every file against its size and SHA-256, writing nothing (--verify). Reports each damaged file and goes on, so one pass lists them all; returns how many."""
+    if zstd is None and any(f[5] for f in n.files):
+        raise Error('checking a NUP needs the zstd module: compression.zstd (Python 3.14+) or pip install backports.zstd')
+    sink, bad = Sink(), 0
+    for i in range(len(n.files)):
+        try: n.copy(i, sink)
+        except Error as e: say(f'[RED] {e}'); bad += 1
+        if (i + 1) % 50000 == 0: say(f'  {i + 1:,} of {len(n.files):,} files checked, {bad} damaged')
+    return bad
 
 
 def program_id(npdm, where):   # the META header is 0x80 bytes; the ACI0 it names follows it, 0x18 bytes at least, within the file
@@ -378,10 +396,18 @@ def main():
     ap.add_argument('nup', type=Path, help='the .nup file')
     ap.add_argument('--version', type=int, help='the update version to pack (default: the newest in the container; 0 = the base game)')
     ap.add_argument('--work-dir', type=Path, help='the build folder (default: <folder of the .nup>/<title ID>_build)')
+    ap.add_argument('--verify', action='store_true', help='check every file in the container against its size and SHA-256, write nothing, and list the damaged ones (exit 1 if any)')
     a = ap.parse_args()
     path = a.nup.resolve()
     try:
         with Nup(path) as n:
+            if a.verify:
+                def say(s): print(s, flush=True)
+                say(f'{path.name}: {len(n.files):,} files, {sum(f[1] for f in n.files) / 2**30:.2f} GB')
+                bad = verify(n, say)
+                if bad: sys.exit(f'[RED] {bad} of {len(n.files):,} files are damaged')
+                say(f'all {len(n.files):,} files match their size and SHA-256')
+                return
             app, base, vers, dlc = scan(n)
             ver = a.version if a.version is not None else max(vers, default=0)
             if ver and ver not in vers: raise Error(f'no update {ver} in {path.name} (have: {", ".join(map(str, sorted(vers))) or "none"})')
