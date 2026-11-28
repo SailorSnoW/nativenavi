@@ -1,6 +1,7 @@
 // Production RGBA16F array uploads: compare every component bit, including
 // half-float NaN payloads, across mips, faces, reuploads and spare reuse.
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -24,7 +25,7 @@ static void run(int target,unsigned width,unsigned height,unsigned layers,unsign
             unsigned w=MAX(width>>l,1u),h=MAX(height>>l,1u);size_t n=(size_t)w*h*8;uint16_t *p=(uint16_t*)(expected+off);
             for(unsigned i=0;i<n/2;i++)p[i]=(uint16_t)(i*137u+a*29u+l*7919u+round*83u);
             if(n>=8){p[0]=0x7e01;p[1]=0x7c00;p[2]=0xfc00;p[3]=0x8000;}
-            CHECK("reference swizzle succeeds",!nvn_swizzle(&t.d,l,a,p,w*8,t.mem));off+=n;
+            CHECK("reference swizzle succeeds",!t_swizzle(&t.d,l,a,p,w*8,t.mem));off+=n;
         }
         uint64_t uploads=g_direct_uploads,dispatches=g_direct_dispatches;mtl_sub_begin();id<MTLTexture> image=tex_mtl(&t);CHECK("texture resolves",image!=nil);finish();
         int fast=direct&&!(source_offset&7)&&nvn_deswz_gpu_direct_supported(&t.d);CHECK("direct upload selected only when eligible",g_direct_uploads-uploads==(uint64_t)fast);CHECK("one dispatch per mip across all faces",g_direct_dispatches-dispatches==(fast?levels:0));

@@ -7,6 +7,7 @@
 // through its own type's table is not bridged elsewhere. One view per table type: a table stands while nothing is registered, so its view of an ID stays when a table of a
 // third type takes the ID
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -32,7 +33,7 @@ static void fill(const tex_t *t, uint8_t v) {   // layer y holds v + 8 * y
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     unsigned z = t->d.target == NVN_TEXTURE_TARGET_3D ? t->d.depth : 1;
     size_t pitch = (size_t)((t->d.width + bw - 1) / bw) * bpb, rows = (t->d.height + bh - 1) / bh; uint8_t *lin = malloc(pitch * rows * z);
-    for (unsigned y = 0; y < layers_of(t); y++) { memset(lin, v + 8 * (int)y, pitch * rows * z); if (nvn_swizzle(&t->d, 0, y, lin, pitch, t->mem)) abort(); }
+    for (unsigned y = 0; y < layers_of(t); y++) { memset(lin, v + 8 * (int)y, pitch * rows * z); if (t_swizzle(&t->d, 0, y, lin, pitch, t->mem)) abort(); }
     free(lin);
 }
 // What a shader reads through element i of a table declared as an array of want (texture2d_array: layer, texture2d, texturecube: face by direction), as a pool shader would

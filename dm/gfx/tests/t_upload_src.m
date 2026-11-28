@@ -6,6 +6,7 @@
 // copy is committed before the upload batch that reads it), including a destination accessed before the copy in that submission. A CPU upload waits for the copy before reading
 // its storage; a queue event keeps the copy pending until after the lookup starts. DM_NVN_COPY_CUT=0 fails the same-submission checks
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -30,7 +31,7 @@ static void make(upl *u, uint8_t *pool_mem, pool_t *pool, size_t off, unsigned w
     uint32_t *p = (uint32_t *)u->ref;
     for (size_t i = 0; i < u->bytes / 4; i++) p[i] = (uint32_t)(i * 2654435761u + seed * 40503u);
     dm_guest_write_prepare(u->t.mem, u->t.L.size);
-    CHECK("reference swizzle succeeds", !nvn_swizzle(&u->t.d, 0, 0, u->ref, w * 4, u->t.mem));
+    CHECK("reference swizzle succeeds", !t_swizzle(&u->t.d, 0, 0, u->ref, w * 4, u->t.mem));
 }
 
 static int same_texels(id<MTLTexture> tex, const upl *u) {

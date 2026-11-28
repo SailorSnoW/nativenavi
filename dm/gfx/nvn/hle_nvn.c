@@ -3493,20 +3493,12 @@ NVN(nvnCommandBufferTiledDownsampleTextureView, void, NVNcommandBuffer *c, const
 }
 
 // WriteTexels: only the region's bytes are written, by block-linear address (games may call it once per texel), after write protection is lifted and the range
-// marked dirty. −1 out of range or unsupported: the whole-level path. slice: a 3D level's depth slice, 0 otherwise
+// marked dirty. −1, with nothing written, for a region outside the image or a texture whose storage is not block-linear. slice: a 3D level's depth slice, 0 otherwise
 static int write_region_bl(const tex_t *t, unsigned level, unsigned layer, unsigned slice, const NVNcopyRegion *r, const uint8_t *src, size_t row, int bw, int bh, int bpb) {
-    uint32_t row_bytes, rows, slices, gbpb; uint64_t base; unsigned th, td;
-    if (nvn_deswizzle_geom(&t->d, level, layer, &row_bytes, &rows, &slices, &base, &th, &td, &gbpb) || (int)gbpb != bpb || r->xoffset < 0 || r->yoffset < 0 || slice >= slices) return -1;
-    uint32_t x0 = (uint32_t)(r->xoffset / bw) * (uint32_t)bpb, y0 = (uint32_t)(r->yoffset / bh);
+    if (r->xoffset < 0 || r->yoffset < 0 || r->width < 0 || r->height < 0) return -1;
     size_t wb = (size_t)((r->width + bw - 1) / bw) * (size_t)bpb, hb = (size_t)((r->height + bh - 1) / bh);
-    if (x0 + wb > row_bytes || y0 + hb > rows) return -1;
-    uint32_t lb = nvn_tex_level_gobs(&t->d, level) * 64; if (lb < row_bytes) lb = row_bytes;   // the row as laid out (padded in tiled levels)
-    for (size_t y = 0; y < hb; y++)
-        for (size_t x = 0; x < wb;) {   // 16-byte runs are contiguous within a GOB
-            uint32_t bx = x0 + (uint32_t)x; size_t n = 16 - bx % 16; if (n > wb - x) n = wb - x;
-            memcpy(t->mem + base + nvn_bl_offset(bx, y0 + (uint32_t)y, slice, lb, rows, th, td, nvn_gob_order(&t->d)), src + y * row + x, n); x += n;
-        }
-    return 0;
+    if (!wb || !hb) return 0;
+    return nvn_swizzle_region(&t->d, level, layer, slice, (uint32_t)(r->xoffset / bw) * (uint32_t)bpb, (uint32_t)(r->yoffset / bh), wb, hb, src, (hb - 1) * row + wb, row, t->mem, t->L.size);
 }
 // a 3D region steps through its one layer's depth slices (a view's layers do not apply, as in the Metal copy), others through layers from the view's first
 static void region_image(const tex_t *t, unsigned layer0, const NVNcopyRegion *r, int z, unsigned *layer, unsigned *slice) {
@@ -3518,8 +3510,8 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (!bpb) { ONCE_LOG("[RED] WriteTexels: unknown format %#x", t->d.format); return; }
     unsigned level = v && v->set_levels ? (unsigned)v->base_level : 0, layer0 = v && v->set_layers ? (unsigned)v->min_layer : 0;
-    int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, nz = r->depth ? r->depth : 1;
-    // a linear texture is one 2D level of rows of its stride: the block-linear writes refuse it, and the whole-level path would drop the write
+    int nz = r->depth ? r->depth : 1;
+    // a linear texture is one 2D level of rows of its stride, which the block-linear write refuses
     if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) {
         size_t srow = tex_linear_row(t), wb = (size_t)r->width * (size_t)bpb, hb = (size_t)r->height, x0 = (size_t)r->xoffset * (size_t)bpb, y0 = (size_t)r->yoffset, row0 = row ? row : wb;
         if (t->d.target != NVN_TEXTURE_TARGET_2D || level || layer0 || r->zoffset || nz != 1 || bw != 1 || bh != 1 || r->xoffset < 0 || r->yoffset < 0 || r->width < 0 || r->height < 0
@@ -3533,34 +3525,22 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
         mtl_tex_linear_cpu_written(t);
         return;
     }
-    {
-        size_t wb0 = (size_t)((r->width + bw - 1) / bw) * bpb, row0 = row ? row : wb0, img0 = img ? img : row0 * (size_t)((r->height + bh - 1) / bh);
-        dm_guest_write_prepare(t->mem, t->L.size);
-        int ok = 1;
-        for (int z = 0; z < nz && ok; z++) { unsigned layer, slice; region_image(t, layer0, r, z, &layer, &slice); ok = !write_region_bl(t, level, layer, slice, r, src + (size_t)z * img0, row0, bw, bh, bpb); }
-        if (ok) { mtl_tex_cpu_written(t); return; }
-    }
-    uint32_t lw = t->d.width >> level ? t->d.width >> level : 1, lh = t->d.height >> level ? t->d.height >> level : 1, lz = is3d ? (t->d.depth >> level ? t->d.depth >> level : 1) : 1;
-    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
-    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)(r->height + bh - 1) / bh;
+    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb;
     if (!row) row = wb;
-    if (!img) img = row * hb;
-    uint8_t *lin = malloc(lp * lr * lz); if (!lin) die("WriteTexels allocation failed");
+    if (!img) img = row * (size_t)((r->height + bh - 1) / bh);
     dm_guest_write_prepare(t->mem, t->L.size);
-    // the whole 2D level overwritten: no need to decode the old content
-    int whole = !is3d && !r->xoffset && !r->yoffset && (uint32_t)r->width == lw && (uint32_t)r->height == lh;
-    for (int z = 0; z < nz; z++) {
-        unsigned layer = is3d ? 0 : layer0 + (unsigned)(r->zoffset + z);
-        if (((is3d && z == 0) || !is3d) && !whole) if (nvn_deswizzle(&t->d, level, layer, t->mem, lin, lp)) { ONCE_LOG("[RED] WriteTexels deswizzle failed (format %#x target %d)", t->d.format, t->d.target); free(lin); return; }
-        uint8_t *dst = lin + (is3d ? (size_t)(r->zoffset + z) * lp * lr : 0) + (size_t)(r->yoffset / bh) * lp + (size_t)(r->xoffset / bw) * bpb;
-        for (size_t y = 0; y < hb; y++) memcpy(dst + y * lp, src + (size_t)z * img + y * row, wb);
-        if ((!is3d || z == nz - 1) && nvn_swizzle(&t->d, level, layer, lin, lp, t->mem)) {
-            static int once; if (!once++) LOG("[RED] WriteTexels swizzle failed (format %#x target %d flags %#x): not written", t->d.format, t->d.target, t->d.flags);
-            free(lin); return;
-        }
+    int z = 0;
+    for (; z < nz; z++) {
+        unsigned layer, slice; region_image(t, layer0, r, z, &layer, &slice);
+        if (write_region_bl(t, level, layer, slice, r, src + (size_t)z * img, row, bw, bh, bpb)) break;
     }
-    free(lin);
-    mtl_tex_cpu_written(t);
+    if (z) mtl_tex_cpu_written(t);
+    // an image is written whole or not at all (docs/reference/nvn-objects.md#block-linear-copies-took-no-buffer-lengths)
+    if (z < nz) {
+        static int once; if (!once++) LOG("[RED] WriteTexels outside the texture's images, or into storage that is not block-linear (%ux%ux%u format %#x target %d flags %#x samples %d levels %u; level %u layer %u, "
+                                          "region %d,%d,%d %dx%dx%d): image %d of the region and those after it not written",
+                                          t->d.width, t->d.height, t->d.depth, t->d.format, t->d.target, t->d.flags, t->d.samples, t->d.levels, level, layer0, r->xoffset, r->yoffset, r->zoffset, r->width, r->height, nz, z);
+    }
 }
 NVN(nvnTextureWriteTexels, void, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r, const void *src) { write_texels(CTX(t), (const view_t *)v, r, src, 0, 0); }
 // strides in bytes, 0 = tightly packed

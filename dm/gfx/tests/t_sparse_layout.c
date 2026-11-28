@@ -40,17 +40,17 @@ int main(void) {
         for (uint32_t y = 0; ok && y < tc[c].layers; y++) for (int l = 0; ok && l < (int)d.levels; l++) {
             uint32_t w = d.width >> l ? d.width >> l : 1, h = d.height >> l ? d.height >> l : 1; size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
             uint8_t *whole = malloc(pitch * rows), *part = malloc(pitch * rows);
-            ok = !nvn_deswizzle(&d, (unsigned)l, y, st, whole, pitch);
+            ok = !nvn_deswizzle(&d, (unsigned)l, y, st, L.size, whole, pitch * rows, pitch);
             if (l < nt) {   // each tile from its own 64 KB, into its place
                 uint32_t tx_n = (w + tw - 1) / tw, ty_n = (h + th - 1) / th; size_t tp = (size_t)(tw / bw) * bpb; uint8_t tile[0x10000], lin[0x10000];
                 for (uint32_t ty = 0; ok && ty < ty_n; ty++) for (uint32_t tx = 0; ok && tx < tx_n; tx++) {
                     memcpy(tile, st + y * L.layer_size + nvn_tex_level_offset(&d, (unsigned)l) + ((uint64_t)ty * tx_n + tx) * 0x10000, 0x10000);
-                    uint32_t wb, nr; ok = !nvn_deswizzle_tile(&d, (unsigned)l, tx, ty, tile, lin, tp, &wb, &nr) && wb && nr;
+                    uint32_t wb, nr; ok = !nvn_deswizzle_tile(&d, (unsigned)l, tx, ty, tile, sizeof tile, lin, sizeof lin, tp, &wb, &nr) && wb && nr;
                     for (uint32_t r = 0; ok && r < nr; r++) memcpy(part + (size_t)(ty * (th / bh) + r) * pitch + (size_t)tx * tp, lin + (size_t)r * tp, wb);
                 }
             } else {   // the tail from its own bytes
                 uint64_t at = y * L.layer_size + nvn_tex_level_offset(&d, (unsigned)nt);
-                ok = ok && !nvn_deswizzle_from(&d, (unsigned)l, y, st + at, at, part, pitch);
+                ok = ok && !nvn_deswizzle_from(&d, (unsigned)l, y, st + at, L.size - at, at, part, pitch * rows, pitch);
             }
             ok = ok && !memcmp(whole, part, pitch * rows);
             free(whole); free(part);
@@ -59,7 +59,7 @@ int main(void) {
         g_n++; if (!ok) g_fail++;
         printf("%ux%ux%u format %#x %s GOB order: %d tiled levels of %ux%u, tiles and tail decode as the whole %s\n", d.width, d.height, tc[c].layers, d.format, g2 ? "Switch 2" : "X1", nt, tw, th, ok ? "✓" : "✗");
     }
-    // Sparse 3D textures take the standard 3D tile (sparse_tile_h3, sparse_tile_d3). A game may map fixed tile indices of each 16-slice slab, BC1 and BC6H alike: those tiles
+    // Sparse 3D textures take the standard 3D tile (tex.rs sparse_tile_3d). A game may map fixed tile indices of each 16-slice slab, BC1 and BC6H alike: those tiles
     // must be one and the same box of texels in both formats, and exactly that box, in exactly that slab
     static const struct { int format; uint64_t size; uint32_t tw, per_slab, ntiles, tiles[12]; } vol[] = {
         {0x42, 0x1700000, 128, 16, 6, {5, 6, 7, 9, 10, 11}},   // BC1: 4x4 tiles a slab
@@ -73,7 +73,7 @@ int main(void) {
         uint32_t slab = 15; uint8_t *st = calloc(1, L.size);
         for (uint32_t i = 0; i < vol[c].ntiles; i++) memset(st + ((uint64_t)slab * vol[c].per_slab + vol[c].tiles[i]) * 0x10000, 0xff, 0x10000);
         size_t pitch = (size_t)(512 / bw) * bpb; uint32_t rows = 256 / bh; uint8_t *lin = calloc(1, pitch * rows * 368);
-        ok = !nvn_deswizzle(&d, 0, 0, st, lin, pitch) && ok;
+        ok = !nvn_deswizzle(&d, 0, 0, st, L.size, lin, pitch * rows * 368, pitch) && ok;
         uint64_t wrong = 0;
         for (uint32_t z = 0; z < 368; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < 512u / bw; x++) {
             int want = z >= slab * 16 && z < (slab + 1) * 16 && y * bh >= 64 && y * bh < 192 && x * bw >= 128;

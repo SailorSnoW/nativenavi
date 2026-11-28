@@ -1,6 +1,7 @@
 // Channel mapping of registered textures (tex_by_id): the descriptor's swizzle composed with the format's own mapping, read back from the GPU through the production lookup.
 // The RGB565 family's red / blue swap and RGBA4's reversal are for uploaded textures only; a texture Metal cleared reads as cleared, and an image slot gets a writable view without the mapping (img_fit)
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 uint64_t g_t0_ns;
 int dm_guest_as_contains(uintptr_t address) { (void)address; return 0; }
 void *front_metal_layer(void) { return NULL; }
@@ -119,7 +120,7 @@ static void init_fill_case(int tid, int format, int pool_flags) {
     nvn_tex_layout(&t.d, &t.L); t.mem = calloc(1, t.L.size); t.pool = &pool; pool.mem = t.mem; pool.size = t.L.size;
     int b565 = format == NVN_FORMAT_RGB565 || format == NVN_FORMAT_BGR565, rgba4 = format == NVN_FORMAT_RGBA4;
     uint16_t pixels[2] = {rgba4 ? 0x8421 : b565 ? 0x001f : 0x801f, rgba4 ? 0x0f00 : b565 ? 0xf800 : 0x7c00}, kept[2] = {0};   // red, then blue (alpha 1 / 0 where the format has it); RGBA4's first texel has four different nibbles
-    CHECK(nvn_swizzle(&t.d, 0, 0, pixels, 4, t.mem) == 0, "guest texels swizzled");
+    CHECK(t_swizzle(&t.d, 0, 0, pixels, 4, t.mem) == 0, "guest texels swizzled");
     g_sub_thread = pthread_self(); atomic_store(&g_sub_thread_set, 1);
     id<MTLTexture> base = [g_dev newTextureWithDescriptor:tex_desc(&t, 0)];
     CHECK(tex_init_fill(&t, base), "initial fill from the pool");
@@ -142,7 +143,7 @@ static void init_fill_case(int tid, int format, int pool_flags) {
     CHECK(p && command.status == MTLCommandBufferStatusCompleted, "partial render completed");
     want[0] = want[2] = 0; want[1] = want[3] = 1;   // texel 0 drawn green, texel 1 as uploaded
     read_check(tid, view, want, 0.001f);
-    CHECK(nvn_deswizzle(&t.d, 0, 0, t.mem, kept, 4) == 0 && !memcmp(kept, pixels, 4), "guest storage keeps the guest's bits");
+    CHECK(t_deswizzle(&t.d, 0, 0, t.mem, kept, 4) == 0 && !memcmp(kept, pixels, 4), "guest storage keeps the guest's bits");
     free(t.mem);
 }
 // Sample an NVN red view of a depth attachment. Level 0 differs from level 1; writes to the selected level must remain visible after the view is cached.

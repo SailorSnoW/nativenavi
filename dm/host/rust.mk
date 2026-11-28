@@ -1,5 +1,5 @@
-# The host's Rust code (dm/host/rust; docs/development.md, "Rust in the host"): one no_std static library that dm/host/Makefile and dm/host/tests/Makefile link
-# ($(RS_LIB)), built by cargo with the Rust rust-toolchain.toml pins, from no crate outside the repository (--locked --offline). The rule runs cargo every time (FORCE):
+# The host's Rust code (dm/host/rust; docs/development.md, "Rust in the host"): one no_std static library that dm/host/Makefile and the test Makefiles (dm/host/tests,
+# dm/gfx/tests, dm/gfx/tex/tests) link ($(RS_LIB)), built by cargo with the Rust rust-toolchain.toml pins, from no crate outside the repository (--locked --offline). The rule runs cargo every time (FORCE):
 # cargo knows what the library depends on, the toolchain included, and leaves an up-to-date library untouched, so nothing that links it is made again
 RS_HOST := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 include $(RS_HOST)/../mac/min_os.mk

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int checks, fails;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("  ✗ "); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -28,7 +29,7 @@ static void roundtrip(const char *tag, int target, int fmt, uint32_t w, uint32_t
     for (unsigned y = 0; y < L.layers; y++) for (unsigned l = 0; l < levels; l++) {
         uint32_t rb, rows, sl; dims(&d, l, &rb, &rows, &sl);
         size_t n = (size_t)rb * rows * sl; ref[y][l] = malloc(n); for (size_t i = 0; i < n; i++) ref[y][l][i] = rnd();
-        CHECK(!nvn_swizzle(&d, l, y, ref[y][l], rb, st), "%s write failed layer %u level %u", tag, y, l);
+        CHECK(!nvn_swizzle(&d, l, y, ref[y][l], n, rb, st, L.size), "%s write failed layer %u level %u", tag, y, l);
     }
     int guard_ok = 1; for (size_t i = 0; i < guard; i++) guard_ok &= st[L.size + i] == 0xAB;
     CHECK(guard_ok, "%s wrote past the end of storage (out of bounds)", tag);
@@ -36,7 +37,7 @@ static void roundtrip(const char *tag, int target, int fmt, uint32_t w, uint32_t
     for (unsigned y = 0; y < L.layers; y++) for (unsigned l = 0; l < levels; l++) {
         uint32_t rb, rows, sl; dims(&d, l, &rb, &rows, &sl);
         size_t n = (size_t)rb * rows * sl; uint8_t *out = malloc(n);
-        CHECK(!nvn_deswizzle(&d, l, y, st, out, rb), "%s decode failed", tag);
+        CHECK(!nvn_deswizzle(&d, l, y, st, L.size, out, n, rb), "%s decode failed", tag);
         if (memcmp(out, ref[y][l], n)) { ok = 0; printf("  ✗ %s layer %u level %u round trip differs\n", tag, y, l); }
         bytes += n; free(out); free(ref[y][l]);
     }
@@ -45,7 +46,7 @@ static void roundtrip(const char *tag, int target, int fmt, uint32_t w, uint32_t
     free(st);
 }
 
-// Compare both copy directions against byte addresses, independently of move()'s segment arithmetic.
+// Compare both copy directions against byte addresses, independently of the copies' piece arithmetic (dm/host/rust/src/swizzle.rs).
 // Comparing all storage bytes and padded rows also checks that tails leave unrelated data untouched.
 static void differential(const nvn_texdesc *d, unsigned level, unsigned layer) {
     uint32_t rb, rows, slices, bpb; uint64_t base; unsigned th, td;
@@ -58,20 +59,30 @@ static void differential(const nvn_texdesc *d, unsigned level, unsigned layer) {
     memset(linear, 0xAB, nlin + 32); memset(out, 0xAB, nlin + 32);
     uint32_t lb = nvn_tex_level_gobs(d, level) * 64;
     if (lb < rb) lb = rb;
-    for (uint32_t z = 0; z < slices; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < rb; x++)
-        linear[((size_t)z * rows + y) * pitch + x] = storage[base + nvn_bl_offset(x, y, z, lb, rows, th, td, nvn_gob_order(d))];
-    CHECK(!nvn_deswizzle(d, level, layer, storage, out, pitch) && !memcmp(linear, out, nlin + 32),
+    size_t end = 0, need = nlin ? nlin - pitch + rb : 0;   // the image's last byte in the storage and in the rows, one past
+    for (uint32_t z = 0; z < slices; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < rb; x++) {
+        size_t at = base + nvn_bl_offset(x, y, z, lb, rows, th, td, nvn_gob_order(d));
+        linear[((size_t)z * rows + y) * pitch + x] = storage[at];
+        if (end <= at) end = at + 1;
+    }
+    CHECK(!nvn_deswizzle(d, level, layer, storage, end, out, need, pitch) && !memcmp(linear, out, nlin + 32),
           "D read differs target %d format %#x flags %#x mip %u layer %u", d->target, d->format, d->flags, level, layer);
     for (size_t i = 0; i < nlin; i++) linear[i] = rnd();
     memcpy(expected, storage, nst);
     for (uint32_t z = 0; z < slices; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < rb; x++)
         expected[base + nvn_bl_offset(x, y, z, lb, rows, th, td, nvn_gob_order(d))] = linear[((size_t)z * rows + y) * pitch + x];
-    CHECK(!nvn_swizzle(d, level, layer, linear, pitch, storage) && !memcmp(storage, expected, nst),
+    CHECK(!nvn_swizzle(d, level, layer, linear, need, pitch, storage, end) && !memcmp(storage, expected, nst),
           "D write differs target %d format %#x flags %#x mip %u layer %u", d->target, d->format, d->flags, level, layer);
-    CHECK(nvn_swizzle(d, level, layer, linear, rb - 1, storage) == -1 && !memcmp(storage, expected, nst),
+    CHECK(nvn_swizzle(d, level, layer, linear, nlin, rb - 1, storage, L.size) == -1 && !memcmp(storage, expected, nst),
           "D short source pitch accepted");
-    CHECK(nvn_deswizzle(d, level, layer, storage, out, rb - 1) == -1,
+    CHECK(nvn_deswizzle(d, level, layer, storage, L.size, out, nlin, rb - 1) == -1,
           "D short destination pitch accepted");
+    // one byte less of either buffer than the image takes is refused whole, in both directions
+    memset(out, 0xAB, nlin + 32); memset(linear, 0xAB, nlin + 32);
+    CHECK(end && need && nvn_deswizzle(d, level, layer, storage, end - 1, out, nlin, pitch) == -1 && nvn_deswizzle(d, level, layer, storage, L.size, out, need - 1, pitch) == -1
+          && !memcmp(out, linear, nlin + 32), "D read of a short buffer: target %d format %#x flags %#x mip %u layer %u", d->target, d->format, d->flags, level, layer);
+    CHECK(end && need && nvn_swizzle(d, level, layer, linear, nlin, pitch, storage, end - 1) == -1 && nvn_swizzle(d, level, layer, linear, need - 1, pitch, storage, L.size) == -1
+          && !memcmp(storage, expected, nst), "D write of a short buffer: target %d format %#x flags %#x mip %u layer %u", d->target, d->format, d->flags, level, layer);
     free(storage); free(expected); free(linear); free(out);
 }
 
@@ -112,7 +123,7 @@ int main(void) {
         CHECK(nvn_tex_level_gobs(&d, 0) == 0 && nvn_tex_level_offset(&d, 0) == 0,
               "L linear render target must not have block-linear GOB columns");
         uint8_t storage[2048] = {0}, pixels[1024] = {0};
-        CHECK(nvn_deswizzle(&d, 0, 0, storage, pixels, 64) == -1,
+        CHECK(nvn_deswizzle(&d, 0, 0, storage, sizeof storage, pixels, sizeof pixels, 64) == -1,
               "L linear render target must not be deswizzled");
         d.stride = 0; nvn_tex_layout(&d, &L);
         CHECK(L.size == 2048 && L.align == 128, "L implicit render target stride must align to 128");
@@ -174,10 +185,10 @@ int main(void) {
             lut.gob_order = (uint16_t)order;
             st[3 * 512 + 32] = 0xa1; st[3 * 512 + 64] = 0xb2;
             uint64_t want = 3 * 512 + (order ? 64 : 32);
-            CHECK(!nvn_deswizzle(&lut, 0, 0, st, lin, 64) && lin[3 * 16 * 64 + 16] == (order ? 0xb2 : 0xa1),
+            CHECK(!nvn_deswizzle(&lut, 0, 0, st, L.size, lin, 16 * 16 * 16 * 4, 64) && lin[3 * 16 * 64 + 16] == (order ? 0xb2 : 0xa1),
                   "per-texture read GOB order %d", order);
             memset(st, 0, L.size); memset(lin, 0, 16 * 16 * 16 * 4); lin[3 * 16 * 64 + 16] = 0xc3;
-            CHECK(!nvn_swizzle(&lut, 0, 0, lin, 64, st) && st[want] == 0xc3 && st[3 * 512 + (order ? 32 : 64)] == 0,
+            CHECK(!nvn_swizzle(&lut, 0, 0, lin, 16 * 16 * 16 * 4, 64, st, L.size) && st[want] == 0xc3 && st[3 * 512 + (order ? 32 : 64)] == 0,
                   "per-texture write GOB order %d", order);
         }
         free(st); free(lin);
@@ -200,7 +211,7 @@ int main(void) {
         };
         uint8_t *st = calloc(L.size, 1), *lin = calloc(128 * 16 * 20, 1);
         for (unsigned i = 0; i < 4; i++) for (int k = 0; k < 4; k++) st[V[i].addr + k] = (uint8_t)(0x10 * (i + 1) + k + 1);
-        CHECK(!nvn_deswizzle(&d, 0, 0, st, lin, 128), "E deswizzle failed");
+        CHECK(!nvn_deswizzle(&d, 0, 0, st, L.size, lin, 128 * 16 * 20, 128), "E deswizzle failed");
         for (unsigned i = 0; i < 4; i++) {
             const uint8_t *p = lin + ((size_t)V[i].z * 16 + V[i].y) * 128 + V[i].x * 4; int ok = 1;
             for (int k = 0; k < 4; k++) ok &= p[k] == (uint8_t)(0x10 * (i + 1) + k + 1);
@@ -235,7 +246,7 @@ int main(void) {
         static const uint64_t addr[2][3] = {{13936,4196,131068}, {14960,2148,131068}};
         uint8_t *st = calloc(L.size, 1), *lin = calloc(131072, 1);
         for (unsigned i = 0; i < 3; i++) for (unsigned k = 0; k < 4; k++) st[addr[c][i] + k] = (uint8_t)(i * 16 + k + 1);
-        CHECK(!nvn_deswizzle(&d, 0, 0, st, lin, 128), "E packaged deswizzle failed");
+        CHECK(!nvn_deswizzle(&d, 0, 0, st, L.size, lin, 131072, 128), "E packaged deswizzle failed");
         for (unsigned i = 0; i < 3; i++) {
             const uint8_t *p = lin + ((size_t)xyz[i][2] * 32 + xyz[i][1]) * 128 + xyz[i][0] * 4;
             int ok = 1; for (unsigned k = 0; k < 4; k++) ok &= p[k] == (uint8_t)(i * 16 + k + 1);
@@ -273,8 +284,16 @@ int main(void) {
             uint32_t rb, rows, sl; dims(&d, c[k].level, &rb, &rows, &sl);
             int bw, bh, bpb = nvn_fmt_bpb(d.format, &bw, &bh); uint32_t bx = rb / (uint32_t)bpb, nx = bx / c[k].step, ny = rows / c[k].step;
             uint8_t *lin = malloc((size_t)rb * rows), *got = malloc((size_t)nx * ny * (size_t)bpb + 16); memset(got + (size_t)nx * ny * (size_t)bpb, 0xAB, 16);
-            CHECK(!nvn_deswizzle(&d, c[k].level, c[k].layer, st, lin, rb), "P case %u decode failed", k);
-            CHECK(!nvn_deswizzle_pick(&d, c[k].level, c[k].layer, st, c[k].step, got, nx, ny), "P case %u pick failed", k);
+            CHECK(!nvn_deswizzle(&d, c[k].level, c[k].layer, st, L.size, lin, (size_t)rb * rows, rb), "P case %u decode failed", k);
+            size_t ngot = (size_t)nx * ny * (size_t)bpb;
+            CHECK(!nvn_deswizzle_pick(&d, c[k].level, c[k].layer, st, L.size, 0, c[k].step, got, ngot, nx, ny), "P case %u pick failed", k);
+            // the level's own bytes onward are enough (a sparse texture's levels gathered apart); a buffer one block short is refused
+            uint64_t at = c[k].layer * L.layer_size + nvn_tex_level_offset(&d, c[k].level);
+            uint8_t *again = malloc(ngot);
+            CHECK(!nvn_deswizzle_pick(&d, c[k].level, c[k].layer, st + at, L.size - at, at, c[k].step, again, ngot, nx, ny) && !memcmp(again, got, ngot)
+                  && nvn_deswizzle_pick(&d, c[k].level, c[k].layer, st, L.size, at + 1, c[k].step, again, ngot, nx, ny) == -1
+                  && nvn_deswizzle_pick(&d, c[k].level, c[k].layer, st, L.size, 0, c[k].step, again, ngot - 1, nx, ny) == -1, "P case %u pick from the level's own bytes", k);
+            free(again);
             int ok = 1;
             for (uint32_t j = 0; j < ny; j++) for (uint32_t i = 0; i < nx; i++)
                 ok &= !memcmp(got + ((size_t)j * nx + i) * (size_t)bpb, lin + (size_t)(j * c[k].step + c[k].step / 2) * rb + (size_t)(i * c[k].step + c[k].step / 2) * (size_t)bpb, (size_t)bpb);
@@ -287,8 +306,55 @@ int main(void) {
         uint8_t st[4096] = {0}, out[64];
         nvn_texdesc rgb = {1, 0x19, 0, 0, 8, 8, 1, 1, 0, 0, 0}, vol = {2, 0x25, 0, 0, 8, 8, 4, 1, 0, 0, 0}, ok8 = {1, 0x25, 0, 0, 8, 8, 1, 1, 0, 0, 0};
         int bw, bh; CHECK(nvn_fmt_bpb(0x19, &bw, &bh) == 3, "P format 0x19 (RGB8) is expected to be 3 bytes a texel");
-        CHECK(nvn_deswizzle_pick(&rgb, 0, 0, st, 2, out, 4, 4) == -1 && nvn_deswizzle_pick(&vol, 0, 0, st, 2, out, 4, 4) == -1 && nvn_deswizzle_pick(&ok8, 0, 0, st, 0, out, 4, 4) == -1
-              && !nvn_deswizzle_pick(&ok8, 0, 0, st, 2, out, 4, 4), "P pick refuses a 3-byte block, a 3D texture and step 0, and takes RGBA8");
+        CHECK(nvn_deswizzle_pick(&rgb, 0, 0, st, sizeof st, 0, 2, out, sizeof out, 4, 4) == -1 && nvn_deswizzle_pick(&vol, 0, 0, st, sizeof st, 0, 2, out, sizeof out, 4, 4) == -1
+              && nvn_deswizzle_pick(&ok8, 0, 0, st, sizeof st, 0, 0, out, sizeof out, 4, 4) == -1 && !nvn_deswizzle_pick(&ok8, 0, 0, st, sizeof st, 0, 2, out, sizeof out, 4, 4), "P pick refuses a 3-byte block, a 3D texture and step 0, and takes RGBA8");
+    }
+
+    // ---------- W written pages: the pieces in the host pages a map marks, and the run list nvn_deswizzle.c keeps of them, against the level read whole ----------
+    printf("W written pages (the pieces of marked pages and their runs, against the whole level)\n");
+    {
+        nvn_texdesc d = {1, 0x25, 0, 0, 200, 150, 1, 1, 0, 0, 0};
+        nvn_texlayout L; nvn_tex_layout(&d, &L);
+        uint32_t rb, rows, sl, bpb; uint64_t base; unsigned th, td;
+        CHECK(!nvn_deswizzle_geom(&d, 0, 0, &rb, &rows, &sl, &base, &th, &td, &bpb) && rb == 800 && rows == 150, "W geometry");
+        size_t pg = (size_t)getpagesize(), npg = (L.size + pg - 1) / pg, pitch = rb + 24, nlin = pitch * rows;
+        void *mem; if (posix_memalign(&mem, pg, npg * pg)) abort();
+        uint8_t *st = mem, *whole = malloc(nlin), *part = malloc(nlin), *again = malloc(nlin), *wpg = calloc(npg, 1);
+        for (uint64_t i = 0; i < L.size; i++) st[i] = rnd();
+        CHECK(!nvn_deswizzle(&d, 0, 0, st, L.size, whole, nlin, pitch), "W decode failed");
+        // no map: every piece, one run a row, in a list that grows past its first 64 entries
+        nvn_dwr_t *runs = NULL; unsigned n = 0, cap = 0; uint64_t nb = 0; int ok = 1;
+        memset(part, 0xEE, nlin);
+        CHECK(!nvn_deswizzle_written(&d, 0, 0, st, L.size, 0, NULL, 0, 0, part, nlin, pitch, &runs, &n, &cap, &nb) && n == rows && cap >= n && nb == (uint64_t)rb * rows,
+              "W without a map: %u runs of %llu bytes, expected %u of %llu", n, (unsigned long long)nb, rows, (unsigned long long)rb * rows);
+        for (uint32_t y = 0; y < rows; y++) ok &= runs[y].z == 0 && runs[y].y == y && runs[y].j0 == 0 && runs[y].n == rb / 16 && !memcmp(part + y * pitch, whole + y * pitch, rb);
+        CHECK(ok, "W without a map: a run is not its row, or the rows differ from the level's");
+        // every third page written: a byte is the level's when its piece's first byte lies in a marked page, and untouched otherwise
+        for (size_t i = 0; i < npg; i++) wpg[i] = i % 3 == 0;
+        uint32_t lb = nvn_tex_level_gobs(&d, 0) * 64; if (lb < rb) lb = rb;
+        n = 0; nb = 0; memset(part, 0xEE, nlin);
+        CHECK(!nvn_deswizzle_written(&d, 0, 0, st, L.size, 0, wpg, (uintptr_t)st, (unsigned)npg, part, nlin, pitch, &runs, &n, &cap, &nb), "W with a map failed");
+        uint64_t marked = 0, end = 0; unsigned pieces = 0; ok = 1;
+        for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < rb; x += 16) {
+            uint64_t at = base + nvn_bl_offset(x, y, 0, lb, rows, th, td, 0);
+            int wr = wpg[at / pg];
+            if (end < at + 16) end = at + 16;
+            marked += wr ? 16 : 0;
+            for (int k = 0; k < 16; k++) ok &= part[y * pitch + x + k] == (wr ? whole[y * pitch + x + k] : 0xEE);
+        }
+        for (unsigned r = 0; r < n; r++) pieces += runs[r].n;
+        CHECK(ok && marked && marked < (uint64_t)rb * rows && nb == marked && (uint64_t)pieces * 16 == marked,
+              "W with a map: %llu bytes in %u pieces read, %llu marked", (unsigned long long)nb, pieces, (unsigned long long)marked);
+        memset(again, 0xEE, nlin);
+        CHECK(!nvn_deswizzle_runs_copy(&d, 0, 0, st, L.size, 0, runs, n, again, nlin, pitch) && !memcmp(again, part, nlin), "W the runs copied again differ from the read");
+        // refused whole: a run past the image's rows, and a storage that ends a byte before the image does (the layout's size is past that: it is aligned)
+        nvn_dwr_t bad[2] = {runs[0], {0, rows, 0, 1}}; unsigned n0 = n; ok = 1;
+        memset(again, 0xEE, nlin);
+        CHECK(nvn_deswizzle_runs_copy(&d, 0, 0, st, L.size, 0, bad, 2, again, nlin, pitch) == -1
+              && end <= L.size && nvn_deswizzle_written(&d, 0, 0, st, end - 1, 0, wpg, (uintptr_t)st, (unsigned)npg, again, nlin, pitch, &runs, &n, &cap, &nb) == -1 && n == n0, "W a bad run or a short storage accepted");
+        for (size_t i = 0; i < nlin; i++) ok &= again[i] == 0xEE;
+        CHECK(ok, "W a refused copy wrote rows");
+        free(runs); free(mem); free(whole); free(part); free(again); free(wpg);
     }
 
     printf("%s: %d/%d checks passed\n", fails ? "RED" : "all passed", checks - fails, checks);

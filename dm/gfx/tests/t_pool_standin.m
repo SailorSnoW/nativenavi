@@ -3,6 +3,7 @@
 // does a texture of a type that has no stand-in and an unwritten render target. A read makes the texture and lets the stand-in go, as does another registration.
 // DM_NVN_POOL_STANDIN=0: the dummy everywhere
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -35,7 +36,7 @@ static void fill(const tex_t *t, uint8_t v, int pattern) {
         for (unsigned y = 0; y < (t->d.target == NVN_TEXTURE_TARGET_2D_ARRAY ? t->d.depth : 1); y++) {
             memset(lin, v + (int)l + 8 * (int)y, pitch * rows * z);
             if (pattern && !l) for (size_t r = 0; r < rows; r++) for (size_t i = 0; i < pitch; i++) lin[r * pitch + i] = pat((uint32_t)(i / bpb), (uint32_t)r, (uint32_t)(i % bpb));
-            if (nvn_swizzle(&t->d, l, y, lin, pitch, t->mem)) abort();
+            if (t_swizzle(&t->d, l, y, lin, pitch, t->mem)) abort();
         }
         free(lin);
     }

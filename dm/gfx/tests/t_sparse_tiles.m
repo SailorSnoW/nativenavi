@@ -9,6 +9,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -120,7 +121,7 @@ int main(void) { @autoreleasepool {
     uint32_t *lin[LEVELS]; uint8_t *store = malloc(T->L.size);
     for (unsigned l = 0; l < LEVELS; l++) { unsigned w = MAX((unsigned)W >> l, 1u); lin[l] = malloc((size_t)w * w * 4);
         for (size_t i = 0; i < (size_t)w * w; i++) lin[l][i] = (uint32_t)(i + 1 + (l << 24)) * 2654435761u;
-        CHECK("swizzle", !nvn_swizzle(&T->d, l, 0, lin[l], (size_t)w * 4, store)); }
+        CHECK("swizzle", !t_swizzle(&T->d, l, 0, lin[l], (size_t)w * 4, store)); }
     uint64_t tail = nvn_tex_level_offset(&T->d, (unsigned)nt), tail_n = T->L.layer_size - tail;
 
     id<MTLTexture> m = resolve(&tx);
@@ -170,7 +171,7 @@ int main(void) { @autoreleasepool {
     uint64_t w0 = nvn_dirty_sparse_writes();
     uint32_t *fresh = malloc((size_t)W * W * 4); memcpy(fresh, lin[0], (size_t)W * W * 4);
     for (unsigned y = TW; y < 2 * TW; y++) for (unsigned x = 2 * TW; x < 3 * TW; x++) fresh[(size_t)y * W + x] = x ^ (y << 12);
-    nvn_texdesc one = T->d; uint8_t *st2 = malloc(T->L.size); CHECK("swizzle", !nvn_swizzle(&one, 0, 0, fresh, (size_t)W * 4, st2));
+    nvn_texdesc one = T->d; uint8_t *st2 = malloc(T->L.size); CHECK("swizzle", !t_swizzle(&one, 0, 0, fresh, (size_t)W * 4, st2));
     dm_guest_write_prepare(phys + 2 * TILE, TILE); memcpy(phys + 2 * TILE, st2 + t1 * TILE, TILE);   // as a host write; a game's write faults into the same path
     CHECK("the write shows", nvn_dirty_sparse_writes() != w0);
     atomic_fetch_add(&g_cur_frame, 60); (void)resolve(&tx);
@@ -214,7 +215,7 @@ int main(void) { @autoreleasepool {
     const tex_t *EX = (const tex_t *)&ex; id<MTLTexture> em = resolve(&ex); CHECK("placement sparse too", em.isSparse);
     {   size_t ew = W - TW / 2, eh = 2 * W; uint32_t *el = malloc(ew * eh * 4); uint8_t *es = malloc(EX->L.size);
         for (size_t i = 0; i < ew * eh; i++) el[i] = (uint32_t)(i + 7) * 2654435761u;
-        CHECK("swizzle", !nvn_swizzle(&EX->d, 0, 0, el, ew * 4, es));
+        CHECK("swizzle", !t_swizzle(&EX->d, 0, 0, el, ew * 4, es));
         dm_guest_write_prepare(phys + 12 * TILE, TILE); memcpy(phys + 12 * TILE, es, TILE);
         uint64_t E = 3ull << 30;
         map_at(E + 31 * TILE, TILE, 12 * TILE, 1); (void)resolve(&ex);

@@ -4,8 +4,13 @@ CFLAGS = -O2 -g -Wall -Wextra
 SAN ?=
 O ?=
 CLANG = clang $(SAN)
-$(O)t_tex: t_tex.c ../nvn_deswizzle.c ../nvn_deswizzle.h ../../nvn/nvn_tex.c ../../nvn/nvn_tex.h
-	$(CLANG) $(CFLAGS) -o $@ t_tex.c ../nvn_deswizzle.c ../../nvn/nvn_tex.c -lm
+# The layout and the copies are in the host's Rust library (../../../host/rust.mk: RS_LIB); rs_log.c is its panic line's dm_log
+.DEFAULT_GOAL := $(O)t_tex
+include ../../../host/rust.mk
+.PHONY: FORCE
+FORCE:
+$(O)t_tex: t_tex.c rs_log.c ../nvn_deswizzle.c ../nvn_deswizzle.h ../../nvn/nvn_tex.h $(RS_LIB)
+	$(CLANG) $(CFLAGS) -o $@ t_tex.c rs_log.c ../nvn_deswizzle.c $(RS_LIB) -lm
 $(O)t_fmt_mtl: t_fmt_mtl.m ../nvn_fmt_mtl.c ../nvn_fmt_mtl.h
 	$(CLANG) $(CFLAGS) -fobjc-arc -o $@ t_fmt_mtl.m ../nvn_fmt_mtl.c -framework Metal -framework Foundation
 run: t_tex t_fmt_mtl

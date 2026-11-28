@@ -1,4 +1,5 @@
-// NVN texture storage layout (Tegra X1 block-linear)
+// NVN texture storage layout (Tegra X1 block-linear). The code is in the host's Rust library: dm/host/rust/src/tex.rs, exported by tex_ffi.rs
+// (docs/development.md, "Rust in the host"). A level past the last and a level count of any size are answered: nothing loops on the game's numbers.
 #pragma once
 #include <stdint.h>
 
@@ -14,6 +15,7 @@ typedef struct {
     uint32_t align, layers, bpb;
     unsigned tileH, tileD;                // log2 of the GOB count
 } nvn_texlayout;
+_Static_assert(sizeof(nvn_texdesc) == 40 && sizeof(nvn_texlayout) == 40, "tex.rs TexDesc and TexLayout are these sizes");
 
 void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o);
 uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level);

@@ -56,20 +56,27 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
 }
 static void read_texels_storage(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
-    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (r->height + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = r->yoffset / bh;
     int nz = r->depth ? r->depth : 1, is3d = t->d.target == 2;
+    uint32_t lp, lr, lz, gbpb; uint64_t base; unsigned th, td;
+    // the level's rows, by the layout's own numbers; a 3D region's slices are those of its one layer
+    if (r->xoffset < 0 || r->yoffset < 0 || r->zoffset < 0 || r->width < 0 || r->height < 0 || nz < 0
+        || nvn_deswizzle_geom(&t->d, level, is3d ? 0 : layer0 + (unsigned)r->zoffset, &lp, &lr, &lz, &base, &th, &td, &gbpb)) lp = lr = lz = 0;
+    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (r->height + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = r->yoffset / bh;
+    if (!lz || x0 + wb > lp || y0 + hb > lr || (is3d && (size_t)r->zoffset + (size_t)nz > lz)) {
+        RED_ONCE(17, "ReadTexels of a region outside its level, of a level the texture does not have, or of storage that is not block-linear: not read"); return;
+    }
     // A sparse pool's texture is read through a copy gathered from its page table (unmapped pages as 0): reading unmapped storage directly faults with SIGBUS.
     const uint8_t *mem = t->mem; uint8_t *part = NULL;
     if (t->pool && nvn_sparse_pool(t->pool)) {
         if (!(part = malloc(t->L.size ? t->L.size : 1))) MDIE("sparse texture copy of %llu bytes failed", (unsigned long long)t->L.size);
         nvn_sparse_copy(t->pool, part, (uint64_t)(uintptr_t)t->mem, t->L.size); mem = part;
     }
-    uint32_t lw = MAX(t->d.width >> level, 1u), lh = MAX(t->d.height >> level, 1u), lz = is3d ? MAX(t->d.depth >> level, 1u) : 1;
-    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
-    uint8_t *lin = malloc(lp * lr * lz);
+    size_t lin_n = (size_t)lp * lr * lz;
+    uint8_t *lin = malloc(lin_n ? lin_n : 1);
+    if (!lin) MDIE("ReadTexels copy of %zu bytes failed", lin_n);
     for (int z = 0; z < nz; z++) {
         unsigned layer = is3d ? 0 : layer0 + r->zoffset + z;
-        if ((!is3d || z == 0) && nvn_deswizzle(&t->d, level, layer, mem, lin, lp)) { RED_ONCE(17, "ReadTexels deswizzle failed"); break; }
+        if ((!is3d || z == 0) && nvn_deswizzle(&t->d, level, layer, mem, t->L.size, lin, lin_n, lp)) { RED_ONCE(176, "ReadTexels: the texture's storage does not hold the level: not read"); break; }
         const uint8_t *src = lin + (is3d ? (size_t)(r->zoffset + z) * lp * lr : 0);
         for (size_t y = 0; y < hb; y++) memcpy(dst + z * img + y * row, src + (y0 + y) * lp + x0, wb);
     }

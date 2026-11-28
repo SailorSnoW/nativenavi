@@ -12,6 +12,7 @@ void nvn_present_config(int hz, int display_mode);
 #include <errno.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include "t_swz.h"
 uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }   // Mach absolute time, which Metal's timestamps are on
 static _Atomic uint64_t g_test_focus_in;
 uint64_t dm_focus_in_since(void) { return atomic_load(&g_test_focus_in); }
@@ -1393,7 +1394,7 @@ int main(void) {
         P(nvnTextureBuilderSetDefaults)(&b); P(nvnTextureBuilderSetWidth)(&b, 16); P(nvnTextureBuilderSetHeight)(&b, 8); P(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8);
         P(nvnTextureBuilderSetPackagedTextureLayout)(&b, &lay); P(nvnTextureBuilderSetStorage)(&b, &rp, 0x10000); P(nvnTextureInitialize)(&tb, &b);
         nvn_texdesc dd = ((tex_t *)&tb)->d;
-        if (nvn_swizzle(&dd, 0, 0, lin, 64, rb + 0x10000)) { printf("nvn_swizzle failed\n"); g_fail++; }
+        if (t_swizzle(&dd, 0, 0, lin, 64, rb + 0x10000)) { printf("nvn_swizzle failed\n"); g_fail++; }
         NVNcopyRegion s2 = {3, 2, 0, 9, 5, 1}; uint8_t g2[9 * 5 * 4];
         P(nvnTextureReadTexels)(&tb, NULL, &s2, g2);
         bad = 0; for (int y = 0; y < 5; y++) for (int x = 0; x < 9; x++) for (int c = 0; c < 4; c++) bad += g2[(y * 9 + x) * 4 + c] != PX(x + 3, y + 2, c);
@@ -1459,7 +1460,7 @@ int main(void) {
         nvn_texdesc dd = ((tex_t *)&tw)->d;
         uint8_t lin[16 * 8 * 4], *store = wb_ + 0x10000, *outb = wb_ + 0x20000;
         #define FILLPAT(k) for (int y = 0; y < 8; y++) for (int x = 0; x < 16; x++) for (int c = 0; c < 4; c++) lin[(y * 16 + x) * 4 + c] = (uint8_t)(x * 16 + y + (k) * 3 + c * 41)
-        FILLPAT(0); nvn_swizzle(&dd, 0, 0, lin, 64, store);
+        FILLPAT(0); t_swizzle(&dd, 0, 0, lin, 64, store);
         NVNcopyRegion all = {0, 0, 0, 16, 8, 1};
         #define GPU_READ_EQ(k, name) do { P(nvnCommandBufferBeginRecording)(&cb); P(nvnCommandBufferSetCopyRowStride)(&cb, 0); \
             P(nvnCommandBufferCopyTextureToBuffer)(&cb, &tw, NULL, &all, (NVNbufferAddress)outb, 0); NVNcommandHandle hh = P(nvnCommandBufferEndRecording)(&cb); \
@@ -1467,7 +1468,7 @@ int main(void) {
         uint64_t up0, re0, fa0, pr0, up, re, fa, pr; mtl_pkg_stats(&up0, &re0); nvn_dirty_stats(&fa0, &pr0);
         GPU_READ_EQ(0, "first upload: GPU-side contents = version 0");
         mtl_pkg_stats(&up, &re); EXPECT("first uploads +1", 1, up - up0);
-        FILLPAT(1); nvn_swizzle(&dd, 0, 0, lin, 64, store);
+        FILLPAT(1); t_swizzle(&dd, 0, 0, lin, 64, store);
         nvn_dirty_stats(&fa, &pr); EXPECT("game write triggers ≥ 1 page fault (caught by the hook, no crash)", 1, fa - fa0 >= 1);
         GPU_READ_EQ(1, "after re-upload: GPU-side contents = version 1");
         mtl_pkg_stats(&up, &re); EXPECT("pool contents changed: re-uploads +1", 1, re - re0);
@@ -1476,7 +1477,7 @@ int main(void) {
         char path[1024]; snprintf(path, sizeof path, "%s/t_nvn_rd_XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "."); int fd = mkstemp(path);
         FILLPAT(2); uint8_t tmpst[sizeof lin * 4]; memset(tmpst, 0, sizeof tmpst);
         static uint8_t full[0x10000]; memcpy(full, store, sizeof full);
-        nvn_swizzle(&dd, 0, 0, lin, 64, full); if (write(fd, full, ((tex_t *)&tw)->L.size) < 0) g_fail++;
+        t_swizzle(&dd, 0, 0, lin, 64, full); if (write(fd, full, ((tex_t *)&tw)->L.size) < 0) g_fail++;
         ssize_t r0 = pread(fd, store, ((tex_t *)&tw)->L.size, 0); int e0 = errno;
         EXPECT("without prepare: read() into protected pages returns -1 with EFAULT", 1, r0 == -1 && e0 == EFAULT);
         dm_guest_write_prepare(store, ((tex_t *)&tw)->L.size);
@@ -1498,7 +1499,7 @@ int main(void) {
         P(nvnTextureBuilderSetStorage)(&b, &ep, 0x11000); P(nvnTextureInitialize)(&te, &b);
         nvn_texdesc dd = ((tex_t *)&te)->d;
         uint8_t lin[16 * 8 * 4], *store = eb_ + 0x11000, *outb = eb_ + 0x30000;
-        FILLPAT(5); nvn_swizzle(&dd, 0, 0, lin, 64, store);
+        FILLPAT(5); t_swizzle(&dd, 0, 0, lin, 64, store);
         NVNcopyRegion all = {0, 0, 0, 16, 8, 1};
         #define GPU_READ_EQ_E(k, name) do { P(nvnCommandBufferBeginRecording)(&cb); P(nvnCommandBufferSetCopyRowStride)(&cb, 0); \
             P(nvnCommandBufferCopyTextureToBuffer)(&cb, &te, NULL, &all, (NVNbufferAddress)outb, 0); NVNcommandHandle hh = P(nvnCommandBufferEndRecording)(&cb); \
@@ -1509,7 +1510,7 @@ int main(void) {
         mtl_pkg_stats(&up, &re);
         EXPECT("writes beside the texture: no re-upload", 0, re - re0);
         EXPECT("writes beside the texture: found clean three times", 3, mtl_pkg_edge_skips() - es0);
-        FILLPAT(6); nvn_swizzle(&dd, 0, 0, lin, 64, store);
+        FILLPAT(6); t_swizzle(&dd, 0, 0, lin, 64, store);
         GPU_READ_EQ_E(6, "a write into the texture's own bytes in that page: version 6");
         mtl_pkg_stats(&up, &re); EXPECT("a write into the texture: re-upload +1", 1, re - re0);
         P(nvnMemoryPoolFinalize)(&ep);
@@ -1540,9 +1541,9 @@ int main(void) {
                 size_t wbb = (size_t)((w + bw - 1) / bw) * bpb, hbb = (size_t)(h + bh - 1) / bh;
                 for (size_t i = 0; i < wbb * hbb; i++) src[i] = (uint8_t)(seed = seed * 1103515245u + 12345u) >> 5;
                 memcpy(want, wtmem, tt->L.size);
-                nvn_deswizzle(&tt->d, 0, (unsigned)z, want, lin, lp);
+                t_deswizzle(&tt->d, 0, (unsigned)z, want, lin, lp);
                 for (size_t r = 0; r < hbb; r++) memcpy(lin + ((size_t)y / bh + r) * lp + (size_t)(x / bw) * bpb, src + r * wbb, wbb);
-                nvn_swizzle(&tt->d, 0, (unsigned)z, lin, lp, want); (void)lr;
+                t_swizzle(&tt->d, 0, (unsigned)z, lin, lp, want); (void)lr;
                 NVNtextureView vw; P(nvnTextureViewSetDefaults)(&vw); P(nvnTextureViewSetLayers)(&vw, z, 1);
                 NVNcopyRegion rg = {x, y, 0, w, h, 1};
                 write_texels(tt, cs[c].layers > 1 ? (const view_t *)&vw : NULL, &rg, src, 0, 0);
@@ -1625,18 +1626,18 @@ int main(void) {
                 NVNcopyRegion sr = {sx, sy, 0, w, h, 1}, dr = {dx, dy, 0, w, h, 1};
                 for (size_t i = 0; i < sizeof mmem; i++) mmem[i] = (uint8_t)((seed = seed * 1103515245u + 12345u) >> 16);
                 memcpy(want, mmem, sizeof mmem);
-                nvn_deswizzle(&ts->d, sl, 0, ts->mem, slin, slp); nvn_deswizzle(&td->d, dl, 0, td->mem, dlin, dlp);
+                t_deswizzle(&ts->d, sl, 0, ts->mem, slin, slp); t_deswizzle(&td->d, dl, 0, td->mem, dlin, dlp);
                 for (size_t r = 0; r < hbb; r++) memcpy(dlin + ((size_t)dy / bh + r) * dlp + (size_t)(dx / bw) * bpb, slin + ((size_t)sy / bh + r) * slp + (size_t)(sx / bw) * bpb, wbb);
-                nvn_swizzle(&td->d, dl, 0, dlin, dlp, want + 0x20000);
+                t_swizzle(&td->d, dl, 0, dlin, dlp, want + 0x20000);
                 NVNtextureView sv, dv; P(nvnTextureViewSetDefaults)(&sv); P(nvnTextureViewSetLevels)(&sv, (int)sl, 1); P(nvnTextureViewSetDefaults)(&dv); P(nvnTextureViewSetLevels)(&dv, (int)dl, 1);
                 STORE_RUN(P(nvnCommandBufferCopyTextureToTexture)(&cb, &s, &sv, &sr, &d, &dv, &dr, 0));
                 n++; if (memcmp(want, mmem, sizeof mmem)) { bad++; printf("2D case %u.%d texture copy differs\n", c, k); }
                 for (size_t i = 0; i < sizeof mmem; i++) mmem[i] = (uint8_t)((seed = seed * 1103515245u + 12345u) >> 16);
                 size_t row = wbb + 16; uint8_t *bsrc = mmem + 0x30000; for (size_t i = 0; i < row * hbb; i++) bsrc[i] = src[i] = (uint8_t)((seed = seed * 1103515245u + 12345u) >> 20);
                 memcpy(want, mmem, sizeof mmem);
-                nvn_deswizzle(&td->d, dl, 0, td->mem, dlin, dlp);
+                t_deswizzle(&td->d, dl, 0, td->mem, dlin, dlp);
                 for (size_t r = 0; r < hbb; r++) memcpy(dlin + ((size_t)dy / bh + r) * dlp + (size_t)(dx / bw) * bpb, src + r * row, wbb);
-                nvn_swizzle(&td->d, dl, 0, dlin, dlp, want + 0x20000);
+                t_swizzle(&td->d, dl, 0, dlin, dlp, want + 0x20000);
                 STORE_RUN(P(nvnCommandBufferSetCopyRowStride)(&cb, (ptrdiff_t)row); P(nvnCommandBufferSetCopyImageStride)(&cb, (ptrdiff_t)(row * hbb));
                           P(nvnCommandBufferCopyBufferToTexture)(&cb, (NVNbufferAddress)bsrc, &d, &dv, &dr, 0));
                 n++; if (memcmp(want, mmem, sizeof mmem)) { bad++; printf("2D case %u.%d buffer copy differs\n", c, k); }
@@ -1674,15 +1675,15 @@ int main(void) {
             for (size_t i = 0; i < sizeof vmem; i++) vmem[i] = (uint8_t)((seed = seed * 1103515245u + 12345u) >> 16);
             if (cs[c].kind == 1) {
                 size_t slp = (size_t)vsrc->d.width * 4, slr = vsrc->d.height;
-                nvn_deswizzle(&vsrc->d, 0, 0, vsrc->mem, slin, slp);
+                t_deswizzle(&vsrc->d, 0, 0, vsrc->mem, slin, slp);
                 for (int z = 0; z < r->depth; z++) for (size_t y = 0; y < hbb; y++) memcpy(src + z * img + y * row, slin + ((size_t)(cs[c].sz + z) * slr + (size_t)cs[c].sy + y) * slp + (size_t)cs[c].sx * 4, wbb);
             } else for (size_t i = 0; i < img * (size_t)r->depth; i++) src[i] = (uint8_t)((seed = seed * 1103515245u + 12345u) >> 20);
             uint8_t *bsrc = vmem + 0xe0000; if (cs[c].kind == 0) memcpy(bsrc, src, img * (size_t)r->depth);
             memcpy(want, vmem, sizeof vmem);
-            nvn_deswizzle(&t->d, lv, 0, t->mem, dlin, lp);
+            t_deswizzle(&t->d, lv, 0, t->mem, dlin, lp);
             for (int z = 0; z < r->depth; z++) for (size_t y = 0; y < hbb; y++)
                 memcpy(dlin + ((size_t)(r->zoffset + z) * lr + (size_t)r->yoffset / bh + y) * lp + (size_t)(r->xoffset / bw) * bpb, src + z * img + y * row, wbb);
-            nvn_swizzle(&t->d, lv, 0, dlin, lp, want + toff);
+            t_swizzle(&t->d, lv, 0, dlin, lp, want + toff);
             NVNcopyRegion sr = {cs[c].sx, cs[c].sy, cs[c].sz, r->width, r->height, r->depth};
             NVNtextureView v; P(nvnTextureViewSetDefaults)(&v); P(nvnTextureViewSetLevels)(&v, (int)lv, 1);
             if (cs[c].kind == 0) STORE_RUN(P(nvnCommandBufferSetCopyRowStride)(&cb, (ptrdiff_t)row); P(nvnCommandBufferSetCopyImageStride)(&cb, (ptrdiff_t)img);

@@ -3,6 +3,7 @@
 // writes it stays a GPU texture, unless the CPU has rewritten that storage since. Ocarina of Time's terrain height and blend maps lie in the pool its normal maps are drawn into: read
 // as zeros, they leave holes in the ground.
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -22,7 +23,7 @@ static void fill(tex_t *t, void *mem, uint8_t v) {
         linear[i * 4 + 3] = 255;
     }
 
-    CHECK("fixture swizzle succeeds", !nvn_swizzle(&t->d, 0, 0, linear, w * 4, mem));
+    CHECK("fixture swizzle succeeds", !t_swizzle(&t->d, 0, 0, linear, w * 4, mem));
     free(linear);
 }
 static uint8_t first_red(id<MTLTexture> image) {   // the red of texel (3, 5), read through a blit: the texture is private
@@ -37,7 +38,7 @@ static uint8_t first_red(id<MTLTexture> image) {   // the red of texel (3, 5), r
 }
 static uint8_t stored_red(const tex_t *t) {   // the red of texel (3, 5) of level 0, as the storage holds it
     uint8_t *linear = malloc((size_t)t->d.width * t->d.height * 4);
-    CHECK("fixture deswizzle succeeds", !nvn_deswizzle(&t->d, 0, 0, t->mem, linear, t->d.width * 4));
+    CHECK("fixture deswizzle succeeds", !t_deswizzle(&t->d, 0, 0, t->mem, linear, t->d.width * 4));
     uint8_t red = linear[(5 * t->d.width + 3) * 4];
     free(linear);
     return red;
@@ -246,7 +247,7 @@ int main(void) {
         // a region: only its texels are written
         p_clear_tex part = {.tex = &large, .r = {8, 8, 0, 40, 24, 1}, .mask = 15, .c.f = {0.8f, 0, 0, 1}};
         mtl_tex_gpu_written(&large); mtl_sub_begin(); clear_tex(&part); finish();
-        { uint8_t *lin = malloc(128 * 128 * 4); int bad = nvn_deswizzle(&large.d, 0, 0, large.mem, lin, 128 * 4);
+        { uint8_t *lin = malloc(128 * 128 * 4); int bad = t_deswizzle(&large.d, 0, 0, large.mem, lin, 128 * 4);
           for (int y = 0; y < 128 && !bad; y++) for (int x = 0; x < 128; x++) bad += lin[(y * 128 + x) * 4] != ((x >= 8 && x < 48 && y >= 8 && y < 32) ? 204 : 153);
           CHECK("a cleared region reaches the storage, and only its texels", !bad); free(lin); }
         // another writer over the storage after the GPU texture's write: nothing of the GPU texture lands later over it, however many frames pass
@@ -280,7 +281,7 @@ int main(void) {
         finish();
         { uint8_t *lin = malloc(260 * 260 * 2); int bad = 0;
           for (unsigned lv = 0; lv < 9; lv++) { unsigned w = MAX(260u >> lv, 1u);
-              memset(lin, 0xEE, 260 * 260 * 2); bad += nvn_deswizzle(&tile.d, lv, 0, tile.mem, lin, w * 2) ? 1000 : 0;
+              memset(lin, 0xEE, 260 * 260 * 2); bad += t_deswizzle(&tile.d, lv, 0, tile.mem, lin, w * 2) ? 1000 : 0;
               for (unsigned i = 0; i < w * w; i++) bad += lin[i * 2] != (lv + 1) * 5 || lin[i * 2 + 1] != 51; }
           CHECK("every level of a 260x260 RG8 tile reaches its storage, every texel", !bad); free(lin); }
         mtl_tex_release(&tile); teardown(&g); mtl_tex_release(&moved2); mtl_tex_release(&moved); mtl_tex_release(&large);
@@ -301,7 +302,7 @@ int main(void) {
             gsb_swz(&f.t, &geo, 1, src.gpuAddress + off, SIZE * 4, sizeof linear);
             finish();
             CHECK("patterned GPU writeback uses the texture's GOB order", g_gsb_stores == before_store + 1
-                  && !nvn_deswizzle(&f.t.d, 0, 0, f.mem, decoded, SIZE * 4) && !memcmp(linear, decoded, sizeof linear));
+                  && !t_deswizzle(&f.t.d, 0, 0, f.mem, decoded, SIZE * 4) && !memcmp(linear, decoded, sizeof linear));
             teardown(&f);
         }
     }

@@ -314,20 +314,19 @@ static int stand_fill(const tex_t *t, const stand_shape *s, unsigned s0, unsigne
     uint64_t fnv = 1469598103934665603ull;
     int sp = t->pool && nvn_sparse_pool(t->pool);
     for (unsigned y = 0; y < ns; y++) {
-        const uint8_t *src = t->mem; uint64_t at = 0, lo, hi;
+        const uint8_t *src = t->mem; uint64_t at = 0, lo, hi; size_t src_n = t->L.size;
         if (sp) {
             if (!stand_span(t, s0 + y, s->l0, &lo, &hi)) return 0;
             if (!gat && !(gat = malloc(STAND_SPARSE_GATHER))) return 0;
             if (nvn_sparse_copy(t->pool, gat, (uint64_t)(uintptr_t)t->mem + lo, hi - lo)) { g_stand_sparse_unmapped++; return 0; }
-            src = gat; at = lo;
+            src = gat; at = lo; src_n = (size_t)(hi - lo);
         }
         for (unsigned k = 0; k < s->n; k++) {
             uint32_t w = s->step ? s->w : MAX(s->w >> k, 1u), hh = s->step ? s->h : MAX(s->h >> k, 1u);
             size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (hh + bh - 1) / bh;
             if (pitch * rows > sizeof buf) return 0;
-            // nvn_deswizzle_pick adds the level's whole-storage offset, so it is handed the storage's would-be start
-            if (s->step ? nvn_deswizzle_pick(&t->d, s->l0, s0 + y, (const void *)((uintptr_t)src - at), s->step, buf, s->nx, s->ny)
-                        : sp ? nvn_deswizzle_from(&t->d, s->l0 + k, s0 + y, src, at, buf, pitch) : nvn_deswizzle(&t->d, s->l0 + k, s0 + y, src, buf, pitch)) return 0;
+            if (s->step ? nvn_deswizzle_pick(&t->d, s->l0, s0 + y, src, src_n, at, s->step, buf, sizeof buf, s->nx, s->ny)
+                        : nvn_deswizzle_from(&t->d, s->l0 + k, s0 + y, src, src_n, at, buf, sizeof buf, pitch)) return 0;
             if (into) [into replaceRegion:MTLRegionMake2D(0, 0, w, hh) mipmapLevel:k slice:y withBytes:buf bytesPerRow:pitch bytesPerImage:pitch * rows];
             if (sum) for (size_t i = 0; i < pitch * rows; i++) fnv = (fnv ^ buf[i]) * 1099511628211ull;
         }

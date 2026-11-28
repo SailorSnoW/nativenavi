@@ -20,7 +20,7 @@ static BOOL obj_is_tex(id object) {
     return is_texture;
 }
 
-static int g_red_once[176];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
+static int g_red_once[177];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
 #define RED_ONCE(k, ...) do { _Static_assert((k) < sizeof g_red_once / sizeof *g_red_once, "a RED_ONCE key past g_red_once: raise its size"); if (!g_red_once[k]++) MLOG("[RED] " __VA_ARGS__); } while (0)
 // Metal has only buffer slots 0–30 (30 is the constant fallback buffer): streams 0–13 go to 16–29, 14 and 15 stay.
 #define VB_SLOT(st) ((st) < 14 ? 16 + (st) : (st))
@@ -1129,7 +1129,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                 unsigned idx = l * layers + y;
                 if (!need[idx] || full[idx]) continue;
                 unsigned s0 = npruns; uint64_t nb = 0;
-                if (!nvn_deswizzle_written(&t->d, l, y, t->mem, 0, pgmap, pgbase, pgn, NULL, 0, &pruns, &npruns, &prcap, &nb)) {
+                if (!nvn_deswizzle_written(&t->d, l, y, t->mem, t->L.size, 0, pgmap, pgbase, pgn, NULL, 0, 0, &pruns, &npruns, &prcap, &nb)) {
                     pstart[idx] = s0; pcnt[idx] = npruns - s0;
                     g_bp_up_bytes += nb - (uint64_t)((size_t)((w + bw - 1) / bw) * bpb * ((h + bh - 1) / bh) * z);   // total counted the whole image above
                 }
@@ -1152,7 +1152,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
     up_begin();
     id<MTLBuffer> stg = [g_dev newBufferWithLength:total ? total : 16 options:MTLResourceStorageModeShared];
     res_add(stg); [g_up_keep addObject:stg];
-    size_t off = 0;
+    size_t off = 0, stg_n = stg.length;
     int zb = zblock_on() && t->d.format >= 0x79 && t->d.format <= 0x94; if (zb) { g_zb_ser = t->serial; g_zb_n = (int)MIN(d.mipmapLevelCount, 16u); memset(g_zb, 0, sizeof g_zb); memset(g_zb_tot, 0, sizeof g_zb_tot); }
     for (unsigned l = 0; l < d.mipmapLevelCount; l++) {
         uint32_t w, h, z; tex_lsize(t, l, &w, &h, &z);
@@ -1162,7 +1162,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
             if (need && !need[idx]) { up_copy_add(prev, MTLSizeMake(w, h, z), mt, y, l); continue; }
             if (pcnt && pcnt[idx]) {   // partially written image: only its written pages are read from guest memory
                 up_copy_add(prev, MTLSizeMake(w, h, z), mt, y, l);   // the pieces no write touched come from the texture being replaced
-                if (nvn_deswizzle_runs_copy(&t->d, l, y, src, 0, pruns + pstart[idx], pcnt[idx], (uint8_t *)stg.contents + off, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
+                if (nvn_deswizzle_runs_copy(&t->d, l, y, src, t->L.size, 0, pruns + pstart[idx], pcnt[idx], (uint8_t *)stg.contents + off, off < stg_n ? stg_n - off : 0, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
                 for (unsigned r = 0; r < pcnt[idx]; r++) {
                     nvn_dwr_t *R = &pruns[pstart[idx] + r];
                     size_t jb = (size_t)R->j0 * 16, wb = (size_t)R->n * 16;
@@ -1179,7 +1179,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                 size_t srow = tex_linear_row(t);
                 if (l || y || z != 1 || srow < pitch || srow * rows > t->L.size) { RED_ONCE(153, "linear texture upload: %ux%u format %#x target %d levels %u is not one 2D level of rows (stride %zu)", t->d.width, t->d.height, t->d.format, t->d.target, t->d.levels, srow); break; }
                 for (size_t r = 0; r < rows; r++) memcpy((uint8_t *)stg.contents + off + r * pitch, src + r * srow, pitch);
-            } else if (nvn_deswizzle(&t->d, l, y, src, (uint8_t *)stg.contents + off, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
+            } else if (nvn_deswizzle(&t->d, l, y, src, t->L.size, (uint8_t *)stg.contents + off, off < stg_n ? stg_n - off : 0, pitch)) { RED_ONCE(9, "deswizzle failed format %#x target %d", t->d.format, t->d.target); break; }
             if (rb_shift) rb_swap_rows((uint8_t *)stg.contents + off, pitch, rows, z, pitch, pitch * rows, rb_shift);
             if (zb && l < 16) { const uint64_t *q = (const uint64_t *)((const uint8_t *)stg.contents + off); size_t nb = pitch * rows * z / 16;
                 for (size_t i = 0; i < nb; i++) g_zb[l] += !(q[2 * i] | q[2 * i + 1]);

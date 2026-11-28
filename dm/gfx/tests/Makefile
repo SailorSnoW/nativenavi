@@ -32,7 +32,13 @@ MTL_T_SRC=../nvn/hle_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_s
 # the objects: MTL_T_OBJ, or MTL_T_OBJ_NOHLE for a test that includes hle_nvn.c itself. The sanitizer builds and nvn_replay still compile the sources, at -O1.
 OBJ = obj
 obj_of = $(addprefix $(OBJ)/,$(addsuffix .o,$(notdir $(1))))
-MTL_T_OBJ_NOHLE = $(call obj_of,$(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)))
+# The texture layout and the block-linear copies are in the host's Rust library (../../host/rust.mk: RS_LIB), which every test that links the NVN layer therefore links;
+# a test without the host's log links RS_LOG for the library's panic line
+include ../../host/rust.mk
+.PHONY: FORCE
+FORCE:
+RS_LOG = ../tex/tests/rs_log.c
+MTL_T_OBJ_NOHLE = $(call obj_of,$(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC))) $(RS_LIB)
 MTL_T_OBJ = $(OBJ)/hle_nvn.c.o $(MTL_T_OBJ_NOHLE)
 FLAGS = $(OBJ)/.flags
 $(FLAGS): host_msl_force
@@ -51,7 +57,7 @@ REGISTRATION_DEP=Makefile t_registration.m $(REGISTRATION_SRC) $(MTL_T_DEP)
 t_registration: $(REGISTRATION_DEP) $(MTL_T_OBJ) $(OBJ)/nvn_mtl.m.o
 	clang $(CFLAGS) -fobjc-arc -o $@ t_registration.m ../../host/hle.c ../../host/hle_table.c $(OBJ)/nvn_mtl.m.o $(MTL_T_OBJ) $(FW)
 t_registration_asan: $(REGISTRATION_DEP)
-	clang $(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(FW)
+	clang $(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(RS_LIB) $(FW)
 .PHONY: registration-asan
 registration-asan: t_registration_asan
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./t_registration_asan
@@ -157,8 +163,8 @@ t_host_msl: t_host_msl.m ../nvn/host_msl.m ../nvn/host_msl.h $(MSL_H)
 	clang -O1 -g -Wall -I$(dir $(MSL_H)) -fobjc-arc -o $@ t_host_msl.m ../nvn/host_msl.m -framework Metal -framework Foundation
 t_vin: t_vin.m
 	clang -O1 -g -Wall -fobjc-arc -o $@ t_vin.m -framework Metal -framework Foundation
-t_tbuf2d: t_tbuf2d.m ../nvn/nvn_tex.c ../nvn/nvn_tex.h
-	clang -O1 -g -Wall -fobjc-arc -o $@ t_tbuf2d.m ../nvn/nvn_tex.c -framework Metal -framework Foundation
+t_tbuf2d: t_tbuf2d.m ../nvn/nvn_tex.h $(RS_LIB) $(RS_LOG)
+	clang -O1 -g -Wall -fobjc-arc -o $@ t_tbuf2d.m $(RS_LIB) $(RS_LOG) -framework Metal -framework Foundation
 t_tbuf_align: t_tbuf_align.m
 	clang -O1 -g -Wall -fobjc-arc -o $@ t_tbuf_align.m -framework Metal -framework Foundation
 t_tbuf_access: t_tbuf_access.m $(MTL_T_DEP)
@@ -175,12 +181,12 @@ check_t_tbuf_access: t_tbuf_access
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./t_tbuf_access rows
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_tbuf_access shadow
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_tbuf_access rows
-t_sparse_layout: t_sparse_layout.c ../nvn/nvn_tex.c ../nvn/nvn_tex.h ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle.h
-	clang $(CFLAGS) -o $@ t_sparse_layout.c ../nvn/nvn_tex.c ../tex/nvn_deswizzle.c
-t_deswz_gpu: t_deswz_gpu.m ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle_gpu.m ../tex/nvn_deswizzle.h ../tex/nvn_deswizzle_gpu.h ../nvn/nvn_tex.c ../nvn/nvn_tex.h ../nvn/host_msl.m $(MSL_H)
-	clang $(CFLAGS) -fobjc-arc -o $@ t_deswz_gpu.m ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle_gpu.m ../nvn/nvn_tex.c ../nvn/host_msl.m -framework Metal -framework Foundation
-t_tex_layout: t_tex_layout.c ../nvn/nvn_tex.c ../nvn/nvn_tex.h
-	clang -O1 -Wall -o $@ t_tex_layout.c ../nvn/nvn_tex.c
+t_sparse_layout: t_sparse_layout.c ../nvn/nvn_tex.h ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle.h $(RS_LIB) $(RS_LOG)
+	clang $(CFLAGS) -o $@ t_sparse_layout.c ../tex/nvn_deswizzle.c $(RS_LIB) $(RS_LOG)
+t_deswz_gpu: t_deswz_gpu.m ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle_gpu.m ../tex/nvn_deswizzle.h ../tex/nvn_deswizzle_gpu.h ../nvn/nvn_tex.h ../nvn/host_msl.m $(MSL_H) $(RS_LIB) $(RS_LOG)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_deswz_gpu.m ../tex/nvn_deswizzle.c ../tex/nvn_deswizzle_gpu.m ../nvn/host_msl.m $(RS_LIB) $(RS_LOG) -framework Metal -framework Foundation
+t_tex_layout: t_tex_layout.c ../nvn/nvn_tex.h $(RS_LIB) $(RS_LOG)
+	clang -O1 -Wall -o $@ t_tex_layout.c $(RS_LIB) $(RS_LOG)
 t_refl: t_refl.m ../nvn/nvn_refl.m ../nvn/nvn_refl.h
 	clang -O1 -g -Wall -I../nvn -fobjc-arc -o $@ t_refl.m ../nvn/nvn_refl.m -framework Metal -framework Foundation
 t_hmap: t_hmap.c ../nvn/nvn_hmap.h
@@ -211,7 +217,7 @@ present-history-tsan: t_present_history_tsan
 t_thermal: t_thermal.c $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_thermal.c $(MTL_T_OBJ) $(OBJ)/nvn_mtl.m.o $(FW)
 t_thermal_tsan: t_thermal.c $(MTL_T_DEP)
-	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_thermal.c $(MTL_T_SRC) ../nvn/nvn_mtl.m $(FW)
+	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_thermal.c $(MTL_T_SRC) ../nvn/nvn_mtl.m $(RS_LIB) $(FW)
 .PHONY: check_t_thermal thermal-tsan
 check_t_thermal: t_thermal
 	./t_thermal
@@ -222,7 +228,7 @@ thermal-tsan: t_thermal_tsan
 t_perf_order: t_perf_order.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_perf_order.m $(MTL_T_OBJ_NOHLE) $(FW)
 t_perf_order_tsan: t_perf_order.m $(MTL_T_DEP)
-	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_perf_order.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
+	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_perf_order.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(RS_LIB) $(FW)
 .PHONY: perf-order-cpu
 perf-order-cpu: t_perf_order
 	@for fast in 0 1; do for waits in 0 1; do \
@@ -252,7 +258,7 @@ t_read_owner: t_read_owner.m $(MTL_T_DEP)
 check_t_read_owner: RUN_ENV = MTL_DEBUG_LAYER=1
 # DM_NVN_CAPTURE: the replayer (a tool, not a test: it needs a capture, docs/agents/05-debugging.md) and the CPU-only test of the capture format and record relocation
 nvn_replay: nvn_replay.m $(MTL_T_DEP)
-	clang $(CFLAGS) -O1 -fobjc-arc -o $@ nvn_replay.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
+	clang $(CFLAGS) -O1 -fobjc-arc -o $@ nvn_replay.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(RS_LIB) $(FW)
 t_capture: t_capture.c ../nvn/nvn_capture.c ../nvn/nvn_capture.h ../nvn/nvn_obj.h
 	clang $(CFLAGS) -o $@ t_capture.c ../nvn/nvn_capture.c
 .PHONY: check_t_capture
@@ -332,7 +338,7 @@ t_pool_stats: t_pool_stats.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_pool_stats.m $(MTL_T_OBJ_NOHLE) $(FW)
 # The plain build cannot see the race of the power line's read with the walks (issue #3300): the check runs the ThreadSanitizer build too
 t_pool_stats_tsan: t_pool_stats.m $(MTL_T_DEP)
-	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_pool_stats.m ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(filter-out ../nvn/nvn_mtl.m,$(GFX)) $(FW)
+	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=thread -o $@ t_pool_stats.m ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(filter-out ../nvn/nvn_mtl.m,$(GFX)) $(RS_LIB) $(FW)
 .PHONY: check_t_pool_stats pool-stats-tsan
 check_t_pool_stats: t_pool_stats pool-stats-tsan
 	MTL_DEBUG_LAYER=1 ./t_pool_stats
@@ -494,7 +500,7 @@ check_t_ubp_running: t_ubp_running
 	./t_ubp_running
 # CPU only (no Metal device), with AddressSanitizer and UBSan: lookups fill g_ubp_idx up to the bound pend_room keeps (CI runs it). Globals are not instrumented: hle_nvn.c walks its entry table across neighbouring globals
 t_pend_index: t_pend_index.m $(MTL_T_DEP)
-	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=address,undefined -mllvm -asan-globals=0 -o $@ t_pend_index.m $(MTL_T_SRC) $(FW)
+	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=address,undefined -mllvm -asan-globals=0 -o $@ t_pend_index.m $(MTL_T_SRC) $(RS_LIB) $(FW)
 t_direct_upload: t_direct_upload.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_direct_upload.m $(MTL_T_OBJ) $(FW)
 .PHONY: check_t_direct_upload
@@ -736,8 +742,8 @@ t_dead_targets: t_dead_targets.m $(MTL_T_DEP)
 check_t_dead_targets: RUN_ENV = MTL_DEBUG_LAYER=1
 check_t_alias_takeover: RUN_ENV = MTL_DEBUG_LAYER=1
 # The resource owner alone: nvn_owner.m (and the texture layouts it sizes shared entries with) with this test's stand-ins for the replay layer's hooks, no nvn_mtl.m
-t_serial_owner: t_serial_owner.m ../nvn/nvn_owner.m ../nvn/nvn_owner.h ../nvn/nvn_tex.c ../nvn/nvn_tex.h ../nvn/nvn_hmap.h ../nvn/nvn_obj.h $(GAME_H)
-	clang $(CFLAGS) -fobjc-arc -o $@ t_serial_owner.m ../nvn/nvn_owner.m ../nvn/nvn_tex.c -framework Metal -framework Foundation
+t_serial_owner: t_serial_owner.m ../nvn/nvn_owner.m ../nvn/nvn_owner.h ../nvn/nvn_tex.h ../nvn/nvn_hmap.h ../nvn/nvn_obj.h $(GAME_H) $(RS_LIB) $(RS_LOG)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_serial_owner.m ../nvn/nvn_owner.m $(RS_LIB) $(RS_LOG) -framework Metal -framework Foundation
 t_partial_upload: t_partial_upload.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_partial_upload.m $(MTL_T_OBJ) $(FW)
 check_t_partial_upload: RUN_ENV = MTL_DEBUG_LAYER=1

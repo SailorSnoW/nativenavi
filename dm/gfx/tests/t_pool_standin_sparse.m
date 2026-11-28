@@ -6,6 +6,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -61,7 +62,7 @@ int main(void) { @autoreleasepool {
     CHECK("a sparse pool's texture left out holds its stand-in, not the dummy", st && e == g_treg[6].stand_rid && e != dummy);
     if (st) {
         uint8_t want[16 * 16 * 4], got[16 * 16 * 4];
-        CHECK("level 4 decodes", !nvn_deswizzle(&B->d, 4, 0, phys + (1u << 20), want, 16 * 4));
+        CHECK("level 4 decodes", !t_deswizzle(&B->d, 4, 0, phys + (1u << 20), want, 16 * 4));
         [st getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
         CHECK("the stand-in holds the texture's level 4, read through the page table", st.width == 16 && st.mipmapLevelCount == 1 && !memcmp(want, got, sizeof want));
     }

@@ -4,6 +4,7 @@
 // An uncompressed 3D texture with no IMAGE / COMPRESSIBLE flag is taken from its storage the same way; with IMAGE it stays a GPU texture. IMAGE does not keep a
 // block-compressed texture out.
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -17,7 +18,7 @@ static void fill(tex_t *t,void *mem,int first){   // level lv gets colors[(first
     for(int lv=0;lv<3;lv++){
         unsigned w=12u>>lv,blocks=(w+5)/6;uint8_t linear[64];
         for(unsigned i=0;i<blocks*blocks;i++){static const uint8_t head[8]={0xfc,0xfd,0xff,0xff,0xff,0xff,0xff,0xff};memcpy(linear+i*16,head,8);memcpy(linear+i*16+8,colors[(first+lv)%4],8);}
-        CHECK("fixture swizzle succeeds",!nvn_swizzle(&t->d,lv,0,linear,blocks*16,mem));
+        CHECK("fixture swizzle succeeds",!t_swizzle(&t->d,lv,0,linear,blocks*16,mem));
     }
 }
 static void expect(id<MTLTexture> image,int first,const char *label){
@@ -55,7 +56,7 @@ static void run(int format, uint64_t serial, uint32_t pool_flags, int c0, uint32
     CHECK("ASTC texture resolves",image!=nil);finish();
     expect(image,c0,"literal ASTC mip color at first use");
     uint8_t *staging = (uint8_t *)mem + 65536;
-    if (late_fill) CHECK("staging holds the first mip", !nvn_deswizzle(&t.d, 0, 0, mem, staging, 32));
+    if (late_fill) CHECK("staging holds the first mip", !t_deswizzle(&t.d, 0, 0, mem, staging, 32));
     // A later CPU write is the texture's content (a block-compressed texture is never rendered into, and GPU copies into it reach its storage too)
     dm_guest_write_prepare(mem,t.L.size);fill(&t,mem,c0+1);mtl_sub_begin();id<MTLTexture> again=tex_mtl(&t);finish();
     expect(again,c0+1,"a later CPU write is re-uploaded");
@@ -65,7 +66,7 @@ static void run(int format, uint64_t serial, uint32_t pool_flags, int c0, uint32
         copy_b2t(&copy, sizeof copy);
         finish();
         uint8_t stored[64];
-        CHECK("a GPU copy is written back to sparse-layout storage", !nvn_deswizzle(&t.d, 0, 0, mem, stored, 32) && !memcmp(stored, staging, sizeof stored));
+        CHECK("a GPU copy is written back to sparse-layout storage", !t_deswizzle(&t.d, 0, 0, mem, stored, 32) && !memcmp(stored, staging, sizeof stored));
     }
     // A new texture object with the same description over the rewritten storage: its own upload, not the earlier object's texture
     dm_guest_write_prepare(mem,t.L.size);fill(&t,mem,c0+2);
@@ -83,7 +84,7 @@ static void run3d(uint64_t serial, uint32_t tex_flags, int want) {
     t.d=(nvn_texdesc){.target=NVN_TEXTURE_TARGET_3D,.format=NVN_FORMAT_RGBA8,.width=4,.height=4,.depth=4,.levels=1,.samples=1,.flags=tex_flags};
     nvn_tex_layout(&t.d,&t.L);
     uint8_t linear[4*4*4*4];for(int z=0;z<4;z++)for(int i=0;i<16;i++){uint8_t *p=linear+(z*16+i)*4;p[0]=z*40+1;p[1]=z*40+2;p[2]=z*40+3;p[3]=255;}
-    CHECK("3D fixture swizzle succeeds",!nvn_swizzle(&t.d,0,0,linear,16,mem));
+    CHECK("3D fixture swizzle succeeds",!t_swizzle(&t.d,0,0,linear,16,mem));
     CHECK(want?"an uncompressed 3D texture with no IMAGE flag is taken from its storage":"a 3D image keeps its GPU content",tex_cpu_content(&t)==want);
     mtl_tex_init(&t);mtl_sub_begin();id<MTLTexture> image=tex_mtl(&t);
     CHECK("3D texture resolves",image!=nil);finish();

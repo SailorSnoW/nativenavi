@@ -11,6 +11,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -38,7 +39,7 @@ static void make(NVNtexture *tex, size_t off, int fill) {
         NVNtexture scratch = {0}; CHECK(h_nvnTextureInitialize(&scratch, &g_tb), "  scratch texture initialized");
         tex_t *s = (tex_t *)&scratch;
         dm_guest_write_prepare(s->mem, s->L.size);
-        CHECK(!nvn_swizzle(&s->d, 0, 0, g_want, W * 4, s->mem), "  pattern swizzled into the storage");
+        CHECK(!t_swizzle(&s->d, 0, 0, g_want, W * 4, s->mem), "  pattern swizzled into the storage");
         h_nvnTextureFinalize(&scratch);
     }
     CHECK(h_nvnTextureInitialize(tex, &g_tb), "  texture initialized");
@@ -75,7 +76,7 @@ static void case_b(void) {
     __unsafe_unretained id have = tex_get(t->serial);
     CHECK(have && ![have isKindOfClass:[NvPkg class]] && !tex_cpu_written(t), "  resolved as a GPU texture");
     dm_guest_write_prepare(t->mem, t->L.size);
-    CHECK(!nvn_swizzle(&t->d, 0, 0, g_want, W * 4, t->mem), "  the CPU rewrites the storage");
+    CHECK(!t_swizzle(&t->d, 0, 0, g_want, W * 4, t->mem), "  the CPU rewrites the storage");
     mtl_tex_cpu_written(t);   // as the poll marks a rewrite (mtl_tex_cpu_rewritten)
     int st; id got = resolve_off(t, &st);
     CHECK(!got && st, "  off the submit thread: in storage, not rebuilt");

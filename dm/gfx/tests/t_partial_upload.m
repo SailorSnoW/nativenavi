@@ -3,6 +3,7 @@
 // reference, and the bytes read from guest memory with those of the images whose pages the write touched. Ocarina of Time writes its 1800x1380x8 R16 array layer by layer while
 // it is drawn (docs/reference/frame-rate.md)
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -67,7 +68,7 @@ static void write_image(fix_t *f, unsigned l, unsigned a) {
     for (size_t b = 0; b < f->len[i]; b++) p[b] = (uint8_t)(b * 131u + (b >> 8) * 17u + a * 29u + l * 71u + k * 83u);
     dm_guest_write_prepare((uint8_t *)f->t.mem + f->lo[i], f->hi[i] - f->lo[i]);
     mark_pages(f, (uintptr_t)f->t.mem + f->lo[i], (uintptr_t)f->t.mem + f->hi[i]);
-    CHECK(!nvn_swizzle(&f->t.d, l, a, p, (uint32_t)pitch, f->t.mem), "reference swizzle succeeds");
+    CHECK(!t_swizzle(&f->t.d, l, a, p, (uint32_t)pitch, f->t.mem), "reference swizzle succeeds");
     f->written[i] = 1;
 }
 // The game writes only host pages [pg0, pg1) of one image: the pieces whose source page lies there get new bytes, in the reference and in the storage
@@ -76,7 +77,7 @@ static void write_some(fix_t *f, unsigned l, unsigned a, unsigned pg0, unsigned 
     uint8_t *lin = malloc(f->len[i]), *sw = malloc(f->hi[i] ? (size_t)(f->hi[i]) : 1);   // sw is laid out as the storage: the image sits at f->lo[i]
     unsigned k = ++f->fill;
     for (size_t b = 0; b < f->len[i]; b++) lin[b] = (uint8_t)(b * 131u + (b >> 8) * 17u + a * 29u + l * 71u + k * 83u);
-    CHECK(!nvn_swizzle(&f->t.d, l, a, lin, (uint32_t)pitch, sw), "reference swizzle succeeds");   // sw is the storage: the image sits at f->lo[i] in it
+    CHECK(!t_swizzle(&f->t.d, l, a, lin, (uint32_t)pitch, sw), "reference swizzle succeeds");   // sw is the storage: the image sits at f->lo[i] in it
     uintptr_t pg = (uintptr_t)getpagesize();
     uint8_t *st = (uint8_t *)f->t.mem + f->lo[i];
     uintptr_t wa = (uintptr_t)st + (uint64_t)pg0 * pg, we = (uintptr_t)st + (uint64_t)pg1 * pg;

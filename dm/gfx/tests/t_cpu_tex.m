@@ -4,6 +4,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -420,7 +421,7 @@ static void flushed_buffer_upload(int flush_kind) {
     uint8_t pixels[64], zeros[64] = {0}; for (int i=0;i<64;i++) pixels[i]=(uint8_t)(i+32);
     // filled before registration so a dirty-upload profile cannot infer publication from a later write
     nvn_texdesc stored = ((const tex_builder_t *)&tb)->d; stored.gob_order = 1;   // NVN2's block order: the builder names no device with X1 order
-    CHECK(nvn_swizzle(&stored, 0, 0, pixels, 16, mem + buffer_off + flush_off) == 0, "CPU pixels swizzled into buffer storage");
+    CHECK(t_swizzle(&stored, 0, 0, pixels, 16, mem + buffer_off + flush_off) == 0, "CPU pixels swizzled into buffer storage");
     CHECK(h_nvnTextureInitialize(&tex, &tb), "flush test texture initialized without packaged layout");
     const tex_t *t = (const tex_t *)&tex;
     if (flush_kind == 1) h_nvnMemoryPoolFlushMappedRange(&pool, buffer_off + flush_off, t->L.size);

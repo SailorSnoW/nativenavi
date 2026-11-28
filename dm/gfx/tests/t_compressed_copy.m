@@ -4,6 +4,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -40,7 +41,7 @@ static void compressed_copy_chunk_case(int image_flag) {
     mtl_sub_begin();enc_b_copy_texture_buffer(blit(),mt,0,0,MTLOriginMake(0,0,0),MTLSizeMake(256,256,1),out,0,1024,n);finish();
     CHECK(!memcmp(out.contents,src,n),"GPU copy correct before new chunk");
     uint8_t *linear=malloc(n);
-    CHECK(!nvn_deswizzle(&t.d,0,0,t.mem,linear,1024),"guest storage deswizzles");
+    CHECK(!t_deswizzle(&t.d,0,0,t.mem,linear,1024),"guest storage deswizzles");
     CHECK(!memcmp(linear,src,n),"compressed GPU copy is mirrored into guest storage"); free(linear);
     void *buf;uint64_t off,gpu; CHECK(mtl_gpu_addr((uint64_t)t.mem,4096,&buf,&off,&gpu),"chunk created across protected texture");
     mtl_sub_begin();mt=tex_mtl(&t);finish();

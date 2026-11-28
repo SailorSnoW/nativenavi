@@ -311,7 +311,7 @@ static void sp_tile(sp_look *c, uint32_t y, uint32_t i) {
             tex_lsize(t, tl, &w, &h, NULL);
             size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
             sp_stg(c, pitch * rows);
-            if (nvn_deswizzle_from(&t->d, tl, y, c->tail, y * s->layer_size + s->tail_off, (uint8_t *)c->stg.contents + c->stg_off, pitch)) { RED_ONCE(147, "sparse tail level %u of format %#x not decoded", tl, t->d.format); break; }
+            if (nvn_deswizzle_from(&t->d, tl, y, c->tail, n, y * s->layer_size + s->tail_off, (uint8_t *)c->stg.contents + c->stg_off, pitch * rows, pitch)) { RED_ONCE(147, "sparse tail level %u of format %#x not decoded", tl, t->d.format); break; }
             up_blit_add_at(c->stg, c->stg_off, pitch, pitch * rows, MTLSizeMake(w, h, 1), c->tex, y, tl, MTLOriginMake(0, 0, 0));
             c->stg_off += (pitch * rows + 255) & ~(size_t)255;
         }
@@ -320,7 +320,7 @@ static void sp_tile(sp_look *c, uint32_t y, uint32_t i) {
         else nvn_sparse_copy(t->pool, c->tile, a, SP_TILE);
         sp_stg(c, SP_TILE);
         uint32_t wb, rows; size_t tpitch = (size_t)(s->tw / bw) * bpb;
-        if (nvn_deswizzle_tile(&t->d, l, tx, ty, c->tile, (uint8_t *)c->stg.contents + c->stg_off, tpitch, &wb, &rows)) { RED_ONCE(148, "sparse tile of format %#x not decoded", t->d.format); return; }
+        if (nvn_deswizzle_tile(&t->d, l, tx, ty, c->tile, SP_TILE, (uint8_t *)c->stg.contents + c->stg_off, SP_TILE, tpitch, &wb, &rows)) { RED_ONCE(148, "sparse tile of format %#x not decoded", t->d.format); return; }
         if (wb && rows) up_blit_add_at(c->stg, c->stg_off, tpitch, tpitch * rows, MTLSizeMake(MIN(s->tw, lw - x0), MIN(s->th, lh - y0), 1), c->tex, y, l, MTLOriginMake(x0, y0, 0));
         c->stg_off += SP_TILE;
         if (p) sp_tl_of(*sl - 1)->stamp = c->stamp;   // taken before the protection above

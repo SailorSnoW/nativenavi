@@ -4,6 +4,7 @@
 #undef nvn_game_fps
 #define g_ft g_ft_hle
 #include "../nvn/hle_nvn.c"
+#include "t_swz.h"
 #undef g_ft
 uint64_t g_t0_ns;
 void *front_metal_layer(void) { return NULL; }
@@ -521,7 +522,7 @@ static void copy_stream_3d(void) { @autoreleasepool {
     EXPECT("8 slice copies into a volume uploaded from its storage: no re-upload", 0, (int)(g_pkg_reuploads - r0));
     EXPECT("... the 8 copies stored on the GPU", D, (int)(g_gsb_stores - s0));
     uint8_t *lin = malloc((size_t)W * W * D * 4); int bad = 0;
-    EXPECT("volume storage deswizzles", 0, nvn_deswizzle(&t->d, 0, 0, t->mem, lin, (size_t)W * 4));
+    EXPECT("volume storage deswizzles", 0, t_deswizzle(&t->d, 0, 0, t->mem, lin, (size_t)W * 4));
     for (int z = 0; z < D; z++) for (size_t i = 0; i < (size_t)W * W * 4; i++) { size_t k = (size_t)z * W * W * 4 + i; bad += m[OUT + k] != 0x40 + z; bad += lin[k] != 0x40 + z; }
     EXPECT("host texture and storage hold every slice, every byte", 0, bad);
     free(lin);
@@ -561,13 +562,13 @@ static void gpu_storage(void) {
     EXPECT("GPU success", 0, mtl_last_commit_error());
     static const uint8_t expected[] = {51, 102, 153, 255}, expected2[] = {204, 153, 102, 255};
     uint8_t *lin = malloc(W * W * 4); const tex_t *td = TX(&drawn), *tc = TX(&copied), *tl = TX(&cleared), *tp = TX(&pkc); int bad;
-    memset(lin, 0xEE, W * W * 4); bad = nvn_deswizzle(&td->d, 0, 0, td->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected, 4) != 0;
+    memset(lin, 0xEE, W * W * 4); bad = t_deswizzle(&td->d, 0, 0, td->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected, 4) != 0;
     EXPECT("render pass into a GPU texture -> its storage, every pixel", 0, bad);
-    memset(lin, 0xEE, W * W * 4); bad = nvn_deswizzle(&tc->d, 0, 0, tc->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected, 4) != 0;
+    memset(lin, 0xEE, W * W * 4); bad = t_deswizzle(&tc->d, 0, 0, tc->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected, 4) != 0;
     EXPECT("texture copy into a GPU texture -> its storage, every pixel", 0, bad);
-    memset(lin, 0xEE, W * W * 4); bad = nvn_deswizzle(&tl->d, 0, 0, tl->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected2, 4) != 0;
+    memset(lin, 0xEE, W * W * 4); bad = t_deswizzle(&tl->d, 0, 0, tl->mem, lin, W * 4) ? 1 << 20 : 0; for (int i = 0; i < W * W; i++) bad += memcmp(lin + i * 4, expected2, 4) != 0;
     EXPECT("texture clear of a GPU texture -> its storage, every pixel", 0, bad);
-    memset(lin, 0xEE, W * W * 4); bad = nvn_deswizzle(&tp->d, 0, 0, tp->mem, lin, 32) ? 1 << 20 : 0; for (int i = 0; i < 32; i++) bad += memcmp(lin + i * 4, expected2, 4) != 0;
+    memset(lin, 0xEE, W * W * 4); bad = t_deswizzle(&tp->d, 0, 0, tp->mem, lin, 32) ? 1 << 20 : 0; for (int i = 0; i < 32; i++) bad += memcmp(lin + i * 4, expected2, 4) != 0;
     EXPECT("texture clear of a packaged texture -> its storage, 32 pixels", 0, bad);
     uint64_t up = 0, reup = 0, up2 = 0, reup2 = 0; mtl_pkg_stats(&up, &reup);
     nvn_ft_poll(); mtl_sub_begin(); id<MTLTexture> host = tex_mtl(td); tex_mtl(tc); tex_mtl(tl); tex_mtl(tp); mtl_wait(mtl_sub_commit(), 5000000000ull); mtl_pkg_stats(&up2, &reup2);
@@ -622,22 +623,22 @@ static void store_kinds(void) { @autoreleasepool {
     int wait = h_nvnSyncWait(&sync, 5000000000ull); EXPECT("kinds fence wait", 1, wait == 0 || wait == 1);
     EXPECT("kinds GPU success", 0, mtl_last_commit_error());
     {   // BC1 layer 1: 16 block columns of 8 bytes, 16 block rows
-        uint8_t lin[16 * 8 * 16]; int bad = nvn_deswizzle(&TX(&bc)->d, 0, 1, TX(&bc)->mem, lin, 16 * 8) ? 1 << 20 : 0;
+        uint8_t lin[16 * 8 * 16]; int bad = t_deswizzle(&TX(&bc)->d, 0, 1, TX(&bc)->mem, lin, 16 * 8) ? 1 << 20 : 0;
         for (int by = 0; by < 16; by++) for (int bx = 0; bx < 16; bx++) for (int k = 0; k < 8; k++) {
             int in = bx >= 2 && bx < 6 && by >= 1 && by < 3;
             bad += lin[(by * 16 + bx) * 8 + k] != (in ? (uint8_t)(0x80 ^ (((by - 1) * 4 + (bx - 2)) * 8 + k)) : 0x11); }
         EXPECT("buffer copy into a block region of a packaged BC1 array's layer 1 -> those blocks of its storage, the rest untouched", 0, bad);
-        bad = nvn_deswizzle(&TX(&bc)->d, 0, 0, TX(&bc)->mem, lin, 16 * 8) ? 1 << 20 : 0; for (size_t i = 0; i < sizeof lin; i++) bad += lin[i] != 0x11;
+        bad = t_deswizzle(&TX(&bc)->d, 0, 0, TX(&bc)->mem, lin, 16 * 8) ? 1 << 20 : 0; for (size_t i = 0; i < sizeof lin; i++) bad += lin[i] != 0x11;
         EXPECT("... and layer 0 untouched", 0, bad);
     }
-    {   uint8_t lin[16 * 4 * 2]; int bad = nvn_deswizzle(&TX(&rgb)->d, 0, 0, TX(&rgb)->mem, lin, 16 * 2) ? 1 << 20 : 0;
+    {   uint8_t lin[16 * 4 * 2]; int bad = t_deswizzle(&TX(&rgb)->d, 0, 0, TX(&rgb)->mem, lin, 16 * 2) ? 1 << 20 : 0;
         for (int i = 0; i < 16 * 4 * 2; i++) bad += lin[i] != (uint8_t)(i * 7 + 3);
         EXPECT("buffer copy into a packaged RGB565 texture -> its storage holds the source's bytes", 0, bad);
     }
     {   static const uint8_t a[] = {51, 102, 153, 255}, b[] = {0x99, 0x99, 0x99, 0x99}; uint8_t lin[8 * 4 * 4];
-        int bad = nvn_deswizzle(&TX(&pt)->d, 0, 0, TX(&pt)->mem, lin, 32) ? 1 << 20 : 0; bad += all_px(lin, 8, 0, 4, 4, a) + all_px(lin, 8, 4, 8, 4, b);
+        int bad = t_deswizzle(&TX(&pt)->d, 0, 0, TX(&pt)->mem, lin, 32) ? 1 << 20 : 0; bad += all_px(lin, 8, 0, 4, 4, a) + all_px(lin, 8, 4, 8, 4, b);
         EXPECT("a clear, then a copy over its right half in the next submission: the storage holds both, in that order", 0, bad);
-        bad = nvn_deswizzle(&TX(&qt)->d, 0, 0, TX(&qt)->mem, lin, 32) ? 1 << 20 : 0; bad += all_px(lin, 8, 0, 4, 4, a) + all_px(lin, 8, 4, 8, 4, b);
+        bad = t_deswizzle(&TX(&qt)->d, 0, 0, TX(&qt)->mem, lin, 32) ? 1 << 20 : 0; bad += all_px(lin, 8, 0, 4, 4, a) + all_px(lin, 8, 4, 8, 4, b);
         EXPECT("then a copy from it into another packaged texture: its storage holds both too", 0, bad);
     }
     h_nvnCommandBufferFinalize(&cmd); h_nvnSyncFinalize(&sync);
@@ -752,10 +753,10 @@ int main(void) { @autoreleasepool {
     for (int i=0; i<32; i++) bad += memcmp(cpu+i*4, expected3, 4) != 0;
     EXPECT("storage moved with memcpy -> a texture there holds the drawing, 32 literal pixels", 0, bad);
     {
-        const tex_t *v3 = (const tex_t *)&vol3; uint8_t lin3[4 * 128]; memset(lin3, 0xEE, sizeof lin3); bad = nvn_deswizzle(&v3->d, 0, 0, v3->mem, lin3, 32) ? 1000 : 0;
+        const tex_t *v3 = (const tex_t *)&vol3; uint8_t lin3[4 * 128]; memset(lin3, 0xEE, sizeof lin3); bad = t_deswizzle(&v3->d, 0, 0, v3->mem, lin3, 32) ? 1000 : 0;
         for (int z = 0; z < 4; z++) for (int i = 0; i < 32; i++) bad += z == 1 || z == 2 ? memcmp(lin3 + z * 128 + i * 4, expected, 4) != 0 : (lin3[z * 128 + i * 4] | lin3[z * 128 + i * 4 + 1] | lin3[z * 128 + i * 4 + 2] | lin3[z * 128 + i * 4 + 3]) != 0;
         EXPECT("buffer copy into slices 1-2 of a packaged 3D texture -> stored into those slices of its storage, the others untouched", 0, bad);
-        const tex_t *r3 = (const tex_t *)&vol3r; memset(lin3, 0xEE, sizeof lin3); bad = nvn_deswizzle(&r3->d, 0, 0, r3->mem, lin3, 32) ? 1000 : 0;
+        const tex_t *r3 = (const tex_t *)&vol3r; memset(lin3, 0xEE, sizeof lin3); bad = t_deswizzle(&r3->d, 0, 0, r3->mem, lin3, 32) ? 1000 : 0;
         for (int z = 0; z < 4; z++) for (int i = 0; i < 32; i++) bad += z == 2 ? memcmp(lin3 + z * 128 + i * 4, expected3, 4) != 0 : (lin3[z * 128 + i * 4] | lin3[z * 128 + i * 4 + 1] | lin3[z * 128 + i * 4 + 2] | lin3[z * 128 + i * 4 + 3]) != 0;
         EXPECT("render pass into depth plane 2 of a packaged 3D texture -> stored into that plane of its storage, the others untouched", 0, bad);
     }

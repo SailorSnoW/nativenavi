@@ -1,6 +1,7 @@
 // A packaged texture's spare (NvPkg): the texture a re-upload replaced stays resident for a quick second re-upload, and leaves the residency set once it has waited
 // g_spare_idle_ns with no re-upload taking it, or at a memory pressure trim, after the submissions that used it completed (spare_trim)
 #include "../nvn/nvn_mtl.m"
+#include "t_swz.h"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
@@ -14,7 +15,7 @@ static void write_content(tex_t *t, void *mem, size_t n, unsigned round) {
     dm_guest_write_prepare(mem, n);
     uint32_t *p = malloc((size_t)t->d.width * t->d.height * 4);
     for (unsigned i = 0; i < t->d.width * t->d.height; i++) p[i] = i * 2654435761u + round;
-    CHECK("swizzle succeeds", !nvn_swizzle(&t->d, 0, 0, p, t->d.width * 4, t->mem));
+    CHECK("swizzle succeeds", !t_swizzle(&t->d, 0, 0, p, t->d.width * 4, t->mem));
     free(p);
 }
 // One packaged texture re-uploaded once; then `how` lets its spare go: 0 idle past the limit, 1 a memory pressure trim, 2 a re-upload soon after (kept and reused)
