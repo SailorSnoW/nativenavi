@@ -1,5 +1,7 @@
 // Host service sessions (hle_sf.c) without a guest: a CMIF request on a served service (caps:u; caps:su with a process ID, arguments and an input buffer; notif:a as a domain) succeeds
 // with zeroed output and no special header, a duplicate answers as its session does, and a name the host does not serve is refused as sm refuses one that is not registered
+#include <sys/mman.h>
+#include <unistd.h>
 #include "../hle.h"
 #undef HLE_FORCE
 #define HLE_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
@@ -79,6 +81,18 @@ int main(void) {
     CHECK(m[12] == 0, "no alarms listed");
     CHECK(!memcmp(alarms, before, sizeof alarms), "the caller's alarm array is not written");
     CHECK(domain_request(notif, m, 500, 0, alarms, 0x40) == RES_OK && m[10] == RES_OK && m[12] == 0, "notif:a RegisterAlarmSetting: success, ID 0");
+
+    // Descriptors that put the domain header past the message: refused before the header is read. The message ends a page and the next one is a guard page
+    {
+        size_t pg = (size_t)getpagesize();
+        uint8_t *two = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        CHECK(two != MAP_FAILED && !mprotect(two + pg, pg, PROT_NONE), "a page with a guard page after it");
+        uint32_t *end = (uint32_t *)(two + pg - 0x40);
+        memset(end, 0, 0x40);
+        end[0] = 4 | 15u << 16 | 15u << 20; end[1] = 16;   // 15 X and 15 A descriptors: the domain header would be at 0x140 of a 0x40-byte message
+        CHECK(h_sf_Send(notif, end, 0x40) == SF_RES_BAD_HANDLE, "a domain request whose header lies past its end is refused");
+        munmap(two, 2 * pg);
+    }
 
     // A duplicate is a new session to the same service, a domain as its original; the pointer buffer of a host session is empty
     uint32_t dup = 0; uint16_t ptr = 0xffff;

@@ -32,6 +32,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `make -C dm/host/tests build/t_sf`, then `dm/host/tests/build/t_sf`: requests on `caps:u`, `caps:su` (with a process ID, arguments and an input buffer) and `notif:a` (as a domain) succeed with zeroed output and leave the input buffer untouched, a duplicate answers as its session does, and a name outside the list is refused.
 - **Found on:** Super Smash Bros. Ultimate (capture services); Fit Boxing 3 2.0.0 (`notif:a`, PR #1974); first on Animal Crossing: New Horizons (SDK 20.5.4), whose `olsc:u` client this fork no longer serves.
 
+### A domain request's header was read before its size was checked
+
+- **Symptom:** none seen in a game. A request on a domain session whose descriptor counts put the domain header past the message's end was read there first: in `t_sf`, such a 0x40-byte message at the end of a page before a guard page stopped the test with `SIGBUS` instead of the red line.
+- **Cause:** `h_sf_Send` (`hle_sf.c`) read the domain header's type and object ID at the first 16-byte boundary after the descriptors, then checked that the header and the CMIF words fit the message's size. Up to 15 descriptors of each kind put that boundary up to 0x330 bytes in, past a 0x40-byte message.
+- **Fix:** the size check comes first; a request that does not fit is refused with `request of … data words does not fit … bytes` before anything past its descriptors is read (`t_sf`).
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), reading the HIPC header walk for a port to Rust; the game's requests (`notif:a`, `caps:*`) all fit.
+
 ## File system and save data
 
 ### Directory handle allocation failure
