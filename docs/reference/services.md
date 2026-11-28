@@ -476,6 +476,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** a PowerA NANO over Bluetooth on macOS 27.2; not specific to a game. Played in FINAL FANTASY RESONANCE on the PR's `0x3F` path.
 - **Check:** `t_pad_hid` covers the simple map, raw stick scaling, descriptor capabilities and identical button mappings in both modes, including disabled buttons, Home/Capture overrides, the d-pad and stale simple state. `t_jc1` covers the shared handshake, calibrated motion and separate rumble actuators. `t_pad_hid_mac` drives fake IOKit devices through retries, handshake, full input, calibration replies (a truncated reply is rejected; factory rest emits zero gyro, and per-axis sensitivity is applied), a custom map in full mode, player lights, rumble and return to simple mode. It checks lights without full input support and without a device-info answer, no output for buttons alone, an unchanged 8BitDo path and identical genuine Pro Controllers.
 
+### A stick with no calibration read full tilt when the other's came first
+
+- **Symptom:** none seen on hardware. A Pro Controller, a pad on [Nintendo's protocol](#pro-controller-clone-read-as-raw-hid) or a Joy-Con whose SPI reply calibrated one stick before its first report `0x30` (the other stick's values out of range, or a user calibration for one stick only) would have read the other stick at full tilt up and right, at rest.
+- **Cause:** `pad_pro_spi_reply` (`pad_pro.h`) set `seen` once any stick was calibrated, and `pad_pro_decode` takes `seen` as "the first report has measured every axis's rest". The stick left out kept rest 0 and reach 0, so a centred stick read 2,048 counts past its rest. A protocol pad answers its calibration during the handshake, before its full mode sends `0x30`, so there the reply always comes first.
+- **Fix:** the reply sets only the sticks it calibrates; the first report measures the rest of every stick that has no calibration, and leaves the others as calibrated (`t_pad_pro`: the left stick's calibration alone, then a report).
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), reading the HID report decoders for a port to Rust.
+
 ### A raw HID d-pad reads left as up-left
 
 - **Symptom:** on the Mac, pressing left on a raw HID controller's d-pad registers up-left, and pressing up-left registers no direction.

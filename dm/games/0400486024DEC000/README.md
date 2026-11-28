@@ -387,6 +387,7 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [A stick with no calibration read full tilt when the other's came first](../../../docs/reference/services.md#a-stick-with-no-calibration-read-full-tilt-when-the-others-came-first): found by reading the HID decoders; not seen on a pad. Resolved.
 - [A domain request's header was read before its size was checked](../../../docs/reference/services.md#a-domain-requests-header-was-read-before-its-size-was-checked): found by reading `hle_sf.c`; the game's requests fit. Resolved.
 - [A texture upgrade while a draw binds its arguments ends the pass](../../../docs/reference/rendering.md#a-texture-upgrade-while-a-draw-binds-its-arguments-ends-the-pass): its task / mesh half, found by reading; the game's foliage and terrain draw through task and mesh shaders, and no crash of that kind was seen. Resolved.
 - [A coverage build counted calls inside naked functions](../../../docs/reference/services.md#a-coverage-build-counted-calls-inside-naked-functions): the game aborted at its 26th frame under a host built for coverage, its telemetry send's result never written. Resolved.

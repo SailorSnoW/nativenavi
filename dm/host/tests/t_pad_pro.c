@@ -64,7 +64,7 @@ int main(void) {
     XY(rep + 29, 1990, 2030); XY(rep + 32, 1250, 1260); XY(rep + 35, 1450, 1460);   // right: rest, below, above
     pad_pro c = {0};
     CHECK(pad_pro_spi_reply(&c, rep, sizeof rep) == 3);
-    CHECK(c.cal[0] == 1 && c.cal[1] == 1 && c.seen == 1);
+    CHECK(c.cal[0] == 1 && c.cal[1] == 1 && c.seen == 0);
     CHECK(c.rest[0] == 2010 && c.rest[1] == 2080 && c.reach[0][0] == 1300 && c.reach[1][0] == 1350 && c.reach[0][1] == 1500 && c.reach[1][1] == 1400);
     CHECK(c.rest[2] == 1990 && c.rest[3] == 2030 && c.reach[2][0] == 1250 && c.reach[3][0] == 1260 && c.reach[2][1] == 1450 && c.reach[3][1] == 1460);
     report(r, 2010 + 1500, 2080 - 1350, 1990, 2030);                             // a full push each way reads full, at the calibrated reach of that direction
@@ -78,6 +78,15 @@ int main(void) {
     u[20] = 0xb2; u[21] = 0xa1; XY(u + 22, 1600, 1600); XY(u + 25, 2000, 2000); XY(u + 28, 1600, 1600);   // left, factory order
     CHECK(pad_pro_spi_reply(&c, u, sizeof u) == 1); CHECK(c.cal[0] == 2 && c.rest[0] == 2000 && c.reach[0][1] == 1600);
     CHECK(pad_pro_spi_reply(&c, rep, sizeof rep) == 2); CHECK(c.rest[0] == 2000 && c.rest[2] == 1990);   // the factory's then sets only the right stick
+
+    // only the left stick's calibration, before the first 0x30 report (a protocol pad answers before its full mode): the right stick measures itself from that report
+    uint8_t half[64]; memcpy(half, rep, sizeof half); memset(half + 29, 0xff, 9);
+    pad_pro h = {0};
+    CHECK(pad_pro_spi_reply(&h, half, sizeof half) == 1); CHECK(h.cal[0] == 1 && h.cal[1] == 0);
+    report(r, 2010, 2080, 1900, 2200); CHECK(pad_pro_decode(&h, r, sizeof r, &m, st) == 1);
+    CHECK(h.rest[0] == 2010 && h.reach[0][1] == 1500 && h.rest[2] == 1900 && h.rest[3] == 2200 && h.reach[2][1] == PAD_PRO_REACH_MIN);
+    CHECK(st[0] == 0 && st[1] == 0 && st[2] == 0 && st[3] == 0);
+    report(r, 2010, 2080, 1900 + 1200, 2200); pad_pro_decode(&h, r, sizeof r, &m, st); CHECK(st[2] == DM_STICK_MAX && st[3] == 0);
 
     // refused: no ack, another subcommand, too short, or values no stick has (an erased flash reads 0xff)
     pad_pro z = {0}; rep[13] = 0x00; CHECK(pad_pro_spi_reply(&z, rep, sizeof rep) == 0); rep[13] = 0x90;

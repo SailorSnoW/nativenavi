@@ -51,7 +51,6 @@ static inline int pad_pro_spi_reply(pad_pro *s, const uint8_t *r, size_t len) {
         for (int a = 0; a < 2; a++) { s->rest[2 * stick + a] = c[a]; s->reach[2 * stick + a][0] = c[2 + a]; s->reach[2 * stick + a][1] = c[4 + a]; }
         s->cal[stick] = kind; set |= 1 << stick;
     }
-    if (set) s->seen = 1;
     return set;
 }
 
@@ -78,9 +77,9 @@ static inline int32_t pad_pro_axis(pad_pro *s, int a, int raw) {
 static inline int pad_pro_decode(pad_pro *s, const uint8_t *r, size_t len, uint64_t *m, int32_t st[4]) {
     if (len < 12 || r[0] != 0x30) return 0;
     const int raw[4] = {r[6] | (r[7] & 0x0f) << 8, r[7] >> 4 | r[8] << 4, r[9] | (r[10] & 0x0f) << 8, r[10] >> 4 | r[11] << 4};
-    if (!s->seen) {
+    if (!s->seen) {   // a stick whose calibration came first keeps it
         s->seen = 1;
-        for (int a = 0; a < 4; a++) { s->rest[a] = abs(raw[a] - PAD_PRO_MIDDLE) <= PAD_PRO_REST_MAX ? raw[a] : PAD_PRO_MIDDLE; s->reach[a][0] = s->reach[a][1] = PAD_PRO_REACH_MIN; }
+        for (int a = 0; a < 4; a++) if (!s->cal[a / 2]) { s->rest[a] =abs(raw[a] - PAD_PRO_MIDDLE) <= PAD_PRO_REST_MAX ? raw[a] : PAD_PRO_MIDDLE; s->reach[a][0] = s->reach[a][1] = PAD_PRO_REACH_MIN; }
     }
     *m = pad_pro_buttons(r);
     for (int a = 0; a < 4; a++) st[a] = pad_pro_axis(s, a, raw[a]);
