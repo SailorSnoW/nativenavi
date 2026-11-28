@@ -11,10 +11,12 @@ VERTEX, PIXEL, COMPUTE, MESH, TASK = (f'{n:016x}_b' for n in range(1, 6))
 OLD_VERTEX = f'{6:016x}_b'   # 1.0.0's alone
 
 
-def key(vs, fs='', vs_stage=0, fs_stage=1, cfmt0=0, dfmt=0, sfmt=0):
-    """pso_skey's hex: the shader names, their stages, the render state zero but the first colour format and the depth / stencil formats"""
-    state = bytearray(462)   # from byte 50: k.cfmt[0] is at 104, k.dfmt at 136, k.sfmt at 140
+def key(vs, fs='', vs_stage=0, fs_stage=1, cfmt0=0, dfmt=0, sfmt=0, pool_mark_off=0):
+    """pso_skey's hex: the shader names, their stages, the render state zero but the first colour format, the depth / stencil formats and
+    nxnative's pool_mark_off"""
+    state = bytearray(462)   # from byte 50: k.cfmt[0] is at 104, k.dfmt at 136, k.sfmt at 140, nxnative's k.pool_mark_off at 509
     for at, v in ((54, cfmt0), (86, dfmt), (90, sfmt)): state[at:at + 4] = v.to_bytes(4, 'little')
+    state[459] = pool_mark_off
     return (vs.encode().ljust(24, b'\0') + fs.encode().ljust(24, b'\0') + bytes([vs_stage, fs_stage if fs else 0]) + bytes(state)).hex()
 
 
@@ -95,6 +97,12 @@ class Merge(unittest.TestCase):
                              f'M\t{TASK}\t{key(MESH, vs_stage=4, cfmt0=252)}')
         self.assertIn('1 added, 5 invalid pipeline', self.merge(user, '--apply').stdout)
         self.assertEqual(self.manifest.read_text().splitlines()[-1], good)
+
+    def test_nxnative_rows_after_its_key_split(self):
+        upstream = self.recorded('pso_manifest.tsv', f'R\t{key(VERTEX, pool_mark_off=1)}', f'R\t{key(VERTEX, PIXEL, pool_mark_off=1)}',
+                                 f'M\t{TASK}\t{key(MESH, vs_stage=4, pool_mark_off=1)}')
+        self.assertIn('2 added, 1 duplicate', self.merge(upstream, '--apply').stdout)
+        self.assertEqual(self.manifest.read_text().splitlines()[-2:], [f'R\t{key(VERTEX, PIXEL)}', f'M\t{TASK}\t{key(MESH, vs_stage=4)}'])
 
     def test_a_list_it_cannot_read(self):
         r = self.merge(self.root / 'missing.tsv', '--apply', check=False)
