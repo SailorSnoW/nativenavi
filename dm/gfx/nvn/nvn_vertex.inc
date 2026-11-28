@@ -52,10 +52,13 @@ static int vconv_ncomp(int f) {   // 0 = not one
     return 0;
 }
 // Maxwell widens 8 / 16-bit components by the format's signedness; vfmt_for_ct's switch to the other sign would widen them the wrong way.
-static int vconv_int(int f, int *bits, int *sgn) {   // 0 = not one
-    static const uint8_t T[16] = { 0x03, 0x04, 0x08, 0x09, 0x0F, 0x10, 0x14, 0x15, 0x1B, 0x1C, 0x20, 0x21, 0x27, 0x28, 0x2C, 0x2D };   // per component count: UI8, I8, UI16, I16
-    for (int i = 0; i < 16; i++) if (T[i] == f) { *bits = i & 2 ? 16 : 8; *sgn = i & 1; return i / 4 + 1; }
-    return 0;
+static inline int vconv_int(int f, int *bits, int *sgn) {   // 0 = not one
+    // by format: components | 0x10 16-bit | 0x20 signed (per component count: UI8, I8, UI16, I16); a table, as every float input of every draw asks (vconv_wanted)
+    static const uint8_t T[256] = { [0x03] = 0x01, [0x04] = 0x21, [0x08] = 0x11, [0x09] = 0x31, [0x0F] = 0x02, [0x10] = 0x22, [0x14] = 0x12, [0x15] = 0x32,
+                                    [0x1B] = 0x03, [0x1C] = 0x23, [0x20] = 0x13, [0x21] = 0x33, [0x27] = 0x04, [0x28] = 0x24, [0x2C] = 0x14, [0x2D] = 0x34 };
+    unsigned e = (unsigned)f < 256 ? T[f] : 0;
+    if (!e) return 0;
+    *bits = e & 0x10 ? 16 : 8; *sgn = e >> 5 & 1; return (int)(e & 7);
 }
 // *_UI2F / *_I2F (0x51-0x68): integers converted to float without normalizing (200 -> 200.0), which Metal has no format for.
 static int vconv_i2f(int f, int *bits, int *sgn) {   // 0 = not one

@@ -1,7 +1,7 @@
 // Device start (mtl_init) and memory pools: the address-to-pool table, zero-copy buffers, large pools in chunks, residency on demand.
 // REACH_SHORT: a chunk that ends before its pool does, which answers only lookups that say how far they read
 enum { REACH_WHOLE, REACH_END, REACH_SHORT };
-typedef struct { uintptr_t lo, hi; uintptr_t base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu; const void *key; int res; uint64_t born; uintptr_t end; int reach; uint32_t n_tex_reads, n_other; } pool_ent;
+typedef struct { uintptr_t lo, hi; uintptr_t base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu; const void *key; int res; uint64_t born; uintptr_t end; int reach; uint32_t n_tex_reads, n_other; uint64_t blen; } pool_ent;   // blen: buf.length, cached when the buffer is made
 static pool_ent *g_pools;
 static int g_npool, g_cap;
 static int g_pidx_ok, g_plast = -1;
@@ -154,37 +154,63 @@ static NSHashTable *g_dead_pools;
 // pool from any page of a region already seen (docs/reference/frame-rate.md, "Pool lookups by page missed with thousands of pools").
 enum { PC_BITS = 10, PC_RECENT = 8 };
 static _Atomic uint64_t g_pool_gen = 1;
-typedef struct { uintptr_t lo, hi, base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu; uintptr_t end; int reach; } pc_ent;
-static __thread struct { uint64_t gen; unsigned next; pc_ent last, r[PC_RECENT], e[1u << PC_BITS], w[1u << PC_BITS]; } t_pc;
+typedef struct { uintptr_t lo, hi, base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu, blen; uintptr_t end; int reach; } pc_ent;
+typedef struct { uint64_t gen; unsigned next; pc_ent last, r[PC_RECENT], e[1u << PC_BITS], w[1u << PC_BITS]; } pc_tab;   // an empty entry has hi 0
+static __thread pc_tab t_pc_tl;
+// The replay thread's table is a plain global (mtl_pc_claim): every buffer binding of every draw looks here, and a thread-local costs a call (_tlv_get_addr) each time.
+// The thread pointer register tells which table a thread uses, in one instruction; any other thread keeps its thread-local table
+static pc_tab g_pc_rep;
+static uintptr_t g_pc_rep_tp;
+static uint64_t g_pool_gen_rep;
+static inline uintptr_t pc_tp(void) {
+#if defined(__aarch64__)
+    uintptr_t v; __asm__("mrs %0, tpidrro_el0" : "=r"(v)); return v & ~(uintptr_t)7;   // the low bits may carry the CPU number
+#else
+    return (uintptr_t)pthread_self();
+#endif
+}
+void mtl_pc_claim(void) { g_pc_rep_tp = pc_tp(); }   // nq_worker, once at its start
+static inline __attribute__((always_inline)) uint64_t pool_gen_cur(void) {
+    uint64_t g = atomic_load_explicit(&g_pool_gen, memory_order_relaxed);
+    if (__builtin_expect(g != g_pool_gen_rep || pc_tp() != g_pc_rep_tp, 0)) {
+        atomic_thread_fence(memory_order_acquire);
+        if (pc_tp() == g_pc_rep_tp) g_pool_gen_rep = g;
+    }
+    return g;
+}
+__attribute__((noinline)) static pc_tab *pc_tab_tl(void) { return &t_pc_tl; }   // apart, or the compiler hoists the thread-local address into the replay thread's path
+#define t_pc (*(pc_tp() == g_pc_rep_tp ? &g_pc_rep : pc_tab_tl()))
 static inline unsigned pc_slot(uint64_t addr) { return (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
 static inline unsigned pc_slot_w(uint64_t addr) { return (unsigned)(((addr >> 16) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
 // a lookup of unknown length (1) may read on to its pool's end, so a short chunk does not answer it
 static inline int pc_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return len > 1 ? addr + len <= c->end : c->reach != REACH_SHORT; }
 static inline const pc_ent *pc_get(uint64_t addr, uint64_t len) {
-    if (t_pc.gen != atomic_load_explicit(&g_pool_gen, memory_order_acquire)) return NULL;
-    const pc_ent *l = &t_pc.last;
+    pc_tab *T = &t_pc;
+    if (T->gen != pool_gen_cur()) return NULL;
+    const pc_ent *l = &T->last;
     if (addr >= l->lo && addr < l->hi && pc_holds(l, addr, len)) return l;
-    pc_ent *w = &t_pc.w[pc_slot_w(addr)];
-    if (addr >= w->lo && addr < w->hi && pc_holds(w, addr, len)) { t_pc.last = *w; return w; }
-    pc_ent *c = &t_pc.e[pc_slot(addr)];
-    if (addr >= c->lo && addr < c->hi && pc_holds(c, addr, len)) { t_pc.last = *c; return c; }
+    pc_ent *w = &T->w[pc_slot_w(addr)];
+    if (addr >= w->lo && addr < w->hi && pc_holds(w, addr, len)) { T->last = *w; return w; }
+    pc_ent *c = &T->e[pc_slot(addr)];
+    if (addr >= c->lo && addr < c->hi && pc_holds(c, addr, len)) { T->last = *c; return c; }
     for (unsigned k = 0; k < PC_RECENT; k++) {
-        const pc_ent *x = &t_pc.r[k];
-        if (addr >= x->lo && addr < x->hi && pc_holds(x, addr, len)) { *c = *x; *w = *x; t_pc.last = *x; return c; }
+        const pc_ent *x = &T->r[k];
+        if (addr >= x->lo && addr < x->hi && pc_holds(x, addr, len)) { *c = *x; *w = *x; T->last = *x; return c; }
     }
     return NULL;
 }
 static void pc_put(int i, uint64_t addr) {   // caller holds g_mu, pool i is resident and holds addr
     uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_relaxed);
-    if (t_pc.gen != gen) {
-        memset(&t_pc.last, 0, sizeof t_pc.last);
-        memset(t_pc.r, 0, sizeof t_pc.r);
-        memset(t_pc.e, 0, sizeof t_pc.e);
-        memset(t_pc.w, 0, sizeof t_pc.w);
-        t_pc.gen = gen;
+    pc_tab *T = &t_pc;
+    if (T->gen != gen) {
+        memset(&T->last, 0, sizeof T->last);
+        memset(T->r, 0, sizeof T->r);
+        memset(T->e, 0, sizeof T->e);
+        memset(T->w, 0, sizeof T->w);
+        T->gen = gen;
     }
-    pc_ent c = {g_pools[i].lo, g_pools[i].hi, g_pools[i].base, g_pools[i].buf, g_pools[i].gpu, g_pools[i].end, g_pools[i].reach};
-    t_pc.e[pc_slot(addr)] = c; t_pc.w[pc_slot_w(addr)] = c; t_pc.r[t_pc.next++ % PC_RECENT] = c; t_pc.last = c;
+    pc_ent c = {g_pools[i].lo, g_pools[i].hi, g_pools[i].base, g_pools[i].buf, g_pools[i].gpu, g_pools[i].blen, g_pools[i].end, g_pools[i].reach};
+    T->e[pc_slot(addr)] = c; T->w[pc_slot_w(addr)] = c; T->r[T->next++ % PC_RECENT] = c; T->last = c;
 }
 static _Atomic uint64_t g_reg_gen = 1;
 // The changes behind g_reg_gen, by generation, so a pool table (pool_gpu) can take just those IDs again; an overwritten note makes it rebuild whole.
@@ -324,7 +350,7 @@ static void pool_new_put(pool_new *n) {   // caller holds g_mu
     }
     pool_table_room();
     pool_index_stale();
-    g_pools[g_npool++] = (pool_ent){n->lo, n->hi, n->a, n->buf, n->buf.gpuAddress, n->mem, 0, clock_gettime_nsec_np(CLOCK_MONOTONIC), n->hi, REACH_END};   // resident only once addressed (pool_res)
+    g_pools[g_npool++] = (pool_ent){n->lo, n->hi, n->a, n->buf, n->buf.gpuAddress, n->mem, 0, clock_gettime_nsec_np(CLOCK_MONOTONIC), n->hi, REACH_END, 0, 0, n->buf.length};   // resident only once addressed (pool_res)
     [g_keep addObject:n->buf];
 }
 void mtl_pool_add(const void *mem, uint64_t size) {
@@ -436,7 +462,7 @@ static int big_new(big_pool *b, uintptr_t lo, uintptr_t hi, uintptr_t end, int r
     }
     pool_table_room();
     g_pidx_ok = 0; atomic_fetch_add(&g_pool_gen, 1);
-    g_pools[g_npool++] = (pool_ent){lo < b->lo ? b->lo : lo, hi > b->hi ? b->hi : hi, lo, buf, buf.gpuAddress, b->mem, 0, clock_gettime_nsec_np(CLOCK_MONOTONIC), end > b->hi ? b->hi : end, reach};
+    g_pools[g_npool++] = (pool_ent){lo < b->lo ? b->lo : lo, hi > b->hi ? b->hi : hi, lo, buf, buf.gpuAddress, b->mem, 0, clock_gettime_nsec_np(CLOCK_MONOTONIC), end > b->hi ? b->hi : end, reach, 0, 0, buf.length};
     [g_keep addObject:buf];
     return g_npool - 1;
 }
@@ -518,13 +544,14 @@ int mtl_addr_known(uint64_t addr, uint64_t len) {
     pthread_mutex_unlock(&g_mu);
     return ok;
 }
-// gpu may be NULL
-static int pool_lookup(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu) {
+// gpu and blen may be NULL
+static int pool_lookup(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) {
     const pc_ent *c = pc_get(addr, len);
     if (c) {
         *buf = (__bridge void *)c->buf;
         *off = addr - c->base;
         if (gpu) *gpu = c->gpu + *off;
+        if (blen) *blen = c->blen;
         return 1;
     }
     int ok = 0;
@@ -537,10 +564,12 @@ static int pool_lookup(uint64_t addr, uint64_t len, void **buf, uint64_t *off, u
         *buf = (__bridge void *)g_pools[i].buf;
         *off = addr - g_pools[i].base;
         if (gpu) *gpu = g_pools[i].gpu + *off;
+        if (blen) *blen = g_pools[i].blen;
         ok = 1;
     }
     pthread_mutex_unlock(&g_mu);
     return ok;
 }
-int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { return pool_lookup(addr, len, buf, off, NULL); }
-int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu) { return pool_lookup(addr, len, buf, off, gpu); }
+int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { return pool_lookup(addr, len, buf, off, NULL, NULL); }
+int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu) { return pool_lookup(addr, len, buf, off, gpu, NULL); }
+static int mtl_gpu_addr_len(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) { return pool_lookup(addr, len, buf, off, gpu, blen); }

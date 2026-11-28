@@ -140,7 +140,7 @@ static void vbuf_need(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di
 }
 static void vbuf_prepare(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {   // NULL dw / di: no bounds
     static uint64_t sub, gen, sparse;
-    uint64_t pool_gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire), sparse_gen = nvn_sparse_gen();
+    uint64_t pool_gen = pool_gen_cur(), sparse_gen = nvn_sparse_gen();
     if (sub != g_sub_serial || gen != pool_gen || sparse != sparse_gen) nvn_hm_clear(&g_vbuf_unaligned, free);
     vbuf_need(rf, dw, di);
     for (int s = 0; s < 16; s++) {
@@ -169,7 +169,7 @@ static id<MTLBuffer> vertex_constants(void) {
 static int bind_vbufs(id<MTL4RenderCommandEncoder> en, const nvn_refl *rf) {
     // apart from the table cache, which vconv_bind may overwrite
     static struct { uint64_t addr, gpu, gen; } cache[16];
-    uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+    uint64_t gen = pool_gen_cur();
     unsigned used = vs_streams(rf); int bad = -1;
     // only the streams the shader's inputs read, which the pipeline's vertex descriptor names (pso_desc); every bound one with no shader
     unsigned want = rf ? used : 0xffffu;

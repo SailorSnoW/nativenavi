@@ -271,6 +271,7 @@ void nvn_queue_reset_drop(void) {
 static void *nq_worker(void *unused) {
     (void)unused;
     pthread_setname_np("NVN queue replay");
+    mtl_pc_claim();
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     void *rt=nvn_rt_join("queue replay thread");
     uint64_t frame=UINT64_MAX;

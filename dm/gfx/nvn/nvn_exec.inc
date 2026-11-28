@@ -64,17 +64,14 @@ static void clear_tex(const p_clear_tex *c) {
     if (paired) bcp_after_to(c->tex, &pair, lv, &c->r);
 }
 
-static const char *cctx_snap(void) {
-    static char b[320];
+static cctx_t cctx_take(void) {
     static uint64_t p_pass, p_up, p_reup, p_ser;
     uint64_t up = 0, reup = 0;
     mtl_pkg_stats(&up, &reup);
     pthread_mutex_lock(&g_deferred_mu); unsigned long nd = (unsigned long)g_deferred.count; pthread_mutex_unlock(&g_deferred_mu);
-    snprintf(b, sizeof b, "frame %llu; since the last submission: passes +%llu, first texture uploads +%llu, re-uploads +%llu, serial table changes +%llu; deferred-release queue %lu",
-             (unsigned long long)atomic_load(&g_cur_frame), (unsigned long long)(g_stat_pass - p_pass), (unsigned long long)(up - p_up), (unsigned long long)(reup - p_reup),
-             (unsigned long long)(g_ser_gen - p_ser), nd);
+    cctx_t r = {atomic_load(&g_cur_frame), g_stat_pass - p_pass, up - p_up, reup - p_reup, g_ser_gen - p_ser, nd};
     p_pass = g_stat_pass; p_up = up; p_reup = reup; p_ser = g_ser_gen;
-    return b;
+    return r;
 }
 // the display link follows the game's present interval, so frame-counting logic is not pulled up to 60
 __attribute__((weak)) int nvn_game_fps(void) { return 60; }   // hle_nvn.c provides the strong definition

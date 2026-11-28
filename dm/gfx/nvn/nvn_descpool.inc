@@ -844,14 +844,22 @@ void arena_commit(uint64_t fence) {
 }
 // An unqualified id * out-parameter is __autoreleasing under ARC: __strong avoids autoreleasing the arena buffer each allocation (docs/reference/frame-rate.md, Arena buffer ownership on allocation).
 // Use the addresses arena_take returns, never g_cur_arena after it: any allocation in between can roll it over to a new block.
-typedef struct { size_t off; uint8_t *cpu; uint64_t gpu; NvArena *a; } arena_at;
-static arena_at arena_take(size_t n, __strong id<MTLBuffer> *buf) {
-    n = (n + 255) & ~(size_t)255;
-    if (!g_cur_arena || g_cur_arena->used + n > g_cur_arena->len) {
-        pthread_mutex_lock(&g_mu); g_cur_arena = arena_new(n); pthread_mutex_unlock(&g_mu);
-        [g_sub_arenas addObject:g_cur_arena];
-    }
-    NvArena *a = g_cur_arena; size_t off = a->used; a->used += n; *buf = a->buf;
+// a: held by g_sub_arenas until its submission's fence (arena_commit), as the buffer is
+typedef struct { size_t off; uint8_t *cpu; uint64_t gpu; __unsafe_unretained NvArena *a; } arena_at;
+static __attribute__((noinline, cold)) arena_at arena_take_slow(size_t n, __unsafe_unretained id<MTLBuffer> *buf) {
+    pthread_mutex_lock(&g_mu); g_cur_arena = arena_new(n); pthread_mutex_unlock(&g_mu);
+    [g_sub_arenas addObject:g_cur_arena];
+    __unsafe_unretained NvArena *a = g_cur_arena; size_t off = a->used; a->used += n; *buf = a->buf;
     return (arena_at){off, a->cpu + off, a->gpu + off, a};
 }
+// arena_take with the buffer handed back unretained: the arena keeps it until its submission's fence, longer than any argument block that names it, so the
+// hot path (encode_args) pays no retain and release per allocation
+static inline __attribute__((always_inline)) arena_at arena_take_u(size_t n, __unsafe_unretained id<MTLBuffer> *buf) {
+    n = (n + 255) & ~(size_t)255;
+    __unsafe_unretained NvArena *a = g_cur_arena;
+    if (__builtin_expect(!a || a->used + n > a->len, 0)) return arena_take_slow(n, buf);
+    size_t off = a->used; a->used += n; *buf = a->buf;
+    return (arena_at){off, a->cpu + off, a->gpu + off, a};
+}
+static arena_at arena_take(size_t n, __strong id<MTLBuffer> *buf) { __unsafe_unretained id<MTLBuffer> b; arena_at r = arena_take_u(n, &b); *buf = b; return r; }
 static size_t arena_alloc(size_t n, __strong id<MTLBuffer> *buf) { return arena_take(n, buf).off; }

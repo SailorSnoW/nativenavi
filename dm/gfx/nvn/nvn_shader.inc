@@ -139,7 +139,7 @@ static void shmap_read(void) {
     uint64_t cbs_seen; uint32_t cbs_runs;
     uint8_t ab_cbuf_only;   // 1: its only uniform-buffer reads are plain CBUF slots, so a block can be patched; 0 not decided, 2 not
     // Borrowed from its arena (a strong reference would pin retired arenas) and reused only within render pass ab_pass: another pass's arena may have been reclaimed.
-    __unsafe_unretained id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; uint32_t ab_binst; uint64_t ab_pgen, ab_gen, ab_ugen;
+    __unsafe_unretained id<MTLBuffer> ab_buf; uint8_t *ab_cpu; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; uint32_t ab_binst; uint64_t ab_pgen, ab_gen, ab_ugen;
     id<MTLLibrary> bflib; int bflib_state; NSMutableArray *bffn;   // bflib: the readable-tile version <key>_bf
     uint64_t mis[4];
     NSString *ventry; id<MTLFunction> vfn; int vfn_state;   // ventry: the entry point loaded (by the depth mode)
@@ -628,17 +628,23 @@ static void up_mfx_read_color(NvShader *cs, const NVNshaderData *sd);
 // A plain pointer (the serial table and lpr hold the object): a function returning an object hands it over retained and autoreleased, two runtime calls at each
 // of the calls a draw makes (docs/reference/frame-rate.md, "Retain and release in every draw's helpers").
 #define prog_get(cp) ((__bridge NvProg *)prog_get_ref(cp))
+// prog_get_ref's last result: the same object, serial and serial table give it again
+static const prog_t *g_pg_lp;
+static uint64_t g_pg_lser, g_pg_lgen;
+static NvProg *g_pg_lpr;
+static void *prog_get_ref(const prog_t *cp);
+// draw_'s per-draw form: the last result compared inline, prog_get_ref called only on a change. Into an __unsafe_unretained variable
+static inline void *prog_fast(const prog_t *p) { return p && p == g_pg_lp && p->serial == g_pg_lser && g_ser_gen == g_pg_lgen ? (__bridge void *)g_pg_lpr : NULL; }
+static inline void *prog_get_v(const prog_t *p) { void *f = prog_fast(p); return f ? f : prog_get_ref(p); }
+#define PROG_GET(p) ((__bridge NvProg *)prog_get_v(p))
 static void *prog_get_ref(const prog_t *cp) {   // the submit thread only
     prog_t *p = (prog_t *)cp;
     if (!p) return NULL;
-    static const prog_t *lp;
-    static uint64_t lser, lgen;
-    static NvProg *lpr;
     uint64_t gen = g_ser_gen;
-    if (p == lp && p->serial == lser && gen == lgen && lpr) return (__bridge void *)lpr;
+    if (p == g_pg_lp && p->serial == g_pg_lser && gen == g_pg_lgen && g_pg_lpr) return (__bridge void *)g_pg_lpr;
     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
     if (have) {
-        lp = p; lser = p->serial; lgen = gen; lpr = have;
+        g_pg_lp = p; g_pg_lser = p->serial; g_pg_lgen = gen; g_pg_lpr = have;
         return (__bridge void *)have;
     }
     shmap_load();

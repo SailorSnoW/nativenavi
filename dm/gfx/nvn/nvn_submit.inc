@@ -376,15 +376,19 @@ static inline void enc_r_visibility(id<MTL4RenderCommandEncoder> e, MTLVisibilit
 // Every address the host hands Metal goes through za_check.
 enum { ZA_SHOW = 4, ZA_TEXT = 176, ZA_LOG = 16 };
 #define ZA_LOW 0x100000ull
-static char g_za[ZA_SHOW][ZA_TEXT], g_za_key[64] = "none";
+static char g_za[ZA_SHOW][ZA_TEXT];
+static const char *g_za_key = "none";
 static uint32_t g_za_n;
 static uint64_t g_za_total;
 static const void *g_za_sh;
-static inline void za_shader(const void *sh, const char *key) {
-    if (sh != g_za_sh) { g_za_sh = sh; strlcpy(g_za_key, key, sizeof g_za_key); }
-}
+// the key in place, not copied at each change of shader: a shader that is encoded stays in g_shcache
+static inline void za_shader(const void *sh, const char *key) { g_za_sh = sh; g_za_key = key; }
+// The first ZA_LOG notes are printed and each command buffer keeps its first ZA_SHOW: past both, a note is only counted
+static inline int za_wants_text(int aside) { return g_za_total < ZA_LOG || (!aside && g_za_n < ZA_SHOW); }
+static inline void za_count(int aside) { if (!aside) g_za_n++; g_za_total++; }
 // aside: in a command buffer of its own, which keeps no list: printed only
 static __attribute__((noinline, cold)) void za_note_(const char *where, long slot, uint64_t gpu, int aside) {
+    if (!za_wants_text(aside)) { za_count(aside); return; }
     char t[ZA_TEXT];
     if (aside) snprintf(t, sizeof t, "%s %ld = %#llx (a command buffer of its own)", where, slot, (unsigned long long)gpu);
     else snprintf(t, sizeof t, "%s %ld = %#llx (pass %llu, last game shader %s)", where, slot, (unsigned long long)gpu, (unsigned long long)g_stat_pass, g_za_key);
