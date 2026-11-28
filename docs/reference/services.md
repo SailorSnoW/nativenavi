@@ -1098,8 +1098,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Symptom:** none seen in a mod. A `.pchtxt` whose `offset_shift` is negative and whose patch is long enough was logged as applied (`mods: … 1 patch(es) from … applied`) and written before the module's base, over whatever the host had mapped there. The synthetic file: `@flag offset_shift -0x100`, then `00000000` and 0x201 bytes.
 - **Cause:** `offset_shift` is a raw `strtoull` result added to a line's 32-bit offset, so a patch's offset is any 64-bit value. `hle_mods.c` `rec_refusal` bounded a patch by its end, `off + len`, and that sum wraps: here the offset is 2^64 - 0x200 and the end 1, below the key page, so "lies outside the module's image" did not fire. The offset is past the code, so nothing else looked at it, and `memcpy(m->base + off, …)` wrote 0x200 bytes below the base.
 - **Fix:** the bound takes the offset and the length one at a time, with no sum (`t_mods`: `wrap.pchtxt`, refused as `invalid`, and a guard zone before the image that stays as it was). The patch files' parsers, the instruction check, the bounds and the write then moved to Rust (`dm/host/rust/src/mods.rs`, [Rust in the host](../development.md#rust-in-the-host)), where the write is a checked sub-slice of the image: a hole in the checks refuses the file, it cannot write outside. One more read is bounded there: the last word a patch touches, when the image ends inside it (no module's does: the key page is page-aligned).
-- **Open:** the records of a file are decoded before any is checked, an IPS run-length record of 9 bytes into as many as 65,535: a 16 MB file of them asks for 120 GB (by reading, not run). A fix keeps a run as its byte and count until it is written.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), reading the parsers before the port; no mod seen sets a negative shift.
+
+### An IPS file of run-length records asked for thousands of times its size
+
+- **Symptom:** none seen in a mod. An IPS or IPS32 file of run-length records, each 8 or 9 bytes of the file standing for up to 65,535 bytes, made `hle_mods.c` allocate what they stand for before any record was checked: a 16 MB file, the largest the host reads, over 120 GB, which ends the game or swaps the Mac to a halt.
+- **Cause:** `dm_mods_parse` (`dm/host/rust/src/mods.rs`) decoded every record into one buffer, which `recs_read` sized from a first pass, so the memory followed the records' lengths, not the file's.
+- **Fix:** a run-length record keeps its byte and its count (`RecOut.fill`, `Patch::Fill`) until it is checked and written: the buffer holds one byte for it, so a file's records never take more than the file. The instruction check reads the run byte by byte as it reads other patches, and the write fills the image's checked sub-slice. `DM_MODS_CHECK`'s `rec` rows still print every byte.
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), reading the parsers before their port to Rust (`cargo test`: 1,000 records of 65,535 keep 1,000 bytes).
 
 ### A game that asks for an amiibo never finds one
 

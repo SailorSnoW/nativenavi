@@ -1,7 +1,7 @@
 //! hle_mods.c's entry points (mods_rs.h): raw pointers become slices for mods.rs.
 #![allow(unsafe_code)]
 
-use crate::mods::{self, RecOut};
+use crate::mods::{self, Patch, RecOut};
 use crate::sys::{input, output};
 use core::ffi::{CStr, c_char, c_int, c_long};
 use core::ptr;
@@ -39,16 +39,29 @@ pub unsafe extern "C" fn dm_mods_parse(
     c_long::try_from(found.recs).unwrap_or(-1)
 }
 
+/// A record's bytes as dm_mods_parse kept them at data: len of them, or with fill its one byte, len times
+///
 /// # Safety
-/// im valid, its base..base+len and changed..changed+nchanged readable; data..data+len readable; at and fin valid
+/// data..data+len readable, or data..data+1 with fill and len > 0; or data null
+unsafe fn kept<'a>(data: *const u8, len: usize, fill: c_int) -> Patch<'a> {
+    // SAFETY: the caller's contract
+    let bytes = unsafe { input(data, if fill != 0 { len.min(1) } else { len }) };
+    match (fill != 0, bytes) {
+        (true, &[byte]) => Patch::Fill(byte, len),
+        _ => Patch::Bytes(bytes),
+    }
+}
+
+/// # Safety
+/// im valid, its base..base+len and changed..changed+nchanged readable; the record's bytes readable as `kept` reads them; at and fin valid
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dm_mods_refusal(im: *const Image, off: u64, data: *const u8, len: u64, at: *mut u64, fin: *mut c_int) -> *const c_char {
+pub unsafe extern "C" fn dm_mods_refusal(im: *const Image, off: u64, data: *const u8, len: u64, fill: c_int, at: *mut u64, fin: *mut c_int) -> *const c_char {
     // SAFETY: the caller's locals
     let (Some(im), Some(at), Some(fin)) = (unsafe { im.as_ref() }, unsafe { at.as_mut() }, unsafe { fin.as_mut() }) else { return ptr::null() };
     let (Ok(image_len), Ok(len)) = (usize::try_from(im.len), usize::try_from(len)) else { return mods::Refusal::Outside.text().as_ptr() };
     // SAFETY: the image is mapped up to its key page and only the loader thread, which is here, writes it before it is sealed; the changed list and
     // the record's bytes are hle_mods.c's heap blocks
-    let (bytes, changed, data) = unsafe { (input(im.base, image_len), input(im.changed, im.nchanged), input(data, len)) };
+    let (bytes, changed, data) = unsafe { (input(im.base, image_len), input(im.changed, im.nchanged), kept(data, len, fill)) };
     let image = mods::Image { bytes, text_end: im.text_end, ro_off: im.ro_off, changed, changed_ok: im.changed_ok != 0 };
     match image.refusal(off, data) {
         Some((why, where_)) => {
@@ -60,12 +73,12 @@ pub unsafe extern "C" fn dm_mods_refusal(im: *const Image, off: u64, data: *cons
 }
 
 /// # Safety
-/// base..base+image_len writable and touched by nothing else during the call; data..data+len readable, outside the image
+/// base..base+image_len writable and touched by nothing else during the call; the record's bytes readable as `kept` reads them, outside the image
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dm_mods_apply(base: *mut u8, image_len: u64, off: u64, data: *const u8, len: u64) -> c_int {
+pub unsafe extern "C" fn dm_mods_apply(base: *mut u8, image_len: u64, off: u64, data: *const u8, len: u64, fill: c_int) -> c_int {
     let (Ok(image_len), Ok(len)) = (usize::try_from(image_len), usize::try_from(len)) else { return 0 };
     // SAFETY: as dm_mods_refusal: the image before the loader seals it, and a heap block of hle_mods.c
-    let (image, data) = unsafe { (output(base, image_len), input(data, len)) };
+    let (image, data) = unsafe { (output(base, image_len), kept(data, len, fill)) };
     c_int::from(mods::apply(image, off, data))
 }
 
@@ -101,6 +114,11 @@ mod tests {
     }
 
     fn refusal(bytes: &[u8], changed: &[[u32; 2]], off: u64, data: &[u8]) -> Option<(&'static CStr, u64, c_int)> {
+        refusal_of(bytes, changed, off, data, data.len() as u64, 0)
+    }
+
+    /// With fill, data is a run-length record's one byte and len what it stands for
+    fn refusal_of(bytes: &[u8], changed: &[[u32; 2]], off: u64, data: &[u8], len: u64, fill: c_int) -> Option<(&'static CStr, u64, c_int)> {
         let im = Image {
             base: bytes.as_ptr(),
             len: bytes.len() as u64,
@@ -112,7 +130,7 @@ mod tests {
         };
         let (mut at, mut fin) = (7, 7);
         // SAFETY: im describes live slices; data is one; at and fin are locals
-        let why = unsafe { dm_mods_refusal(&im, off, data.as_ptr(), data.len() as u64, &mut at, &mut fin) };
+        let why = unsafe { dm_mods_refusal(&im, off, data.as_ptr(), len, fill, &mut at, &mut fin) };
         if why.is_null() {
             assert_eq!((at, fin), (7, 7), "a patch that passes leaves the outputs alone");
             return None;
@@ -124,10 +142,10 @@ mod tests {
     #[test]
     fn parse_through_the_c_entry_point() {
         let (recs, data) = parse(false, b"@flag offset_shift 0x100\n00000010 1F2003D5\n00004000 \"hi\\0\"\n").unwrap();
-        assert_eq!(recs, [RecOut { off: 0x110, len: 4, at: 0 }, RecOut { off: 0x4100, len: 3, at: 4 }]);
+        assert_eq!(recs, [RecOut { off: 0x110, len: 4, at: 0, fill: 0 }, RecOut { off: 0x4100, len: 3, at: 4, fill: 0 }]);
         assert_eq!(data, b"\x1F\x20\x03\xD5hi\0");
         let (recs, data) = parse(true, b"IPS32\x00\x00\x41\x08\x00\x00\x00\x03\xABEEOF").unwrap();
-        assert_eq!((recs.as_slice(), data.as_slice()), (&[RecOut { off: 0x4108, len: 3, at: 0 }][..], &[0xAB; 3][..]));
+        assert_eq!((recs.as_slice(), data.as_slice()), (&[RecOut { off: 0x4108, len: 3, at: 0, fill: 1 }][..], &[0xAB][..]));
         assert!(parse(true, b"IPS32\x00\x00\x41\x08\x00\x00\x00\x03\xAB").is_none() && parse(true, b"").is_none());
         assert_eq!(parse(false, b"").unwrap(), (vec![], vec![]));
         // SAFETY: no file, no outputs
@@ -149,14 +167,25 @@ mod tests {
         assert_eq!(refusal(&[], &[], 0x100, &[]), None); // no image and no list: null pointers of no length
         // SAFETY: bytes is a live vector, the patches live arrays
         unsafe {
-            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0xFFFF_FFFF_FFFF_FF00, wrap.as_ptr(), wrap.len() as u64), 0);
-            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0x17E, nop.as_ptr(), 4), 0);
-            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0x17C, nop.as_ptr(), 4), 1);
-            assert_eq!(dm_mods_apply(ptr::null_mut(), 0, 0x100, nop.as_ptr(), 0), 1);
+            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0xFFFF_FFFF_FFFF_FF00, wrap.as_ptr(), wrap.len() as u64, 0), 0);
+            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0x17E, nop.as_ptr(), 4, 0), 0);
+            assert_eq!(dm_mods_apply(bytes.as_mut_ptr(), bytes.len() as u64, 0x17C, nop.as_ptr(), 4, 0), 1);
+            assert_eq!(dm_mods_apply(ptr::null_mut(), 0, 0x100, nop.as_ptr(), 0, 0), 1);
         }
         assert!(bytes[..0x7C] == [0xE0, 0x03, 0x01, 0xAA].repeat(0x1F) && bytes[0x7C..] == nop);
         // SAFETY: null pointers only
-        assert!(unsafe { dm_mods_refusal(ptr::null(), 0x100, ptr::null(), 0, ptr::null_mut(), ptr::null_mut()) }.is_null());
+        assert!(unsafe { dm_mods_refusal(ptr::null(), 0x100, ptr::null(), 0, 0, ptr::null_mut(), ptr::null_mut()) }.is_null());
+        // a run-length record: its one byte, len times
+        assert_eq!(refusal_of(&bytes, &[], 0x110, &[0xF2], 1, 1), Some((c"uses x18, which Apple's kernel owns", 0x10, 0)));
+        assert_eq!(refusal_of(&bytes, &[], 0x150, &[0x00], 0x30, 1), None);
+        assert_eq!(refusal_of(&bytes, &[], 0x150, &[0x00], 0x31, 1), Some((c"lies outside the module's image", 0x50, 1)));
+        let mut image = [0u8; 16];
+        // SAFETY: image and the run's byte are live arrays
+        unsafe {
+            assert_eq!(dm_mods_apply(image.as_mut_ptr(), 16, 0x104, [0x1F].as_ptr(), 8, 1), 1);
+            assert_eq!(dm_mods_apply(image.as_mut_ptr(), 16, 0x10C, [0x2E].as_ptr(), 5, 1), 0);
+        }
+        assert_eq!(image, [0, 0, 0, 0, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0x1F, 0, 0, 0, 0]);
     }
 
     #[test]

@@ -268,39 +268,77 @@ impl<'a> Iterator for Pchtxt<'a> {
     }
 }
 
-/// A record as hle_mods.c keeps it (mods_rs.h dm_mods_rec): `off` as the file gives it, the bytes at data[at..at + len)
+/// A record as hle_mods.c keeps it (mods_rs.h dm_mods_rec): `off` as the file gives it, the bytes at data[at..at + len); with `fill`, the one
+/// byte at data[at], `len` times
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RecOut {
     pub(crate) off: u64,
     pub(crate) len: u64,
     pub(crate) at: u64,
+    pub(crate) fill: u64,
 }
-const _: () = assert!(size_of::<RecOut>() == 24); // mods_rs.h asserts the same
+const _: () = assert!(size_of::<RecOut>() == 32); // mods_rs.h asserts the same
 
-/// What a patch file holds: how many records with at least one byte, and the bytes of all of them
+/// What a patch file holds: how many records with at least one byte, and the bytes kept for all of them
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parsed {
     pub(crate) recs: usize,
     pub(crate) bytes: u64,
 }
 
-/// Counts a patch file's records and writes those that fit, whole, into `recs` and `data`, in the file's order. None: an IPS file without its
-/// magic or its end marker, or cut inside a record.
+/// A record's bytes until they are written. An IPS run-length record stays its byte and count: 9 bytes of a file stand for up to 65,535
+/// (docs/reference/services.md#an-ips-file-of-run-length-records-asked-for-thousands-of-times-its-size)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Patch<'a> {
+    Bytes(&'a [u8]),
+    Fill(u8, usize),
+}
+
+impl Patch<'_> {
+    const fn len(self) -> usize {
+        match self {
+            Self::Bytes(b) => b.len(),
+            Self::Fill(_, n) => n,
+        }
+    }
+
+    fn get(self, i: usize) -> Option<u8> {
+        match self {
+            Self::Bytes(b) => b.get(i).copied(),
+            Self::Fill(byte, n) => (i < n).then_some(byte),
+        }
+    }
+}
+
+impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for Patch<'a> {
+    fn from(bytes: &'a T) -> Self {
+        Self::Bytes(bytes.as_ref())
+    }
+}
+
+/// Counts a patch file's records and writes those that fit, whole, into `recs` and `data`, in the file's order; a run-length record keeps one
+/// byte. None: an IPS file without its magic or its end marker, or cut inside a record.
 pub(crate) fn parse(ips: bool, file: &[u8], recs: &mut [RecOut], data: &mut [u8]) -> Option<Parsed> {
     let mut found = Parsed { recs: 0, bytes: 0 };
     let mut keep = |rec: Rec<'_>| {
-        let len = rec.payload.clone().count();
+        let (len, kept, fill) = match rec.payload {
+            Payload::Fill(_, n) => (n, n.min(1), true),
+            ref bytes => {
+                let n = bytes.clone().count();
+                (n, n, false)
+            }
+        };
         if len == 0 {
             return;
         }
-        let room = usize::try_from(found.bytes).ok().and_then(|at| data.get_mut(at..)?.get_mut(..len));
+        let room = usize::try_from(found.bytes).ok().and_then(|at| data.get_mut(at..)?.get_mut(..kept));
         if let (Some(slot), Some(room)) = (recs.get_mut(found.recs), room) {
-            *slot = RecOut { off: rec.off, len: len as u64, at: found.bytes };
+            *slot = RecOut { off: rec.off, len: len as u64, at: found.bytes, fill: u64::from(fill) };
             room.iter_mut().zip(rec.payload).for_each(|(to, byte)| *to = byte);
         }
         found.recs += 1;
-        found.bytes += len as u64;
+        found.bytes += kept as u64;
     };
     if ips {
         let mut records = Ips::new(file)?;
@@ -451,7 +489,8 @@ impl Image<'_> {
     }
 
     /// The reason a patch of `data` at the file's offset `rec_off` is refused, and the image offset it is about
-    pub(crate) fn refusal(&self, rec_off: u64, data: &[u8]) -> Option<(Refusal, u64)> {
+    pub(crate) fn refusal<'p>(&self, rec_off: u64, data: impl Into<Patch<'p>>) -> Option<(Refusal, u64)> {
+        let data = data.into();
         let Some(off) = rec_off.checked_sub(NSO_HEADER) else {
             return Some((Refusal::Header, rec_off));
         };
@@ -481,7 +520,7 @@ impl Image<'_> {
             };
             let mut now = was;
             for (addr, byte) in (at..).zip(&mut now) {
-                if let Some(&patched) = addr.checked_sub(off).and_then(|i| data.get(usize::try_from(i).ok()?)) {
+                if let Some(patched) = addr.checked_sub(off).and_then(|i| data.get(usize::try_from(i).ok()?)) {
                     *byte = patched;
                 }
             }
@@ -497,9 +536,15 @@ impl Image<'_> {
 }
 
 /// Writes a patch; false, with nothing written, unless it lies in the image
-pub(crate) fn apply(image: &mut [u8], rec_off: u64, data: &[u8]) -> bool {
+pub(crate) fn apply<'p>(image: &mut [u8], rec_off: u64, data: impl Into<Patch<'p>>) -> bool {
+    let data = data.into();
     let target = rec_off.checked_sub(NSO_HEADER).and_then(|off| usize::try_from(off).ok()).and_then(|off| image.get_mut(off..)?.get_mut(..data.len()));
-    target.map(|slot| slot.copy_from_slice(data)).is_some()
+    target
+        .map(|slot| match data {
+            Patch::Bytes(bytes) => slot.copy_from_slice(bytes),
+            Patch::Fill(byte, _) => slot.fill(byte),
+        })
+        .is_some()
 }
 
 /// A patch file names its build with the trailing zeros cut or all 32 bytes; the loader keeps 16
@@ -515,16 +560,17 @@ mod tests {
     const NOP: [u8; 4] = [0x1F, 0x20, 0x03, 0xD5];
     const X18: [u8; 4] = [0xF2, 0x03, 0x00, 0xAA];
 
-    /// (offset, bytes) of every record; None for an IPS file that is not whole
+    /// (offset, bytes) of every record, a run-length record's repeated; None for an IPS file that is not whole
     fn records(ips: bool, file: &[u8]) -> Option<Vec<(u64, Vec<u8>)>> {
         let need = parse(ips, file, &mut [], &mut [])?;
         let (mut recs, mut data) = (vec![RecOut::default(); need.recs], vec![0xEE; need.bytes as usize]);
         assert_eq!(parse(ips, file, &mut recs, &mut data), Some(need));
         let mut next = 0;
         let out = recs.iter().map(|r| {
-            assert!(r.at == next && r.len > 0, "the bytes follow each other");
-            next += r.len;
-            (r.off, data[r.at as usize..next as usize].to_vec())
+            assert!(r.at == next && r.len > 0 && r.fill <= 1, "the bytes follow each other");
+            next += if r.fill == 1 { 1 } else { r.len };
+            let kept = &data[r.at as usize..next as usize];
+            (r.off, if r.fill == 1 { vec![kept[0]; r.len as usize] } else { kept.to_vec() })
         });
         Some(out.collect())
     }
@@ -614,6 +660,31 @@ mod tests {
     }
 
     #[test]
+    fn a_run_keeps_its_byte_until_it_is_written() {
+        // 9 bytes a record of 65,535: what is kept is one byte a record, not what it stands for
+        let mut file = b"IPS32".to_vec();
+        for k in 0..1000u32 {
+            file.extend((0x100 + k).to_be_bytes());
+            file.extend([0, 0, 0xFF, 0xFF, 0xAB]);
+        }
+        file.extend(b"EEOF");
+        assert_eq!(parse(true, &file, &mut [], &mut []), Some(Parsed { recs: 1000, bytes: 1000 }));
+        let (mut recs, mut data) = (vec![RecOut::default(); 1000], vec![0; 1000]);
+        parse(true, &file, &mut recs, &mut data);
+        assert!(recs.iter().enumerate().all(|(k, r)| *r == RecOut { off: 0x100 + k as u64, len: 0xFFFF, at: k as u64, fill: 1 }) && data == [0xAB; 1000]);
+        // a run checks and writes as the bytes it stands for
+        let mut bytes = MOV.repeat(0x20);
+        let img = Image { bytes: &MOV.repeat(0x20), text_end: 0x80, ro_off: 0x80, changed: &[], changed_ok: true };
+        assert_eq!(img.refusal(0x100, Patch::Fill(0, 0x80)), None);
+        assert_eq!(img.refusal(0x101, Patch::Fill(0, 0x80)), Some((Refusal::Outside, 1)));
+        assert_eq!(img.refusal(0x104, Patch::Fill(0x12, 1)), Some((Refusal::X18, 4))); // e0 03 01 aa becomes 12 03 01 aa: orr x18, x24, x1
+        assert!(
+            apply(&mut bytes, 0x104, Patch::Fill(0x1F, 4)) && bytes[..8] == [0xE0, 0x03, 0x01, 0xAA, 0x1F, 0x1F, 0x1F, 0x1F] && bytes[8..] == MOV.repeat(0x1E)
+        );
+        assert!(!apply(&mut bytes, 0x17D, Patch::Fill(0, 4)) && bytes[0x7C..] == MOV);
+    }
+
+    #[test]
     fn an_ips_offset_that_spells_the_end_marker_ends_the_file() {
         assert_eq!(records(true, b"PATCHEOF\x00\x01\xEE").unwrap(), []);
         assert_eq!(records(true, b"IPS32EOF"), None); // the other kind's marker is a record header, and here a cut one
@@ -682,7 +753,7 @@ mod tests {
         let (mut recs, mut data) = ([RecOut::default(); 3], [0x11; 6]);
         // room for two records, and bytes for the first only
         assert_eq!(parse(false, text, &mut recs[..2], &mut data[..4]), Some(need));
-        assert_eq!(recs, [RecOut { off: 0x10, len: 2, at: 0 }, RecOut::default(), RecOut::default()]);
+        assert_eq!(recs, [RecOut { off: 0x10, len: 2, at: 0, fill: 0 }, RecOut::default(), RecOut::default()]);
         assert_eq!(data, [0xAA, 0xBB, 0x11, 0x11, 0x11, 0x11]);
     }
 

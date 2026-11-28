@@ -396,7 +396,7 @@ static void check_file(const module_t *m, const pfile_t *p, const char *status, 
     fprintf(g_check, "file\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m->name, m->build_id, status, g_mods[p->mod].name, p->path, sha, why ? why : "-");
     for (int k = 0; rs && k < rs->n; k++) {
         fprintf(g_check, "rec\t%llx\t", (unsigned long long)(rs->r[k].off - NSO_HEADER));
-        for (uint64_t j = 0; j < rs->r[k].len; j++) fprintf(g_check, "%02x", rs->data[rs->r[k].at + j]);
+        for (uint64_t j = 0; j < rs->r[k].len; j++) fprintf(g_check, "%02x", rs->data[rs->r[k].at + (rs->r[k].fill ? 0 : j)]);
         fputc('\n', g_check);
     }
 }
@@ -429,7 +429,7 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
         dm_mods_image im = {m->base, m->key_page_off, m->text_end, m->ro_off, changed.run, (size_t)changed.n, changed.ok};
         const char *why = NULL; uint64_t at = 0; int refused = 0, final = 0;
         for (int k = 0; k < rs.n; k++) {
-            uint64_t a = 0; int fin = 0; const char *w = dm_mods_refusal(&im, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, &a, &fin);
+            uint64_t a = 0; int fin = 0; const char *w = dm_mods_refusal(&im, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, (int)rs.r[k].fill, &a, &fin);
             if (w && (!refused++ || (fin && !final))) { why = w; at = a; }
             if (w && fin) final = 1;
         }
@@ -440,7 +440,7 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
             check_file(m, p, final ? "invalid" : "refused", sha, why, final ? NULL : &rs);
         } else {
             for (int k = 0; k < rs.n; k++) {
-                if (!dm_mods_apply(m->base, m->key_page_off, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len)) die("mods: a patch that passed its checks lies outside %s", m->name);
+                if (!dm_mods_apply(m->base, m->key_page_off, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, (int)rs.r[k].fill)) die("mods: a patch that passed its checks lies outside %s", m->name);
                 note_applied(m, rs.r[k].off - NSO_HEADER, rs.r[k].len, p->mod);
             }
             LOG("mods: %s: %d patch(es) from %s applied to %s (build %s)", g_mods[p->mod].name, rs.n, strrchr(p->path, '/') + 1, m->name, m->build_id);
