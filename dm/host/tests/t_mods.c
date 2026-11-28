@@ -1,5 +1,6 @@
-// Mods folder unit test (hle_mods.c): discovery and order.txt, the RomFS overlay list, .pchtxt and IPS32 parsing with the
-// NSO header shift, build ID matching, and the refusals that keep the rewriter's work intact. Expectations are written by hand.
+// Mods folder unit test (hle_mods.c, with its Rust half): discovery and order.txt, the RomFS overlay list, .pchtxt and IPS32 files with the
+// NSO header shift, build ID matching, and the refusals that keep the rewriter's work intact. Expectations are written by hand; the parsers'
+// and the instruction check's own cases are in rust/src/mods.rs.
 #include "../hle_mods.c"
 #include "t_files.h"
 #include <unistd.h>
@@ -23,37 +24,11 @@ static uint32_t word_at(const module_t *m, uint64_t off) { uint32_t w; memcpy(&w
 #define NOP 0xD503201Fu
 
 int main(void) {
-    CHECK(!needs_rewriter(NOP), "nop");
-    CHECK(!needs_rewriter(0xD65F03C0), "ret");
-    CHECK(!needs_rewriter(0x52800240), "mov w0, #18");
-    CHECK(!needs_rewriter(0x14000012), "b +0x48");
-    CHECK(!needs_rewriter(0x91004820), "add x0, x1, #18");
-    CHECK(!needs_rewriter(0xFD400012), "ldr d18, [x0]");
-    CHECK(!needs_rewriter(0xD53B4200), "mrs x0, nzcv");
-    CHECK(!needs_rewriter(0xF9800012), "prfm with prefetch operation 18");
-    CHECK(needs_rewriter(0xAA0003F2) != NULL, "mov x18, x0");
-    CHECK(needs_rewriter(0xF9400012) != NULL, "ldr x18, [x0]");
-    CHECK(needs_rewriter(0xF9000240) != NULL, "str x0, [x18]");
-    CHECK(needs_rewriter(0xD61F0240) != NULL, "br x18");
-    CHECK(needs_rewriter(0x8B120020) != NULL, "add x0, x1, x18");
-    CHECK(needs_rewriter(0xA9004812) != NULL, "stp x18, x18, [x0]");
-    CHECK(needs_rewriter(0xD4000001) != NULL, "svc 0");
-    CHECK(needs_rewriter(0xD53BD040) != NULL, "mrs x0, tpidr_el0");
-    CHECK(needs_rewriter(0xD53BD060) != NULL, "mrs x0, tpidrro_el0");
-    CHECK(needs_rewriter(0xD53BE020) != NULL, "mrs x0, cntpct_el0");
-    CHECK(needs_rewriter(0x085F7C20) != NULL, "ldxrb w0, [x1]");
-    CHECK(needs_rewriter(0xCB2063FF) != NULL, "sub sp, sp, x0");
-    CHECK(needs_rewriter(0xD10263FF) != NULL, "sub sp, sp, #0x98");
-    CHECK(needs_rewriter(0x910263FF) != NULL, "add sp, sp, #0x98");
-    CHECK(!needs_rewriter(0xD10303FF), "sub sp, sp, #0xc0");
-    CHECK(!needs_rewriter(0xD14007FF), "sub sp, sp, #1, lsl #12");
-    CHECK(!needs_rewriter(0xD1026020), "sub x0, x1, #0x98");
-
-    CHECK(bid_matches("0123456789ABCDEF0123456789ABCDEF", BUILD), "build ID, upper case");
-    CHECK(bid_matches(BUILD "00000000", BUILD), "build ID with the zero tail of a 20-byte one");
-    CHECK(bid_matches("0123456789abcdef", "0123456789abcdef0000000000000000"), "build ID with its zeros cut");
-    CHECK(!bid_matches("0123456789abcdef", BUILD), "a cut build ID whose tail is not zero");
-    CHECK(!bid_matches("1123456789abcdef0123456789abcdef", BUILD), "another build");
+    CHECK(dm_mods_bid_matches("0123456789ABCDEF0123456789ABCDEF", BUILD), "build ID, upper case");
+    CHECK(dm_mods_bid_matches(BUILD "00000000", BUILD), "build ID with the zero tail of a 20-byte one");
+    CHECK(dm_mods_bid_matches("0123456789abcdef", "0123456789abcdef0000000000000000"), "build ID with its zeros cut");
+    CHECK(!dm_mods_bid_matches("0123456789abcdef", BUILD), "a cut build ID whose tail is not zero");
+    CHECK(!dm_mods_bid_matches("1123456789abcdef0123456789abcdef", BUILD), "another build");
 
     const char *tmp = getenv("TMPDIR"); char base[1024], p[1536];
     snprintf(base, sizeof base, "%s/t_mods.%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
@@ -85,6 +60,10 @@ int main(void) {
     puts_file(p, "@nsobid-" BUILD "\n00000180 1F2003D5\n");
     snprintf(p, sizeof p, "%s/mods/Gamma/exefs/other.pchtxt", base);
     puts_file(p, "@nsobid-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\n00000100 1F2003D5\n");
+    // offset 0 shifted to -0x100 with 0x201 bytes: the patch's end wraps past 2^64 to 1
+    static char wrap[1200]; int wn = snprintf(wrap, sizeof wrap, "@nsobid-" BUILD "\n@flag offset_shift -0x100\n00000000 ");
+    for (int k = 0; k < 0x201; k++) wn += snprintf(wrap + wn, sizeof wrap - (size_t)wn, "EE");
+    snprintf(p, sizeof p, "%s/mods/Gamma/exefs/wrap.pchtxt", base); puts_file(p, wrap);
     snprintf(p, sizeof p, "%s/dm/main.changed.tsv", base);
     puts_file(p, "# BUILD_ID " BUILD "\n80\t8\n");
 
@@ -104,12 +83,14 @@ int main(void) {
     char want[4096]; snprintf(want, sizeof want, "/explicit:%s/mods/Gamma/romfs:%s/mods/Tunics/Pink/romfs:%s/mods/Alpha/romfs:%s/mods/Beta/atmosphere/contents/%s/romfs:%s/mods/Bundle/Hud/romfs:%s/mods/Bundle/Music/romfs:%s/mods/Pack/Blue/romfs", base, base, base, base, tid, base, base, base);
     const char *overlay = getenv("DM_ROMFS_OVERLAY");
     CHECK(overlay && !strcmp(overlay, want), "overlay list: the explicit folder, then the mods in order");
-    CHECK(g_npfiles == 5, "five patch files found");
+    CHECK(g_npfiles == 6, "six patch files found");
 
     module_t *m = &mods[0];
     strcpy(m->name, "main"); strcpy(m->build_id, BUILD);
     m->text_end = 0x4000; m->key_page_off = 0x8000;
-    m->base = malloc(0x8000);
+    enum { GUARD = 0x400 };
+    uint8_t *guard = malloc(GUARD + 0x8000); memset(guard, 0x77, GUARD);
+    m->base = guard + GUARD;
     for (uint64_t a = 0; a < 0x4000; a += 4) { uint32_t w = 0xAA0103E0; memcpy(m->base + a, &w, 4); }
     memset(m->base + 0x4000, 0x55, 0x4000);
     strcpy(mods[1].name, "sdk"); strcpy(mods[1].build_id, "99999999999999999999999999999999");
@@ -125,11 +106,14 @@ int main(void) {
     CHECK(m->base[0x4008] == 0xAB && m->base[0x400A] == 0xAB && m->base[0x400B] == 0x55, "IPS32: a run-length record");
     CHECK(word_at(m, 0x50) == 0xAA0103E0 && word_at(m, 0x54) == 0xAA0103E0, "a file with an x18 instruction is refused whole");
     CHECK(word_at(m, 0x80) == 0xAA0103E0, "a patch over a word the rewriter moved is refused");
+    int guard_kept = 1; for (int k = 0; k < GUARD; k++) guard_kept &= guard[k] == 0x77;
+    CHECK(guard_kept && m->base[0] == 0xE0, "a patch whose end wraps past 2^64 writes nothing before or in the image");
 
     fflush(g_check);
     size_t cn; char *ct = (char *)read_file(check, &cn);
     CHECK(ct && strstr(ct, "\trefused\tGamma\t") && strstr(ct, "x18.pchtxt\t") && strstr(ct, "\nrec\t50\t1f2003d5\nrec\t54\tf20300aa\n"), "DM_MODS_CHECK: a refused file with its patches as image offsets");
     CHECK(ct && strstr(ct, "\tapplied\tAlpha\t") && strstr(ct, "\nrec\t4000\t686900\n"), "DM_MODS_CHECK: an applied file with its patches");
+    CHECK(ct && strstr(ct, "\tinvalid\tGamma\t") && strstr(ct, "wrap.pchtxt\t") && strstr(ct, "\tlies outside the module's image\n"), "DM_MODS_CHECK: a patch whose end wraps is invalid");
     CHECK(ct && strstr(ct, "file\tmain\t" BUILD "\tapplied\tBeta\t") < strstr(ct, "\tapplied\tAlpha\t"), "DM_MODS_CHECK: the files in the order they are applied, the lowest priority first");
     free(ct);
 

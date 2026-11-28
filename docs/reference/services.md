@@ -1075,9 +1075,17 @@ Most service calls can be found before they crash, before the first boot or the 
 ### A mod's code written past the end of the text was not checked
 
 - **Symptom:** none seen: a patch that writes an `svc`, an `x18` instruction or a timer register read into the padding between a module's text and its read-only data would have been applied, and run raw against Apple's kernel.
-- **Cause:** `hle_mods.c` `rec_refusal` checked the instructions a patch writes only below `TEXT_END`. The padding after it, up to the read-only data, is on the pages the loader seals executable with the text, and mods use it as a code cave: sloperinaGZ's IPS puts its stubs at main+0x3c46400, past `TEXT_END` 0x3c461d0.
+- **Cause:** `hle_mods.c` `rec_refusal` (since then `Image::refusal` in `dm/host/rust/src/mods.rs`) checked the instructions a patch writes only below `TEXT_END`. The padding after it, up to the read-only data, is on the pages the loader seals executable with the text, and mods use it as a code cave: sloperinaGZ's IPS puts its stubs at main+0x3c46400, past `TEXT_END` 0x3c461d0.
 - **Fix:** the check covers the text and that padding (up to `RO_OFF`). The rewriter never writes the padding, so there only the instruction check applies, not the moved-words list. Data patches past it are not checked as code.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game): sloperinaGZ's IPS of main (11 patches, applied), and a synthetic `svc` in a cave (`t_mods`, refused).
+
+### A .pchtxt's offset_shift wrote a patch before the module's image
+
+- **Symptom:** none seen in a mod. A `.pchtxt` whose `offset_shift` is negative and whose patch is long enough was logged as applied (`mods: … 1 patch(es) from … applied`) and written before the module's base, over whatever the host had mapped there. The synthetic file: `@flag offset_shift -0x100`, then `00000000` and 0x201 bytes.
+- **Cause:** `offset_shift` is a raw `strtoull` result added to a line's 32-bit offset, so a patch's offset is any 64-bit value. `hle_mods.c` `rec_refusal` bounded a patch by its end, `off + len`, and that sum wraps: here the offset is 2^64 - 0x200 and the end 1, below the key page, so "lies outside the module's image" did not fire. The offset is past the code, so nothing else looked at it, and `memcpy(m->base + off, …)` wrote 0x200 bytes below the base.
+- **Fix:** the bound takes the offset and the length one at a time, with no sum (`t_mods`: `wrap.pchtxt`, refused as `invalid`, and a guard zone before the image that stays as it was). The patch files' parsers, the instruction check, the bounds and the write then moved to Rust (`dm/host/rust/src/mods.rs`, [Rust in the host](../development.md#rust-in-the-host)), where the write is a checked sub-slice of the image: a hole in the checks refuses the file, it cannot write outside. One more read is bounded there: the last word a patch touches, when the image ends inside it (no module's does: the key page is page-aligned).
+- **Open:** the records of a file are decoded before any is checked, an IPS run-length record of 9 bytes into as many as 65,535: a 16 MB file of them asks for 120 GB (by reading, not run). A fix keeps a run as its byte and count until it is written.
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), reading the parsers before the port; no mod seen sets a negative shift.
 
 ### A game that asks for an amiibo never finds one
 

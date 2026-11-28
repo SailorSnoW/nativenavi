@@ -1,8 +1,22 @@
-//! libc calls, float instructions core lacks, and the panic handler (a red line, then abort, as die()).
+//! libc calls, the C's buffers as slices, float instructions core lacks, and the panic handler (a red line, then abort, as die()).
 #![allow(unsafe_code)]
 
 #[cfg(not(miri))]
 use core::arch::asm;
+
+/// # Safety
+/// p..p+n is readable and not written during 'a, or p is null
+pub(crate) unsafe fn input<'a, T>(p: *const T, n: usize) -> &'a [T] {
+    // SAFETY: the caller's contract; a null pointer is no slice
+    if p.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } }
+}
+
+/// # Safety
+/// p..p+n is initialized, writable and touched by nothing else during 'a, or p is null
+pub(crate) unsafe fn output<'a, T>(p: *mut T, n: usize) -> &'a mut [T] {
+    // SAFETY: the caller's contract; a null pointer is no slice
+    if p.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(p, n) } }
+}
 
 // SAFETY: libSystem's abort, which does not return
 unsafe extern "C" {

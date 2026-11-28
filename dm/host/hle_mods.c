@@ -1,5 +1,6 @@
 // Emulator-style mods (DM_MODS, default <DM_ROOT>/mods): RomFS overlay folders and load-time exefs patches
 #include "dm.h"
+#include "mods_rs.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -13,8 +14,7 @@
 
 typedef struct { char name[256]; char dir[1024]; char root[1024]; int builtin; } mod_t;
 typedef struct { char path[1536]; char bid[65]; int mod, ips; } pfile_t;
-typedef struct { uint64_t off; uint32_t len; uint8_t *data; } rec_t;
-typedef struct { rec_t *r; int n, cap; } recs_t;
+typedef struct { dm_mods_rec *r; uint8_t *data; int n; } recs_t;
 typedef struct { const module_t *m; uint64_t off, len; int mod; } applied_t;
 typedef struct { char path[1536], sha[65], why[400]; int refused, seen; } baked_t;
 
@@ -51,17 +51,6 @@ static uint8_t *read_file(const char *path, size_t *n) {
     if (!buf || got > PATCH_FILE_MAX) { free(buf); return NULL; }
     buf[got] = 0; *n = got;
     return buf;
-}
-
-// build IDs come with trailing zeros cut or all 32 bytes; the loader keeps 16
-static int bid_matches(const char *id, const char *build) {
-    size_t n = strlen(id);
-    if (n < 8 || strlen(build) != 32) return 0;
-    for (size_t k = 0; k < 32; k++) {
-        char a = k < n ? id[k] : '0';
-        if (tolower((unsigned char)a) != tolower((unsigned char)build[k])) return 0;
-    }
-    return 1;
 }
 
 static void pchtxt_bid(const char *path, char out[65]) {
@@ -330,149 +319,17 @@ void dm_mods_set(int i, int on) {
 }
 
 
-static void rec_add(recs_t *rs, uint64_t off, uint32_t len, const uint8_t *data, int fill) {
-    if (!len) return;
-    if (rs->n == rs->cap) {
-        rs->cap = rs->cap ? rs->cap * 2 : 64;
-        rs->r = dm_realloc(rs->r, (size_t)rs->cap * sizeof *rs->r, "the mods' patch records");
-    }
-    uint8_t *copy = malloc(len);
-    if (!copy) die("mods: patch record allocation failed");
-    if (data) memcpy(copy, data, len); else memset(copy, fill, len);
-    rs->r[rs->n++] = (rec_t){off, len, copy};
+// A patch file's records, read by the Rust (mods_rs.h); -1: an IPS file that is not whole
+static int recs_read(recs_t *rs, int ips, const uint8_t *buf, size_t n) {
+    uint64_t bytes = 0;
+    long count = dm_mods_parse(ips, buf, n, NULL, 0, NULL, 0, &bytes);
+    if (count < 0) return -1;
+    rs->r = calloc((size_t)count + 1, sizeof *rs->r); rs->data = calloc(bytes + 1, 1);
+    if (!rs->r || !rs->data) die("mods: patch record allocation failed");
+    rs->n = (int)dm_mods_parse(ips, buf, n, rs->r, (size_t)count, rs->data, bytes, &bytes);
+    return 0;
 }
-static void recs_free(recs_t *rs) { for (int i = 0; i < rs->n; i++) free(rs->r[i].data); free(rs->r); *rs = (recs_t){0}; }
-
-// offsets count from the uncompressed NSO's 0x100-byte header
-static int parse_ips(const uint8_t *b, size_t n, recs_t *rs) {
-    int w = n >= 5 && !memcmp(b, "IPS32", 5) ? 4 : n >= 5 && !memcmp(b, "PATCH", 5) ? 3 : 0;
-    if (!w) return -1;
-    size_t p = 5;
-    for (;;) {
-        if (w == 4 ? p + 4 <= n && !memcmp(b + p, "EEOF", 4) : p + 3 <= n && !memcmp(b + p, "EOF", 3)) return 0;
-        if (p + (size_t)w + 2 > n) return -1;
-        uint64_t off = 0;
-        for (int k = 0; k < w; k++) off = off << 8 | b[p + k];
-        p += (size_t)w;
-        uint32_t len = (uint32_t)b[p] << 8 | b[p + 1]; p += 2;
-        if (len) {
-            if (p + len > n) return -1;
-            rec_add(rs, off, len, b + p, 0); p += len;
-        } else {
-            if (p + 3 > n) return -1;
-            rec_add(rs, off, (uint32_t)b[p] << 8 | b[p + 1], NULL, b[p + 2]); p += 3;
-        }
-    }
-}
-
-static int hex_val(char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; }
-
-static uint32_t parse_string(const char *s, uint8_t *out) {
-    uint32_t n = 0;
-    for (s++; *s && *s != '"'; s++) {
-        if (*s != '\\' || !s[1]) { out[n++] = (uint8_t)*s; continue; }
-        s++;
-        switch (*s) {
-            case 'n': out[n++] = '\n'; break;
-            case 'r': out[n++] = '\r'; break;
-            case 't': out[n++] = '\t'; break;
-            case 'a': out[n++] = '\a'; break;
-            case 'b': out[n++] = '\b'; break;
-            case 'f': out[n++] = '\f'; break;
-            case 'v': out[n++] = '\v'; break;
-            case '0': out[n++] = 0; break;
-            case 'x': if (is_hex(s[1]) && is_hex(s[2])) { out[n++] = (uint8_t)(hex_val(s[1]) << 4 | hex_val(s[2])); s += 2; } break;
-            default: out[n++] = (uint8_t)*s;
-        }
-    }
-    return n;
-}
-
-static void parse_pchtxt(char *text, recs_t *rs) {
-    int enabled = 1, little = 0; uint64_t shift = 0;
-    for (char *line = text, *next; line; line = next) {
-        next = strchr(line, '\n');
-        if (next) *next++ = 0;
-        char *s = trim(line);
-        if (*s == '@') {
-            if (!strncasecmp(s, "@stop", 5)) break;
-            if (!strncasecmp(s, "@enabled", 8)) enabled = 1;
-            else if (!strncasecmp(s, "@disabled", 9)) enabled = 0;
-            else if (!strncasecmp(s, "@little-endian", 14)) little = 1;
-            else if (!strncasecmp(s, "@big-endian", 11)) little = 0;
-            else if (!strncasecmp(s, "@flag", 5)) {
-                char *t = trim(s + 5);
-                if (!strncasecmp(t, "offset_shift", 12)) shift = strtoull(t + 12, NULL, 0);
-            }
-            continue;
-        }
-        int hex8 = 1;
-        for (int k = 0; k < 8 && hex8; k++) hex8 = is_hex(s[k]);
-        if (!enabled || !hex8 || (s[8] != ' ' && s[8] != '\t')) continue;
-        uint32_t off = 0;
-        for (int k = 0; k < 8; k++) off = off << 4 | (uint32_t)hex_val(s[k]);
-        if (little) off = __builtin_bswap32(off);
-        char *v = trim(s + 8);
-        uint8_t *bytes = malloc(strlen(v) + 1); uint32_t n = 0;
-        if (!bytes) die("mods: patch record allocation failed");
-        if (*v == '"') n = parse_string(v, bytes);
-        else for (; is_hex(v[0]) && is_hex(v[1]); v += 2) bytes[n++] = (uint8_t)(hex_val(v[0]) << 4 | hex_val(v[1]));
-        rec_add(rs, (uint64_t)off + shift, n, bytes, 0);
-        free(bytes);
-    }
-}
-
-// An instruction the rewriter replaces would run against Apple's kernel as written; FP / SIMD moves take v18 for x18
-static const char *needs_rewriter(uint32_t w) {
-    unsigned rd = w & 31, rn = w >> 5 & 31, rt2 = w >> 10 & 31, rm = w >> 16 & 31;
-    static const char *x18 = "uses x18, which Apple's kernel owns";
-    if ((w & 0xFFE0001F) == 0xD4000001) return "is an svc";
-    if ((w & 0xFFD80000) == 0xD5180000 && (w >> 16 & 7) == 3 && ((w >> 12 & 15) == 13 || (w >> 12 & 15) == 14)) return "reads or writes a thread or timer system register";
-    if ((w & 0x3F800000) == 0x08000000) return "is an exclusive load or store";
-    if ((w & 0xFFE00000) == 0xCB200000 && rd == 31 && rn == 31) return "moves sp by a register (sub sp, sp, xN)";
-    if ((w & 0xBF800000) == 0x91000000 && rd == 31 && rn == 31 && !(w >> 22 & 1) && (w >> 10 & 0xFFF) % 16) return "moves sp by an immediate that is not a multiple of 16";
-    switch (w >> 25 & 15) {
-        case 8: case 9: {
-            unsigned op = w >> 23 & 7;
-            if (rd == 18) return x18;
-            if (op >= 2 && op != 5 && rn == 18) return x18;
-            if (op == 7 && rm == 18) return x18;
-            return NULL;
-        }
-        case 10: case 11:
-            if ((w & 0x7E000000) == 0x34000000 || (w & 0x7E000000) == 0x36000000) return rd == 18 ? x18 : NULL;
-            if ((w & 0xFFC00000) == 0xD5000000) return rd == 18 ? x18 : NULL;
-            if ((w & 0xFE000000) == 0xD6000000) return rn == 18 || rd == 18 ? x18 : NULL;
-            return NULL;
-        case 4: case 6: case 12: case 14: {
-            int vec = w >> 26 & 1;
-            int literal = (w & 0x3B000000) == 0x18000000, pair = (w & 0x3A000000) == 0x28000000, single = (w & 0x3A000000) == 0x38000000;
-            int excl = (w & 0x3F000000) == 0x08000000, simd_struct = (w & 0xBE000000) == 0x0C000000;
-            int prefetch = (w & 0xFFC00000) == 0xF9800000 || (w & 0xFFE00C00) == 0xF8A00800 || (w & 0xFFE00C00) == 0xF8800000 || (w & 0xFF000000) == 0xD8000000;
-            if (!literal && rn == 18) return x18;
-            if (!vec && !prefetch && rd == 18) return x18;
-            if ((excl || (pair && !vec)) && rt2 == 18) return x18;
-            if (excl && rm == 18) return x18;
-            if (single && !(w >> 24 & 1) && (w >> 21 & 1) && !(w >> 10 & 1) && rm == 18) return x18;
-            if (simd_struct && (w >> 23 & 1) && rm == 18) return x18;
-            return NULL;
-        }
-        case 5: case 13: {
-            int ccmp = (w & 0x1FE00000) == 0x1A400000, three = (w & 0x1F000000) == 0x1B000000;
-            if (rn == 18) return x18;
-            if (!ccmp && rd == 18) return x18;
-            if (!(ccmp && (w >> 11 & 1)) && rm == 18) return x18;
-            if (three && rt2 == 18) return x18;
-            return NULL;
-        }
-        case 7: case 15: {
-            int to_from_int = (w & 0x5F000000) == 0x1E000000 && ((w & 0x00200000) == 0 || (w & 0x0000FC00) == 0);
-            int simd_copy = (w & 0x9FE08400) == 0x0E000400;
-            return (to_from_int || simd_copy) && (rd == 18 || rn == 18) ? x18 : NULL;
-        }
-    }
-    return NULL;
-}
+static void recs_free(recs_t *rs) { free(rs->r); free(rs->data); *rs = (recs_t){0}; }
 
 typedef struct { uint32_t (*run)[2]; int n, ok; } changed_t;
 
@@ -493,41 +350,6 @@ static void changed_read(changed_t *c, const module_t *m, const char *dir) {
     }
     fclose(f);
     c->ok = !strcasecmp(bid, m->build_id);
-}
-
-static int changed_hit(const changed_t *c, uint64_t off, uint64_t len) {
-    int lo = 0, hi = c->n;
-    while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        if ((uint64_t)c->run[mid][0] + c->run[mid][1] <= off) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < c->n && c->run[lo][0] < off + len;
-}
-
-static const char *rec_refusal(const module_t *m, const changed_t *c, const rec_t *r, uint64_t *at, int *final) {
-    *at = r->off; *final = 1;
-    if (r->off < NSO_HEADER) return "lies in the NSO header";
-    uint64_t off = r->off - NSO_HEADER, end = off + r->len;
-    *at = off;
-    if (end > m->key_page_off) return "lies outside the module's image";
-    *final = 0;
-    // a patch may write the padding up to the read-only data (a code cave), sealed with the text and never rewritten
-    uint64_t code_end = m->ro_off > m->text_end ? m->ro_off : m->text_end;
-    if (off >= code_end) return NULL;
-    if (off < m->text_end && !c->ok) return "is code, and the module has no changed-words list of its build beside it (rewrite it with dm/tools/patch_nso.py)";
-    uint64_t text_end = end < m->text_end ? end : m->text_end;
-    if (off < text_end && changed_hit(c, off, text_end - off)) return "replaces an instruction the rewriter already moved out of line";
-    text_end = end < code_end ? end : code_end;
-    for (uint64_t a = off & ~3ull; a < text_end; a += 4) {
-        uint32_t was, now; uint8_t word[4];
-        memcpy(word, m->base + a, 4); memcpy(&was, word, 4);
-        for (int k = 0; k < 4; k++) if (a + k >= off && a + k < end) word[k] = r->data[a + k - off];
-        memcpy(&now, word, 4);
-        const char *why = now != was ? needs_rewriter(now) : NULL;
-        if (why) { *at = a; return why; }
-    }
-    return NULL;
 }
 
 static void note_applied(const module_t *m, uint64_t off, uint64_t len, int mod) {
@@ -574,7 +396,7 @@ static void check_file(const module_t *m, const pfile_t *p, const char *status, 
     fprintf(g_check, "file\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m->name, m->build_id, status, g_mods[p->mod].name, p->path, sha, why ? why : "-");
     for (int k = 0; rs && k < rs->n; k++) {
         fprintf(g_check, "rec\t%llx\t", (unsigned long long)(rs->r[k].off - NSO_HEADER));
-        for (uint32_t j = 0; j < rs->r[k].len; j++) fprintf(g_check, "%02x", rs->r[k].data[j]);
+        for (uint64_t j = 0; j < rs->r[k].len; j++) fprintf(g_check, "%02x", rs->data[rs->r[k].at + j]);
         fputc('\n', g_check);
     }
 }
@@ -585,7 +407,7 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
     baked_t *baked = baked_read(m, dir, &nbaked);
     for (int i = g_npfiles - 1; i >= 0; i--) {
         pfile_t *p = &g_pfiles[i];
-        if (!bid_matches(p->bid, m->build_id)) continue;
+        if (!dm_mods_bid_matches(p->bid, m->build_id)) continue;
         size_t n; uint8_t *buf = read_file(p->path, &n);
         if (!buf) { LOG("[RED] mods: %s: cannot read %s (or it is larger than %u bytes)", g_mods[p->mod].name, p->path, PATCH_FILE_MAX); continue; }
         char sha[65]; sha256_hex(buf, n, sha);
@@ -600,13 +422,14 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
             continue;
         }
         recs_t rs = {0};
-        if (p->ips) { if (parse_ips(buf, n, &rs)) { LOG("[RED] mods: %s: %s is not a whole IPS or IPS32 file: not applied", g_mods[p->mod].name, p->path); recs_free(&rs); free(buf); continue; } }
-        else parse_pchtxt((char *)buf, &rs);
+        int whole = !recs_read(&rs, p->ips, buf, n);
         free(buf);
+        if (!whole) { LOG("[RED] mods: %s: %s is not a whole IPS or IPS32 file: not applied", g_mods[p->mod].name, p->path); continue; }
         if (!read_changed) { changed_read(&changed, m, dir); read_changed = 1; }
+        dm_mods_image im = {m->base, m->key_page_off, m->text_end, m->ro_off, changed.run, (size_t)changed.n, changed.ok};
         const char *why = NULL; uint64_t at = 0; int refused = 0, final = 0;
         for (int k = 0; k < rs.n; k++) {
-            uint64_t a; int fin; const char *w = rec_refusal(m, &changed, &rs.r[k], &a, &fin);
+            uint64_t a = 0; int fin = 0; const char *w = dm_mods_refusal(&im, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, &a, &fin);
             if (w && (!refused++ || (fin && !final))) { why = w; at = a; }
             if (w && fin) final = 1;
         }
@@ -617,9 +440,8 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
             check_file(m, p, final ? "invalid" : "refused", sha, why, final ? NULL : &rs);
         } else {
             for (int k = 0; k < rs.n; k++) {
-                uint64_t off = rs.r[k].off - NSO_HEADER;
-                memcpy(m->base + off, rs.r[k].data, rs.r[k].len);
-                note_applied(m, off, rs.r[k].len, p->mod);
+                if (!dm_mods_apply(m->base, m->key_page_off, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len)) die("mods: a patch that passed its checks lies outside %s", m->name);
+                note_applied(m, rs.r[k].off - NSO_HEADER, rs.r[k].len, p->mod);
             }
             LOG("mods: %s: %d patch(es) from %s applied to %s (build %s)", g_mods[p->mod].name, rs.n, strrchr(p->path, '/') + 1, m->name, m->build_id);
             check_file(m, p, "applied", sha, NULL, &rs);
@@ -635,7 +457,7 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
 void dm_mods_report_unmatched(void) {
     for (int i = 0; i < g_npfiles; i++) {
         pfile_t *p = &g_pfiles[i]; int hit = 0;
-        for (int k = 0; k < g_nmod && !hit; k++) hit = bid_matches(p->bid, g_mod[k].build_id);
+        for (int k = 0; k < g_nmod && !hit; k++) hit = dm_mods_bid_matches(p->bid, g_mod[k].build_id);
         if (!hit) LOG("[RED] mods: %s: %s is for build %s, which no loaded module has (main is %s): made for another version of the game, not applied", g_mods[p->mod].name, p->path, p->bid, dm_main_build());
     }
 }

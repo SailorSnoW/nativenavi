@@ -156,7 +156,10 @@ def host_rows(builds):
     out = {}
     for p in host_files():
         table = None
-        for n, line in enumerate(p.read_text(errors='replace').split('\n'), 1):
+        lines = p.read_text(errors='replace').split('\n')
+        for n, line in enumerate(lines, 1):
+            # a Rust file's unit tests are its last module, with made-up build IDs; a C file's are under tests/, which host_files leaves out
+            if p.suffix == '.rs' and line.strip() == '#[cfg(test)]' and re.match(r'\s*(pub(\(crate\))? )?mod \w+ \{', lines[n] if n < len(lines) else ''): break
             m = re.search(r'\b(k_\w+)\s*\[\]\s*=', line)
             if m: table = m.group(1)
             if line.lstrip().startswith('}'): table = None
