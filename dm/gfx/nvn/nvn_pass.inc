@@ -534,12 +534,13 @@ static void rt_view_upgrade_all(int clear_only) {
         rt_view_upgrade(R.rt.color[i], tex_mtl_replay(R.rt.color[i]), &R.rt.cview[i]);
     }
 }
+// the format attach gives a colour slot, Invalid where it leaves the slot out
 static MTLPixelFormat rt_view_fmt_predict(const tex_t *t, id<MTLTexture> base, const view_t *v, int has_v) {
     MTLPixelFormat want;
-    if (has_v && rtv_upgradable(t, base, v, &want)) return want;
-    return rt_view_fmt(base, v, has_v);
+    if (!(has_v && rtv_upgradable(t, base, v, &want))) want = rt_view_fmt(base, v, has_v);
+    return pso_color_valid((uint32_t)want) ? want : MTLPixelFormatInvalid;
 }
-static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const view_t *v, int has_v) {
+static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const view_t *v, int has_v, int is_color) {
     id<MTLTexture> base = tex_mtl_replay(t); sparse_gpu_wrote(t); tu_wrote(base); bcp_wrote(t, base);
     // Metal's validation stops at an attachment without render-target use
     if (base && !(base.usage & MTLTextureUsageRenderTarget) && !mtl_fmt_block(base.pixelFormat) && base.sampleCount == 1) base = tex_upgrade(t, base, MTLTextureUsageRenderTarget, base.pixelFormat);
@@ -547,12 +548,19 @@ static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const v
     if (has_v && v->set_levels) a.level = v->base_level;
     if (has_v && v->set_layers) { if (t->d.target == 2) a.depthPlane = v->min_layer; else a.slice = v->min_layer; }
     if (base && mtl_fmt_block(base.pixelFormat)) { if (!bcrt_attach(a, base, v, has_v)) { rt_view_fmt(base, v, has_v); a.texture = nil; } return; }   // compressed formats: a shadow or nothing
-    if (base && mtl_fmt_depth(base.pixelFormat) && bcrt_attach(a, base, v, has_v)) return;   // a depth texture through a colour view: a shadow
+    if (base && mtl_fmt_depth(base.pixelFormat) && is_color) {   // a depth texture on a colour slot: a shadow or nothing
+        if (!bcrt_attach(a, base, v, has_v)) {
+            RED_ONCE(177, "color render target is a depth/stencil texture (Metal format %lu %lux%lu layers %lu, view format change %d -> NVN %#x): not attached; draws to this attachment are lost",
+                     (unsigned long)base.pixelFormat, (unsigned long)base.width, (unsigned long)base.height, (unsigned long)base.arrayLength, has_v ? v->set_format : 0, has_v ? v->format : 0);
+            a.texture = nil;
+        }
+        return;
+    }
     // A format-changing view is attached as a Metal view of that format: through an RGBA8_SRGB view the hardware encodes sRGB on write. It lives until this submission completes.
     if (base && has_v && v->set_format) {
         base = rt_view_upgrade(t, base, v); a.texture = base;
         MTLPixelFormat pf = rt_view_fmt(base, v, has_v);
-        if (pf != base.pixelFormat) {
+        if (pf != base.pixelFormat && (!is_color || pso_color_valid((uint32_t)pf))) {
             id<MTLTexture> vw = [base newTextureViewWithPixelFormat:pf];
             if (vw) { a.texture = vw; defer_obj_unref(vw); }
             else { RED_ONCE(67, "cannot create the render target view: format %#x (base texture Metal format %lu)", v->format, (unsigned long)base.pixelFormat); rtv_note_bad_pair(base.pixelFormat, pf); }
@@ -560,6 +568,7 @@ static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const v
             if (nvn_fmt_to_mtl(v->format, &want, swz) && want && want != (uint32_t)base.pixelFormat)
                 RED_ONCE(68, "render target view format %#x cannot be attached (base texture Metal format %lu was created without the format-view usage): drawing in the base format", v->format, (unsigned long)base.pixelFormat); }
     }
+    if (is_color && a.texture && !pso_color_valid((uint32_t)a.texture.pixelFormat)) a.texture = nil;
 }
 // clear_only: only the attachments that have clears (attaching the others would cost a load and a store on TBDR)
 static void *rp_begin_ex_ref(int clear_only);
@@ -613,7 +622,7 @@ static void *rp_begin_ex_(int clear_only) {
     for (int i = 0; i < R.rt.n; i++) {
         if (!R.rt.color[i] || (clear_only == 1 && !R.clear_c[i])) continue;
         if (rt_dup_slot(&R.rt, i)) continue;
-        attach(pd.colorAttachments[i], R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i]);
+        attach(pd.colorAttachments[i], R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], 1);
         if (!pd.colorAttachments[i].texture) continue;
         any = 1;
         pd.colorAttachments[i].loadAction = R.clear_c[i] ? MTLLoadActionClear : MTLLoadActionLoad;
@@ -650,7 +659,7 @@ static void *rp_begin_ex_(int clear_only) {
         PD("L %llu slice-merged pass: layers %d-%d, first draw into layer %d", g_stat_pass + 1, g_sm_lo, g_sm_hi, g_sm_cur);
     }
     if (R.rt.depth && !(clear_only == 1 && !R.clear_d && !R.clear_s)) {
-        attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview);
+        attach(pd.depthAttachment, R.rt.depth, &R.rt.dview, R.rt.has_dview, 0);
         id<MTLTexture> t = pd.depthAttachment.texture;
         MTLPixelFormat pf = t.pixelFormat;
         // Combined storage stays on both attachments, as the pipeline keys name both planes; the unused plane loads and stores unchanged.

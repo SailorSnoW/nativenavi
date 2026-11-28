@@ -247,7 +247,7 @@ static int pso_base_made_d(const pso_key *k, NvShader *vs, NvShader *fs, MTLRend
     if (bkp_ok) *bkp_ok = 0;
     pso4_init(); if (!g_comp4) return 0;
     MTLRenderPipelineDescriptor *d = pso_desc(k, vs, fs, nil, 0); if (dp) *dp = d;
-    if ([d.label isEqualToString:PSO_WHOLE] || !pso_ds_valid((uint32_t)d.depthAttachmentPixelFormat, (uint32_t)d.stencilAttachmentPixelFormat)) return 0;
+    if ([d.label isEqualToString:PSO_WHOLE] || !pso_desc_formats_valid(d, NULL, NULL)) return 0;
     pbase_key bk; pbase_key_of(d, pso_off(k, fs, 0), &bk); if (bkp) { *bkp = bk; *bkp_ok = 1; }
     os_unfair_lock_lock(&g_pbase_lock); int made = hm_get_id(&g_pbase, &bk) != nil; os_unfair_lock_unlock(&g_pbase_lock);
     return made;
@@ -309,7 +309,8 @@ static void pso_predict_rest_(void) {
                 if (!color || rt_dup_slot(r, i) || nvn_fmt_bc(color->d.format)) continue;
                 id<MTLTexture> t = tex_made(color);
                 if (!t) { targets_known = 0; break; }
-                cf[i] = (uint32_t)rt_view_fmt_predict(color, t, &r->cview[i], r->has_cview[i]); samples = (uint32_t)t.sampleCount;
+                uint32_t cpf = (uint32_t)rt_view_fmt_predict(color, t, &r->cview[i], r->has_cview[i]);
+                if (cpf) { cf[i] = cpf; samples = (uint32_t)t.sampleCount; }
             }
             id<MTLTexture> dt = r->depth ? tex_made(r->depth) : nil;
             if (r->depth && !dt) targets_known = 0;

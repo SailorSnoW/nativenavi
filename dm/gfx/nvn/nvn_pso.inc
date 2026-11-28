@@ -126,11 +126,25 @@ static void vs_leave(vs_guard_t g) {
     atomic_store(&g_vs_stalled[g.idx], 0);   // the holder returned: the stripe guards again
     dispatch_semaphore_signal(g_vs_sem[g.idx]);
 }
+// *bad_slot: the first colour slot whose format is not colour-renderable, -1 if none
+static int pso_desc_formats_valid(MTLRenderPipelineDescriptor *d, int *bad_slot, uint32_t *bad_fmt) {
+    if (bad_slot) *bad_slot = -1;
+    for (int i = 0; i < 8; i++) {
+        uint32_t pf = (uint32_t)d.colorAttachments[i].pixelFormat;
+        if (pso_color_valid(pf)) continue;
+        if (bad_slot) *bad_slot = i;
+        if (bad_fmt) *bad_fmt = pf;
+        return 0;
+    }
+    return pso_ds_valid((uint32_t)d.depthAttachmentPixelFormat, (uint32_t)d.stencilAttachmentPixelFormat);
+}
 static id<MTLRenderPipelineState> pso_build_ex(MTLRenderPipelineDescriptor *d, int off, NSError **e, int compile) {
-    // conflicting or non-renderable aspect formats never go to Metal, which can abort instead of returning an NSError
-    if (!pso_ds_valid((uint32_t)d.depthAttachmentPixelFormat, (uint32_t)d.stencilAttachmentPixelFormat)) {
-        if (e) *e = [NSError errorWithDomain:@"nativenavi.NVN.Pipeline" code:1
-            userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"invalid depth/stencil pipeline formats %lu/%lu (compile=%d)",
+    // conflicting or non-renderable attachment formats never go to Metal, which can abort instead of returning an NSError
+    int bad_slot = -1; uint32_t bad_fmt = 0;
+    if (!pso_desc_formats_valid(d, &bad_slot, &bad_fmt)) {
+        if (e) *e = [NSError errorWithDomain:@"nativenavi.NVN.Pipeline" code:1 userInfo:@{NSLocalizedDescriptionKey: bad_slot >= 0
+            ? [NSString stringWithFormat:@"invalid color attachment %d pipeline format %u (compile=%d)", bad_slot, bad_fmt, compile]
+            : [NSString stringWithFormat:@"invalid depth/stencil pipeline formats %lu/%lu (compile=%d)",
                 (unsigned long)d.depthAttachmentPixelFormat, (unsigned long)d.stencilAttachmentPixelFormat, compile]}];
         return nil;
     }

@@ -33,6 +33,7 @@
 #include "nvn_link_latch.h"
 #include "nvn_present_history.h"
 #include "nvn_timestamp.h"
+#include "nvn_pso_ds.h"
 #include "msl_image.h"
 #include "dmsh_chain.h"   // DMSH_CHAIN: the shader library chain version this tree expects
 #include "game_profile.h"

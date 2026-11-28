@@ -318,7 +318,7 @@ static void fsm_attach(MTL4RenderPassDescriptor *pd) {
     MTLRenderPassColorAttachmentDescriptor *c0 = pd.colorAttachments[0]; NSUInteger nl = pd.renderTargetArrayLength ? pd.renderTargetArrayLength : 1;
     for (int k = 0; k < g_fsm_np && k < FSM_MAX; k++) { fsm_draw *m = &g_fsm[k]; MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[k + 1];
         if (c.texture || !c0.texture) break;
-        attach(c, m->rt.color[0], &m->rt.cview[0], m->rt.has_cview[0]);
+        attach(c, m->rt.color[0], &m->rt.cview[0], m->rt.has_cview[0], 1);
         id<MTLTexture> t = c.texture;
         NSUInteger layers = t.textureType == MTLTextureTypeCube || t.textureType == MTLTextureTypeCubeArray ? t.arrayLength * 6 : t.arrayLength;
         if (!t || c.level != m->level || t.pixelFormat != c0.texture.pixelFormat || t.textureType == MTLTextureType2D || t.textureType == MTLTextureType3D || m->slice + nl > layers
