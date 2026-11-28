@@ -85,6 +85,7 @@ static int child_signal(void (*fn)(void *), void *arg) {
     if (!pid) {
         struct rlimit lim = {0, 0}; setrlimit(RLIMIT_CORE, &lim);
         freopen("/dev/null", "w", stderr);
+        signal(SIGSEGV, SIG_DFL); signal(SIGBUS, SIG_DFL);   // a sanitizer's runtime handles them and exits instead
         fn(arg); _exit(0);
     }
     int status; assert(waitpid(pid, &status, 0) == pid);
