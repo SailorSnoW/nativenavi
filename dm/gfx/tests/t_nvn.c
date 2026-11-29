@@ -1269,6 +1269,45 @@ int main(void) {
         printf("(compact records: %d cases, %d smaller, %zu bytes saved)\n", cases, smaller, saved);
         EXPECT("compact records expand to the canonical ones, in no more bytes", 0, bad);
         EXPECT("compact records are smaller in most cases", 1, smaller >= 35);
+        // Plain, compact and special (OP_SIGNAL_EVENT) records through nq_flatten come out as nvn_rec_linear's bytes, and the NQ_COMMANDS buffer pool reuses buffers up to NQ_BPOOL_MAX
+        {
+            static uint32_t ev_w[16] __attribute__((aligned(4096)));
+            NVNmemoryPoolBuilder eb; NVNmemoryPool ep; P(nvnMemoryPoolBuilderSetDefaults)(&eb); P(nvnMemoryPoolBuilderSetStorage)(&eb, ev_w, sizeof ev_w); P(nvnMemoryPoolInitialize)(&ep, &eb);
+            NVNeventBuilder evb; NVNevent ev; P(nvnEventBuilderSetDefaults)(&evb); P(nvnEventBuilderSetStorage)(&evb, &ep, 0); P(nvnEventInitialize)(&ev, &evb);
+            g_rec_compact = 1;
+            P(nvnCommandBufferAddCommandMemory)(&ce, &mp, 0, sizeof m); P(nvnCommandBufferBeginRecording)(&ce);
+            P(nvnCommandBufferSetScissor)(&ce, 0, 0, 1280, 720);                                      // compact
+            P(nvnCommandBufferSetLineWidth)(&ce, 2.0f);                                              // plain
+            P(nvnCommandBufferBindUniformBuffer)(&ce, NVN_SHADER_STAGE_FRAGMENT, 2, 0x30000, 0x100); // compact OPC_UBO
+            P(nvnCommandBufferBindColorState)(&ce, &cs);                                             // compact OPC_STATE
+            P(nvnCommandBufferSignalEvent)(&ce, &ev, NVN_EVENT_SIGNAL_MODE_WRITE, NVN_EVENT_SIGNAL_LOCATION_BOTTOM, 0, 7);   // special
+            P(nvnCommandBufferDrawElementsBaseVertex)(&ce, NVN_DRAW_PRIMITIVE_TRIANGLES, NVN_INDEX_TYPE_UNSIGNED_SHORT, 12, 0x10000, 3);   // compact OPC_DRAW_IDX
+            P(nvnCommandBufferSetDepthClamp)(&ce, 1);                                                // plain
+            NVNcommandHandle hm = P(nvnCommandBufferEndRecording)(&ce);
+            size_t ln = 0; uint8_t *lin = nvn_rec_linear(hm, &ln);
+            nq_job j = {0}; j.objects.klen = 16;
+            nq_flatten(&j, (const uint8_t *)(uintptr_t)hm); nq_end(&j);
+            int flat_ok = j.first && j.first == j.last && j.first->kind == NQ_COMMANDS &&
+                          j.first->length == ln && !memcmp(j.first->bytes, lin, ln) && j.first->signal_count == 1;
+            EXPECT("nq_flatten matches nvn_rec_linear on mixed plain, compact and special records", 1, flat_ok);
+            uint8_t *buf = j.first->bytes; size_t cap = j.first->capacity;
+            pthread_mutex_lock(&nq_mu);
+            nq_buf_give_locked(buf, cap);
+            int pool_has = g_nq_bpool_n > 0 && g_nq_bpool_n <= NQ_BPOOL_N;
+            pthread_mutex_unlock(&nq_mu);
+            nq_node reuse = {0}; nq_buf_take(&reuse);
+            EXPECT("a pooled NQ_COMMANDS buffer is taken again", 1, pool_has && reuse.bytes != NULL && reuse.capacity >= 4096);
+            pthread_mutex_lock(&nq_mu);
+            nq_buf_give_locked(reuse.bytes, reuse.capacity);
+            int before_big = g_nq_bpool_n;
+            uint8_t *huge = malloc(16);
+            nq_buf_give_locked(huge, NQ_BPOOL_MAX + 4096);   // freed, not pooled
+            int after_big = g_nq_bpool_n;
+            pthread_mutex_unlock(&nq_mu);
+            EXPECT("a buffer over NQ_BPOOL_MAX is not pooled", before_big, after_big);
+            free(j.first->signals); free(j.first); free(j.objects.keys); free(j.objects.vals); free(lin);
+            P(nvnEventFinalize)(&ev); P(nvnMemoryPoolFinalize)(&ep);
+        }
         P(nvnCommandBufferFinalize)(&ce); P(nvnMemoryPoolFinalize)(&mp);
     }
     // 5b''. hostseg_size: a 512-byte grant gets HOSTSEG_SMALL; past HOSTSEG_SZ a segment that holds the record

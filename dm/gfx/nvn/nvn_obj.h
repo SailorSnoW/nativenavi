@@ -237,15 +237,19 @@ typedef struct { int32_t prim, first, count, instances, base_instance; uint64_t 
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf, ind; uint64_t mdi_cnt; int32_t mdi_i, pad; } p_draw_idx;   // ind: {count, instances, first index, base vertex, base instance}; mdi_cnt as in p_draw
 // A draw record stops before ind unless indirect or multi-draw; draw_rec / draw_idx_rec give the rest as 0
 static inline const p_draw *draw_rec(const void *a, uint32_t size, p_draw *t) {
-    if (size - 8 >= sizeof *t) return a;
+    uint32_t n = size - 8;
+    if (n >= sizeof *t) return a;
+    if (__builtin_expect(n == offsetof(p_draw, ind), 1)) { memcpy(t, a, offsetof(p_draw, ind)); t->ind = 0; t->mdi_cnt = 0; t->mdi_i = 0; t->pad = 0; return t; }
     memset(t, 0, sizeof *t);
-    memcpy(t, a, size - 8);
+    memcpy(t, a, n);
     return t;
 }
 static inline const p_draw_idx *draw_idx_rec(const void *a, uint32_t size, p_draw_idx *t) {
-    if (size - 8 >= sizeof *t) return a;
+    uint32_t n = size - 8;
+    if (n >= sizeof *t) return a;
+    if (__builtin_expect(n == offsetof(p_draw_idx, ind), 1)) { memcpy(t, a, offsetof(p_draw_idx, ind)); t->ind = 0; t->mdi_cnt = 0; t->mdi_i = 0; t->pad = 0; return t; }
     memset(t, 0, sizeof *t);
-    memcpy(t, a, size - 8);
+    memcpy(t, a, n);
     return t;
 }
 typedef struct { int32_t x, y, z; uint64_t caller, ind; } p_dispatch;   // caller: the game call site's return address; ind: indirect group counts' address

@@ -123,8 +123,8 @@ static pthread_cond_t g_rb_work = PTHREAD_COND_INITIALIZER, g_rb_idle = PTHREAD_
 static rec_blk *g_rb_cur, *g_rb_head, *g_rb_tail, *g_rb_free;
 static int g_rb_busy, g_rb_started, g_rb_sleeping;
 
-static inline uint64_t rec_obj(id o) { return o ? (uint64_t)(uintptr_t)CFBridgingRetain(o) : 0; }
-static inline id rec_id(uint64_t v) { return (__bridge id)(void *)(uintptr_t)v; }
+static inline uint64_t rec_obj(__unsafe_unretained id o) { return o ? (uint64_t)(uintptr_t)CFBridgingRetain(o) : 0; }
+#define rec_id(v) ((__bridge id)(void *)(uintptr_t)(v))
 static inline uint64_t rec_f(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static inline float rec_fv(uint64_t v) { uint32_t u = (uint32_t)v; float f; memcpy(&f, &u, 4); return f; }
 
@@ -408,7 +408,7 @@ static void rx_commit(int cur, DmCommitFB *own, uint64_t ubc) {
 static void rx_flush(void) { if (g_rx_npend) rx_commit(0, nil, 0); }
 static void rec_exec(const rec_t *r) {
     const uint64_t *a = r->a;
-    id e = g_rx_enc;
+    __unsafe_unretained id e = g_rx_enc;
     int after = g_rx_after;
     if (r->op != RO_SIGNAL && r->op != RO_NOTE) g_rx_after = 0;
     switch (r->op) {
@@ -637,8 +637,8 @@ static void rec_publish(void) {
     if (g_rb_sleeping) pthread_cond_signal(&g_rb_work);
     pthread_mutex_unlock(&g_rb_mu);
 }
-static rec_t *rec_put(uint32_t op, uint32_t nobj) {
-    if (g_rb_cur && g_rb_cur->n == REC_BLK) rec_publish();
+static __attribute__((noinline, cold)) rec_t *rec_put_slow(uint32_t op, uint32_t nobj) {
+    if (g_rb_cur && g_rb_cur->n >= REC_BLK) rec_publish();
     if (!g_rb_cur) {
         pthread_mutex_lock(&g_rb_mu);
         if (!g_rb_started) {
@@ -663,6 +663,13 @@ static rec_t *rec_put(uint32_t op, uint32_t nobj) {
     r->op = op;
     r->nobj = nobj;
     return r;
+}
+static inline rec_t *rec_put(uint32_t op, uint32_t nobj) {
+    rec_blk *b = g_rb_cur;
+    if (__builtin_expect(b && b->n < REC_BLK, 1)) {
+        rec_t *r = &b->r[b->n++]; r->op = op; r->nobj = nobj; return r;
+    }
+    return rec_put_slow(op, nobj);
 }
 // the hold ends first, with the game's signal
 static void hold_block(int any) {   // any: also with nothing held yet
@@ -753,7 +760,7 @@ static __attribute__((noreturn)) void rec_missing(id o, SEL s) { MDIE("deferred 
 
 // stand-ins are kept for good, so the real table is passed without a retain
 @interface DmRecTable : NSObject { @public id real; } @end
-static inline void rec_table_op(uint32_t op, id t, uint64_t v, NSUInteger i) { rec_t *r = rec_put(op, 0); r->a[0] = (uint64_t)(uintptr_t)(__bridge void *)((DmRecTable *)t)->real; r->a[1] = v; r->a[2] = i; }
+static inline void rec_table_op(uint32_t op, __unsafe_unretained id t, uint64_t v, NSUInteger i) { rec_t *r = rec_put(op, 0); r->a[0] = (uint64_t)(uintptr_t)(__bridge void *)((DmRecTable *)t)->real; r->a[1] = v; r->a[2] = i; }
 @implementation DmRecTable
 - (void)setAddress:(uint64_t)gpu atIndex:(NSUInteger)i { rec_table_op(RO_T_ADDR, self, gpu, i); }
 - (void)setTexture:(MTLResourceID)t atIndex:(NSUInteger)i { rec_table_op(RO_T_TEX, self, t._impl, i); }
@@ -761,7 +768,7 @@ static inline void rec_table_op(uint32_t op, id t, uint64_t v, NSUInteger i) { r
 - (void)setResource:(MTLResourceID)t atBufferIndex:(NSUInteger)i { rec_table_op(RO_T_RESOURCE,self,t._impl,i); }
 - (id)forwardingTargetForSelector:(SEL)s { rec_missing(self, s); }
 @end
-static inline id rec_table_real(id t) { return [t isKindOfClass:[DmRecTable class]] ? ((DmRecTable *)t)->real : t; }
+static inline id rec_table_real(__unsafe_unretained id t) { return [t isKindOfClass:[DmRecTable class]] ? ((DmRecTable *)t)->real : t; }
 
 @interface DmRecEnc : NSObject @end
 @implementation DmRecEnc
