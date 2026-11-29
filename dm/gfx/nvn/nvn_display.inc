@@ -305,10 +305,11 @@ static double link_gpu_lead(uint64_t frame, double t_in, double cb, double wk_cb
     if (t_in > end) end = t_in;
     return end + pres_gpu - wk_cb;
 }
-// On the display-link thread, once per frame (seconds). Not with present snapshots, which run the game a frame ahead on purpose, nor on the 120 Hz link.
+// On the display-link thread, once per frame (seconds). Not with present snapshots, which run the game a frame ahead on purpose. On the 120 Hz link the latch is off
+// (room 0): only frames that stood a whole tick are drained, and the queue keeps its slack
 static void link_drain_note(double cb, double age, int dropped, double lead, double gpu_lead, double room) {
     if (!link_drain_on()) return;
-    int rate = mtl_link_rate(), ok = !dropped && rate != 120 && !mtl_snap_on();
+    int rate = mtl_link_rate(), ok = !dropped && !mtl_snap_on();
     int k = nvn_link_drain_next(&g_link_drain, cb, age, 1.0 / rate, atomic_load(&g_link_blocked_ns) / 1e9, ok, lead, gpu_lead, room);
     if (k) atomic_store(&g_link_drain_req, k);
     if (k & LINK_DRAIN_LATCH) g_link_latch_misses = 0;
