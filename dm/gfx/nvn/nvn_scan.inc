@@ -91,12 +91,12 @@ static inline void state_bind_program(const void *a) {
 static inline void state_bind_state(const void *a) {
     const p_bind_state *b = a;
     switch (b->kind) {
-        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }
-        case 1: if (memcmp(&S.color, b->bytes, sizeof S.color)) { memcpy(&S.color, b->bytes, sizeof S.color); PSO_DIRTY(); } break;
+        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
+        case 1: if (memcmp(&S.color, b->bytes, sizeof S.color)) { memcpy(&S.color, b->bytes, sizeof S.color); PSO_DIRTY(); } break;   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
         case 2: if (memcmp(&S.chmask, b->bytes, sizeof S.chmask)) { memcpy(&S.chmask, b->bytes, sizeof S.chmask); PSO_DIRTY(); } break;
         case 3: if (memcmp(&S.ms, b->bytes, sizeof S.ms)) { memcpy(&S.ms, b->bytes, sizeof S.ms); PSO_DIRTY(); } break;
-        case 4: if (memcmp(&S.poly, b->bytes, sizeof S.poly)) { memcpy(&S.poly, b->bytes, sizeof S.poly); PSO_DIRTY(); g_ed_dirty |= ED_CULL | ED_WIND | ED_FILL | ED_BIAS | ED_CLIP; } break;
-        case 5: if (memcmp(&S.ds, b->bytes, sizeof S.ds)) { memcpy(&S.ds, b->bytes, sizeof S.ds); g_dss_dirty = 1; } break;   // pso_early, which reads it, is compared by the draw
+        case 4: if (memcmp(&S.poly, b->bytes, sizeof S.poly)) { memcpy(&S.poly, b->bytes, sizeof S.poly); PSO_DIRTY(); g_ed_dirty |= ED_CULL | ED_WIND | ED_FILL | ED_BIAS | ED_CLIP; } break;   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
+        case 5: if (memcmp(&S.ds, b->bytes, sizeof S.ds)) { memcpy(&S.ds, b->bytes, sizeof S.ds); g_dss_dirty = 1; } break;   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; pso_early, which reads it, is compared by the draw
     }
 }
 static inline void state_bind_vattr(const void *a) {

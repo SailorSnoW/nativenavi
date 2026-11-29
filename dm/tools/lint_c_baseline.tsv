@@ -13,7 +13,7 @@ dm/gfx/nvn/nvn_copy.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_descpool.inc	bugprone-suspicious-memory-comparison	1
 dm/gfx/nvn/nvn_display.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_draw.inc	bugprone-suspicious-memory-comparison	3
-dm/gfx/nvn/nvn_draw.inc	clang-analyzer-core.NullDereference	2
+dm/gfx/nvn/nvn_draw.inc	clang-analyzer-core.NullDereference	1
 dm/gfx/nvn/nvn_fence.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_hmap.h	clang-analyzer-unix.cstring.UninitializedRead	2
 dm/gfx/nvn/nvn_mtl.m	clang-analyzer-nullability.NullablePassedToNonnull	1
@@ -33,8 +33,7 @@ dm/gfx/nvn/nvn_shader.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_submit.inc	clang-analyzer-nullability.NullablePassedToNonnull	2
 dm/gfx/nvn/nvn_texture.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_texture.inc	clang-analyzer-unix.cstring.NullArg	1
-dm/gfx/nvn/nvn_vertex.inc	clang-analyzer-core.uninitialized.Assign	2
-dm/gfx/nvn/nvn_vertex.inc	clang-analyzer-unix.cstring.UninitializedRead	3
+dm/gfx/nvn/nvn_vertex.inc	clang-analyzer-unix.cstring.UninitializedRead	1
 dm/gfx/tests/t_alpha.m	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/tests/t_border.m	clang-analyzer-security.ArrayBound	2
 dm/gfx/tests/t_capture.c	bugprone-misplaced-pointer-arithmetic-in-alloc	1
