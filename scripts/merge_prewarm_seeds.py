@@ -17,10 +17,18 @@ ROW = re.compile(rf'R\t[0-9a-f]+|M\t(?:-|{LIBRARY})\t[0-9a-f]+')
 STAGES = {'vertex': '0', 'pixel': '1', 'compute': '5', 'task': '36', 'mesh': '47'}   # a task or mesh shader's stage is NVN2's or the host's slot
 # S: a shader alone, which the host no longer prewarms; C: every compute shader of the map is prewarmed (DM_PSO_ALL_COMPUTE); G: nxnative's geometry pairs
 IGNORED = ('S', 'C', 'G')
+ERO_HIGH = slice(2 * 509, 2 * 512)   # the hex of pso_skey's bytes 509-511, the high bytes of k.early_read_only (a word at 508)
 
 
 def read_rows(path):
     return [ln for ln in Path(path).read_text(encoding='utf-8').splitlines() if ln.strip() and not ln.startswith('#')]
+
+
+def own_layout(row):
+    # nxnative's key since its c0fdbda5 has pool_mark_off in byte 509, which this host lacks: such a row is this host's pipeline with that byte 0
+    head, sep, h = row.rpartition('\t')
+    if not ROW.fullmatch(row) or len(h) < ERO_HIGH.stop: return row
+    return head + sep + h[:ERO_HIGH.start] + '0' * (ERO_HIGH.stop - ERO_HIGH.start) + h[ERO_HIGH.stop:]
 
 
 def read_map(path):
@@ -83,7 +91,7 @@ def plan(lists, profile, parser, note=None, say=print):
     seen = {row_key(r, parsed) for r in listed} - {()}
     added, kinds, names = [], Counter(), []
     for f in lists:
-        rows = read_rows(f)
+        rows = [own_layout(r) for r in read_rows(f)]
         parsed, counts = parse(parser, rows), Counter()
         for row in rows:
             kind = row.split('\t', 1)[0]

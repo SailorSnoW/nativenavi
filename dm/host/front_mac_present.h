@@ -30,3 +30,24 @@ static inline const char *front_mac_layer_opaque_why(int mode, int fullscreen, i
     if (!fullscreen) return "window";
     return mirrored ? "fullscreen on a mirrored display" : "fullscreen on an unmirrored display";
 }
+
+// The screen's mode in fullscreen (front_mac.m screen_match_once, DM_SCREEN_MATCH): 0 keeps every mode; 1 switches a variable-refresh screen to a fixed-rate mode at a
+// multiple of the game's rate; unset (any other value) the same, except that a variable-refresh screen the 120 Hz link paces keeps its mode where the fixed one would be
+// under 120 Hz (120 Hz ProMotion → 60): docs/reference/frame-rate.md#the-60-hz-link-at-40-fps-in-fullscreen-on-a-promotion-screen
+enum {
+    FRONT_MAC_MATCH_OFF = 0,
+    FRONT_MAC_MATCH_FIXED = 1,
+    FRONT_MAC_MATCH_AUTO = 2,
+};
+
+static inline int front_mac_screen_match_mode(const char *env) {
+    if (env && !strcmp(env, "0")) return FRONT_MAC_MATCH_OFF;
+    if (env && !strcmp(env, "1")) return FRONT_MAC_MATCH_FIXED;
+    return FRONT_MAC_MATCH_AUTO;
+}
+
+// vrr: the current mode is variable-refresh; want: the rate link_sync asks for (30, 60 or 120); pick_hz: the best fixed-rate candidate (0 = none);
+// link: the 120 Hz link paces this screen's rate (mtl_link_vrr_120_hz)
+static inline int front_mac_keep_vrr(int mode, int vrr, int want, int pick_hz, int link) {
+    return mode == FRONT_MAC_MATCH_AUTO && vrr && want > 0 && want <= 60 && pick_hz < 120 && link;
+}

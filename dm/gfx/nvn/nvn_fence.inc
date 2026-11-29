@@ -7,9 +7,9 @@ static int bootprof(void) { static int v = -1; if (v < 0) v = getenv("DM_BOOTPRO
 static uint64_t g_bp_lib_n, g_bp_lib_ns, g_bp_pso_n, g_bp_pso_ns, g_bp_up_bytes, g_bp_first_present;
 static uint64_t g_up_total_ns;
 #define GRING 1024
-// frame: the frame + 1 (0 = an empty slot, apart from frame 0); t0 / t1: earliest GPUStart / latest GPUEnd (mach absolute time, ns). A slot a new frame claims is cleared
-// with frame 0 and published with pending 1 last, so no reader sees it claimed with nothing pending.
-static struct { _Atomic uint64_t frame, ns, t0, t1; _Atomic int pending; } g_gpu[GRING];
+// frame: the frame + 1 (0 = an empty slot, apart from frame 0); t0 / t1: earliest GPUStart / latest GPUEnd; c0: earliest commit to g_q4 (gpu_tag_commit); mach absolute
+// time, ns. A slot a new frame claims is cleared with frame 0 and published with pending 1 last, so no reader sees it claimed with nothing pending.
+static struct { _Atomic uint64_t frame, ns, t0, t1, c0; _Atomic int pending; } g_gpu[GRING];
 // DM_NVN_UB: alternating phases in one process, so the power / frequency drift cancels; each phase discards its first 45 frames.
 static int g_ub_n = -1, g_ub_N = 180;
 static _Atomic int g_ub_cur = -1;
@@ -225,6 +225,7 @@ static void gpu_tag_begin(uint64_t f) {
         atomic_store_explicit(&g_gpu[k].ns, 0, memory_order_relaxed);
         atomic_store_explicit(&g_gpu[k].t0, UINT64_MAX, memory_order_relaxed);
         atomic_store_explicit(&g_gpu[k].t1, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_gpu[k].c0, UINT64_MAX, memory_order_relaxed);
         atomic_store_explicit(&g_gpu[k].pending, 1, memory_order_relaxed);
         atomic_store_explicit(&g_gpu[k].frame, tag, memory_order_release);
         return;
@@ -247,6 +248,13 @@ static void gpu_tag_done(uint64_t f, double g0, double g1) {
     }
     atomic_fetch_sub_explicit(&g_gpu[k].pending, 1, memory_order_release);
 }
+// t: right before the commit call; the frame's earliest stays
+static void gpu_tag_commit(DmCommitFB *fb, uint64_t t) {
+    if (!fb || !fb->gpu_tag) return;
+    unsigned k = (fb->gpu_tag - 1) % GRING;
+    if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != fb->gpu_tag) return;
+    for (uint64_t v = atomic_load_explicit(&g_gpu[k].c0, memory_order_relaxed); t < v && !atomic_compare_exchange_weak_explicit(&g_gpu[k].c0, &v, t, memory_order_relaxed, memory_order_relaxed);) {}
+}
 double mtl_gpu_ms(uint64_t f) {
     unsigned k = f % GRING; uint64_t tag = f + 1;
     if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != tag) return -1;
@@ -264,11 +272,20 @@ int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) {
     *t0 = s0; *t1 = s1;
     return s1 >= s0 && s1;
 }
+double mtl_gpu_queue_ms(uint64_t f) {
+    unsigned k = f % GRING; uint64_t tag = f + 1;
+    if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != tag) return -1;
+    if (atomic_load_explicit(&g_gpu[k].pending, memory_order_acquire)) return -1;
+    uint64_t s0 = atomic_load_explicit(&g_gpu[k].t0, memory_order_relaxed), c0 = atomic_load_explicit(&g_gpu[k].c0, memory_order_relaxed);
+    if (atomic_load_explicit(&g_gpu[k].frame, memory_order_acquire) != tag) return -1;
+    return s0 != UINT64_MAX && c0 != UINT64_MAX && s0 >= c0 ? (s0 - c0) / 1e6 : -1;
+}
 static void rp_flush_at(const char *fn, int line);
 #define rp_flush() rp_flush_at(__func__, __LINE__)
 enum { FB_DS_DEPTH = 1, FB_DS_STENCIL = 2, FB_DS_BOTH = 3 };
 static void fb_ds_note_write(uint32_t planes);
-static const char *cctx_snap(void);
+typedef struct { uint64_t frame, dpass, dup, dreup, dser; unsigned long nd; } cctx_t;
+static cctx_t cctx_take(void);   // what is in this submission, formatted only on error
 typedef struct cbs_list cbs_list;
 static cbs_list *cbs_take(void);
 static void cbs_feedback(cbs_list *l, NSError *err, const char *where);
@@ -427,8 +444,8 @@ uint64_t mtl_sub_commit(void) {
         // have advanced g_done before this handler ran, so g_done alone is not the gate.
         if (fence > g_loop_read) g_loop_read = fence;
     }];
-    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f);
-    NSString *cctx = @(cctx_snap());
+    uint64_t gpu_f = atomic_load(&g_cur_frame); gpu_tag_begin(gpu_f); o->gpu_tag = gpu_f + 1;
+    cctx_t cctx = cctx_take();
     cbs_list *cbs = cbs_take(); cbs_fly_put(fence, cbs);
     seg_clk *sc = g_sclk; uint32_t seg_last = g_seg; g_sclk = NULL;
     pthread_mutex_lock(&g_post_mu);
@@ -450,7 +467,9 @@ uint64_t mtl_sub_commit(void) {
             static int n, nv;
             int victim = [cb.error.description containsString:@"InnocentVictim"];
             if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime);
-            if (!victim) MLOG("[RED] state of the failed submission fence=%llu: %s", (unsigned long long)fence, cctx.UTF8String);
+            if (!victim) MLOG("[RED] state of the failed submission fence=%llu: frame %llu; since the last submission: passes +%llu, first texture uploads +%llu, re-uploads +%llu, serial table changes +%llu; deferred-release queue %lu",
+                              (unsigned long long)fence, (unsigned long long)cctx.frame, (unsigned long long)cctx.dpass, (unsigned long long)cctx.dup, (unsigned long long)cctx.dreup,
+                              (unsigned long long)cctx.dser, cctx.nd);
             MLOG("[RED] command buffer execution error: %s", cb.error.localizedDescription.UTF8String);
         }
         char where[64];

@@ -88,10 +88,10 @@ Most service calls can be found before they crash, before the first boot or the 
 
 ### Paths with `.` and `..` components
 
-- **Symptom:** an Atk task aborts in a `switch` default (`UnexpectedDefaultImpl`, then `AbortImpl`) while a stream sound loads.
+- **Symptom:** an Atk task aborts in a `switch` default (`UnexpectedDefaultImpl`, then `AbortImpl`) while a stream sound loads. Or, with mods on (a RomFS overlay), a folder opened by a path with `..` lists nothing.
 - **Cause:** the stream path was `rom:/system/snd/../../sounds/streams/…`, and the host answered "not found" for any `..` component. Horizon's path normalizer resolves `.` and `..` lexically and fails only above the mount root.
-- **Fix:** `host_path_ex` now does the same (`norm_rest` in `hle_fs.c`).
-- **Found on:** Metroid Dread (`main+0x1225a8c`).
+- **Fix:** `host_path_ex` and `img_path` now do the same (`norm_rest`, through `normalize_rest`, in `hle_fs.c`), and so does a listing over an overlay: `OpenDirectory` gave `dir_snapshot` the path as written, which named no folder of the overlay or the base (`dm/host/tests/t_fs_directory.c`).
+- **Found on:** Metroid Dread (`main+0x1225a8c`); the listing upstream (upstream nxnative `54463ed8`), no game seen to fail.
 
 ### RomFS lookups on large directories
 
@@ -254,6 +254,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Permission:** macOS asks once for each game app, at the first scan. A rebuilt app with the same bundle ID asked again (a fresh ad-hoc signature); a second start of the same app did not.
 - **Found on:** a left and a right Joy-Con 2 on an M1 Pro Mac, macOS 27.2: Metroid Dread (both woke and played as one pair, pairing by Sync during the game, the Home quit prompt; a Joy-Con paired back to a Switch 2 woke for it and was left alone, `woke for another host`, until Sync paired it with the Mac again) and Super Mario Odyssey (motion: the cap throw by shaking, from the pair's right Joy-Con; rumble on both Joy-Cons).
 - **Note:** protocol credit: the community's reverse engineering of these controllers ([Finally the Controller Works](https://github.com/Peterksharma/switch2mac), ndeadly/switch2_controller_research, trevlars/switch2-controllers-linux, Nadeflore/switch2-controllers); the code was written from those notes. A Pro Controller 2 (an M4 Pro Mac, Super Mario Bros. Wonder 1.2.0, [issue #1267](https://github.com/seedds/nxnative/issues/1267)) paired by Sync on the first try and sends the Joy-Con 2's report layout (GR `0x1000000`, GL `0x2000000`, C `0x4000`), with full stick travel from its factory calibration and Home's quit prompt; its rumble channel came from the notes and is now checked in Echoes of Wisdom, and its gyro scale is the Joy-Con 2's, not measured on it. Its motion map is measured: [A Pro Controller 2's motion turned a quarter turn](#a-pro-controller-2s-motion-turned-a-quarter-turn). This Mac's own address comes from `IOBluetoothHostController`, read once the app may use Bluetooth; when it cannot be read, controllers are used without bonding (`DM_SW2_HOST` names it).
+
+### A third-party Joy-Con 2 that answers only on the console's command channel
+
+- **Symptom:** with Switch 2 controllers on, holding Sync on a NYXI Hyperion 3 (a Joy-Con 2 replacement that advertises exactly like one: `0x0553`, `057E:2066` / `2067`) logs `command 0x02 timed out` and `the controller did not answer the identity read`, and the host drops it; the controller switches off. A standalone CoreBluetooth probe saw the same: no reply to any command on `649D4AC9-…` (identity read, `0x07/0x01`, `0x10/0x01`, feature masks, player lights), with or without the SMP security request macOS gets from it about 0.8 s after connecting.
+- **Cause:** the controller implements only the console's own path. It takes commands only on the "vibration + command" channel (handle `0x0016`: `65A724B3-…` right, `CE49A830-…` left), as the report the console sends there (`0x00`, a 16-byte rumble block, then the command), and it sends only its side report (handle `0x000E`: `D5A9E01E-…` / `CC1BBBB5-…`, reports `0x08` / `0x07`), never the common report on `AB7DE9BE-…FD2`, even after `0x03/0x0A`. Its compact 30-byte motion carries an orientation quaternion and the accelerometer, no gyro. It ends the connection about 30 s after it is made unless the host is subscribed to the side report. Its memory reads back filler for the stick calibration blocks (the stick drifted with them); the identity block is real (serial, `057E`, `2066`).
+- **Fix:** when the first command on the shared channel gets no answer (before any reply has arrived), `pad_switch2_apple.m` sends it again on the vibration + command channel and routes subsequent commands and 1 s keepalives there (`s2_command_vc`), subscribes to the side report instead of the common report, and rewrites each side report as the common report (`s2_side_to_common`: buttons, the stick in its side's slot, the accelerometer, and the angular rate from the change of orientation between reports at the controller's 800 Hz sample time). Such a controller skips stored stick calibration and uses typical values. Bonding (`0x15`) works through the same channel: the controller then wakes toward the Mac. Rumble needs nothing new: the usual 33-byte report on its vibration channel buzzes it (a 17-byte one, or rumble on the vibration + command channel, does not). Nintendo's Joy-Con 2s answer on the shared channel at once and never reach this path.
+- **Found on:** upstream (upstream nxnative `de958597`), a left and a right NYXI Hyperion 3 (base model) on an M5 Pro Mac (Apple N1 Bluetooth), macOS 26.6.2: Super Mario Odyssey (both as one pair: sticks, buttons, the cap throw by shaking, rumble), Mario Kart World 1.8.0 (a whole race; [issue #3421](https://github.com/seedds/nxnative/issues/3421), [PR #3423](https://github.com/seedds/nxnative/pull/3423)). Motion and side-report layouts follow `novakpetya/linux-switch2`'s `PROTOCOL.md` (sections 13-27). Not checked: a Pro-style third-party controller (its side report `0x09` is not mapped, so Pro Controller 2 does not enter this fallback), and a Nintendo Joy-Con 2 with this change (it takes the unchanged path). Not tried on this game: no such controller here.
 
 ### A Switch 2 controller's stick at rest reads as in use
 
@@ -709,8 +716,16 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** `CRASH sig=11 addr=0 pc=0` with the link register just after a call to a `vi::SetLayerNextHdr…` function.
 - **Cause:** the SDK forwards a layer's HDR metadata through a table its graphics system fills, which is null on the host.
-- **Fix:** the layer HDR metadata calls the host takes over succeed with nothing to apply (`dm/gfx/hle_vi.c`): the content gamut, the HDR to SDR tone mapping, and the standard and extended content luminance ranges. The host presents SDR (`vi::QueryDisplayHdrStatus` says so).
+- **Fix:** the layer HDR metadata calls the host takes over succeed with nothing to apply (`dm/gfx/hle_vi.c`): the content gamut, the HDR to SDR tone mapping, and the standard and extended content luminance ranges. The HDR layer takes no metadata ([HDR output](rendering.md#hdr-output)), so the values are only logged, with `DM_HDR=2`, when they change (at most a line a second each).
 - **Found on:** Donkey Kong Bananza (the set calls).
+
+### vi HDR status
+
+- **Symptom:** with the SDR answer the game never renders HDR on an HDR display: Ocarina of Time keeps an 8-bit window (`0x25`).
+- **Cause:** `nn::vi::QueryDisplayHdrStatus` (on, format, peak in nits) and `QueryDisplayHdrPaperWhite` are answered by the host at the public wrapper (`HLE_FORCE`, `hle_vi.c`), so the SDK's own `DefaultDisplay::QueryHdrStatus`, with its cached status and status event, never runs: a game that asks every frame gets the host's answer every frame, and there is no event to signal. That answer was always SDR.
+- **Fix:** the answer is the present's (`mtl_hdr_vi` in `nvn_present.inc`): with `DM_HDR=2` on a screen with EDR headroom, HDR output (format 1, the flag set, as the SDK's version derives it) with a peak of the live headroom x 203 nits, smoothed and in 5 % steps ([HDR output](rendering.md#hdr-output)); SDR otherwise. Paper white is 203 nits (BT.2408). With `DM_HDR=2` the answer is logged when it changes, at most a line a second. Found upstream (upstream nxnative `b78f3da0`).
+- **Check:** `make -C dm/host/tests build/t_vi_hdr` and run it.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#hdr) in nxnative (1.1.1, v131072): it asks every frame, recreates its window as RGB10A2 holding PQ once told HDR, and follows a new peak on the same frame.
 
 ### oe calls answered without an applet proxy
 

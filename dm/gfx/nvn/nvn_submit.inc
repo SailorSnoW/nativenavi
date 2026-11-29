@@ -376,15 +376,19 @@ static inline void enc_r_visibility(id<MTL4RenderCommandEncoder> e, MTLVisibilit
 // Every address the host hands Metal goes through za_check.
 enum { ZA_SHOW = 4, ZA_TEXT = 176, ZA_LOG = 16 };
 #define ZA_LOW 0x100000ull
-static char g_za[ZA_SHOW][ZA_TEXT], g_za_key[64] = "none";
+static char g_za[ZA_SHOW][ZA_TEXT];
+static const char *g_za_key = "none";
 static uint32_t g_za_n;
 static uint64_t g_za_total;
 static const void *g_za_sh;
-static inline void za_shader(const void *sh, const char *key) {
-    if (sh != g_za_sh) { g_za_sh = sh; strlcpy(g_za_key, key, sizeof g_za_key); }
-}
+// the key in place, not copied at each change of shader: a shader that is encoded stays in g_shcache
+static inline void za_shader(const void *sh, const char *key) { g_za_sh = sh; g_za_key = key; }
+// The first ZA_LOG notes are printed and each command buffer keeps its first ZA_SHOW: past both, a note is only counted
+static inline int za_wants_text(int aside) { return g_za_total < ZA_LOG || (!aside && g_za_n < ZA_SHOW); }
+static inline void za_count(int aside) { if (!aside) g_za_n++; g_za_total++; }
 // aside: in a command buffer of its own, which keeps no list: printed only
 static __attribute__((noinline, cold)) void za_note_(const char *where, long slot, uint64_t gpu, int aside) {
+    if (!za_wants_text(aside)) { za_count(aside); return; }
     char t[ZA_TEXT];
     if (aside) snprintf(t, sizeof t, "%s %ld = %#llx (a command buffer of its own)", where, slot, (unsigned long long)gpu);
     else snprintf(t, sizeof t, "%s %ld = %#llx (pass %llu, last game shader %s)", where, slot, (unsigned long long)gpu, (unsigned long long)g_stat_pass, g_za_key);
@@ -398,8 +402,9 @@ static inline void at_addr(id t, uint64_t gpu, NSUInteger i, const char *where, 
     if (__builtin_expect(gpu < ZA_LOW, 0)) za_note_(where, (long)i, gpu, aside);
     [(id<MTL4ArgumentTable>)t setAddress:gpu atIndex:i];
 }
-// The vertex table persists across encoders and submissions: every write to it is tracked.
-static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
+// The vertex table persists across encoders and submissions: every write to it is tracked. Streams 0..13 sit at slots 16..29 and 14..15 at 14..15 (VB_SLOT): any
+// other write there (PULL_SLOT, a wide line's block) leaves the stream's slot stale for bind_vbufs (g_vbuf_dirty), which writes its own with enc_r_vbuf_vb.
+static inline void enc_r_vbuf_vb(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
     (void)e;
     uint32_t bit = 1u << i;
     za_check(gpu, "vertex table slot", (long)i);
@@ -407,12 +412,16 @@ static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint
     if (rec_on()) rec_table_op(RO_T_ADDR, g_vt, gpu, i); else [g_vt setAddress:gpu atIndex:i];
     g_vt_addr[i] = gpu; g_vt_valid |= bit; g_vbuf_set++;
 }
+static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
+    if (i >= 14 && i <= 29) g_vbuf_dirty |= 1u << (i < 16 ? i : i - 16);
+    enc_r_vbuf_vb(e, i, gpu);
+}
 static inline void enc_r_args(id<MTL4RenderCommandEncoder> e, MTLRenderStages s, uint64_t gpu, NSUInteger i) {
     if (s == MTLRenderStageVertex) { enc_r_vbuf(e, i, gpu); return; }
-    // a run of mesh draws is drawn before the table changes, with the addresses its draws had
     za_check(gpu, "fragment table slot", (long)i);
-    uint32_t bit = 1u << i;
-    if (!(g_ft_valid & bit) || g_ft_addr[i] != gpu) { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
+    uint32_t bit = 1u << i;   // the fragment table persists as the vertex table does, and only this writes it
+    if ((g_ft_valid & bit) && g_ft_addr[i] == gpu) { if (g_vbuf_cache) return; }
+    else { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ft, gpu, i); else [g_ft setAddress:gpu atIndex:i];
 }
 static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n]; }

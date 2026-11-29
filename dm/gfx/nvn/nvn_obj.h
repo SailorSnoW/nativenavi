@@ -237,15 +237,19 @@ typedef struct { int32_t prim, first, count, instances, base_instance; uint64_t 
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf, ind; uint64_t mdi_cnt; int32_t mdi_i, pad; } p_draw_idx;   // ind: {count, instances, first index, base vertex, base instance}; mdi_cnt as in p_draw
 // A draw record stops before ind unless indirect or multi-draw; draw_rec / draw_idx_rec give the rest as 0
 static inline const p_draw *draw_rec(const void *a, uint32_t size, p_draw *t) {
-    if (size - 8 >= sizeof *t) return a;
+    uint32_t n = size - 8;
+    if (n >= sizeof *t) return a;
+    if (__builtin_expect(n == offsetof(p_draw, ind), 1)) { memcpy(t, a, offsetof(p_draw, ind)); t->ind = 0; t->mdi_cnt = 0; t->mdi_i = 0; t->pad = 0; return t; }
     memset(t, 0, sizeof *t);
-    memcpy(t, a, size - 8);
+    memcpy(t, a, n);
     return t;
 }
 static inline const p_draw_idx *draw_idx_rec(const void *a, uint32_t size, p_draw_idx *t) {
-    if (size - 8 >= sizeof *t) return a;
+    uint32_t n = size - 8;
+    if (n >= sizeof *t) return a;
+    if (__builtin_expect(n == offsetof(p_draw_idx, ind), 1)) { memcpy(t, a, offsetof(p_draw_idx, ind)); t->ind = 0; t->mdi_cnt = 0; t->mdi_i = 0; t->pad = 0; return t; }
     memset(t, 0, sizeof *t);
-    memcpy(t, a, size - 8);
+    memcpy(t, a, n);
     return t;
 }
 typedef struct { int32_t x, y, z; uint64_t caller, ind; } p_dispatch;   // caller: the game call site's return address; ind: indirect group counts' address
@@ -277,11 +281,15 @@ typedef struct { int32_t on; } p_rast_discard;
 void mtl_exec(const uint8_t *handle);
 void mtl_sub_fill(uint64_t dst, uint64_t n, uint32_t value);
 void mtl_exec_rest(const uint64_t *handles, int n);   // the handles of this submission after the current one (pass lookahead)
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], uint64_t *copy);   // returns the ticket at once; period_s: minimum display time (0 = none); *copy: its snapshot copy (0 = none)
+uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], int vi_hdr, uint64_t *copy);   // returns the ticket at once; period_s: minimum display time (0 = none); vi_hdr: mtl_hdr_vi_answer when the game queued it; *copy: its snapshot copy (0 = none)
 void mtl_present_wait(uint64_t ticket);                    // its blit committed to the GPU queue
 void mtl_present_wait_texture(uint64_t ticket, uint64_t copy);   // with a snapshot, its copy has run on the GPU; else as mtl_present_wait
 void mtl_present_flush(void);
 void mtl_present_test_stall(uint64_t ns);
+#ifdef __OBJC__
+@protocol MTLSharedEvent;
+void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v);   // unit tests: each present's drawable wait first waits on the GPU for ev to reach v (nil: none)
+#endif
 int mtl_display_hz(void);                                   // 0 without a window
 void mtl_set_tex_pool_n(int n);                            // IDs outside it read as empty
 void mtl_set_samp_pool_n(int n);
@@ -292,6 +300,7 @@ double mtl_gpu_ms(uint64_t f);
 void mtl_ab_gpu(uint64_t f, double gpu_ms, double frame_ms);
 void xv_test_counts(int *dc, int *viol);
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1);   // mach ns; 0 if not all complete
+double mtl_gpu_queue_ms(uint64_t f);   // the frame's first commit to g_q4 to its first GPU start; −1 until all complete, or with no commit time
 void mtl_stats(uint64_t *passes, uint64_t *draws);
 void mtl_args_stats(uint64_t *enc, uint64_t *reuse, uint64_t *patch);
 void mtl_use_stats(uint64_t *call, uint64_t *skip);
@@ -308,6 +317,7 @@ int mtl_link_rate(void);
 void mtl_link_mode_set(int mode);   // DM_PRESENT_LINK's values, applied at the next present
 double mtl_presented_time(uint64_t n);   // s; 0 = not ready, −1 = dropped; n from 1
 int mtl_link_tick(uint64_t n, double *target, double *lead_ms, int *ticks, double *gap_ms);   // 0 = none (no link, or not taken yet)
+int mtl_present_queue_ms(uint64_t n, double *ms);   // the n-th present's commit to its command buffer's GPU start; 0 = not known yet
 int mtl_link_stalled(void);   // queued frames are dropped instead of shown
 int mtl_snap_on(void);
 uint64_t mtl_snap_acquire_wait(void);

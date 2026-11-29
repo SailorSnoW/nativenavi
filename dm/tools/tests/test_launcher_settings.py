@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import re
+import struct
 from pathlib import Path
 import tempfile
 import unittest
@@ -42,6 +43,31 @@ class LauncherSettingsTests(unittest.TestCase):
         s = build(OOT)['DM_PRESENT_UPSCALE']
         self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Game', 'off'))
         self.assertEqual(s['options'], [['off', 'Standard'], ['metalfx', 'MetalFX']])
+
+    def test_hdr_is_listed_only_when_main_imports_the_hdr_query(self):
+        """vi-hdr: main imports nn::vi::QueryDisplayHdrStatus, as the host's dm_game_imports reads it (nvn_present.inc mtl_hdr_game_native)"""
+        schema = json.loads((ROOT / 'docs/launcher.schema.json').read_text(encoding='utf-8'))
+        for case, files, listed in [
+                ('no modules', {}, False),
+                ('main imports it', {'main.patched.bin': module(HDR_QUERY)}, True),
+                ('main imports another vi call', {'main.patched.bin': module('_ZN2nn2vi11OpenDisplayEPPNS0_7DisplayEPKc')}, False),
+                ('main defines it', {'main.patched.bin': module(HDR_QUERY, defined=True)}, False),
+                ('only another module imports it', {'main.patched.bin': module('x'), 'subsdk0.patched.bin': module(HDR_QUERY)}, False)]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=['en-US']):
+                for name, data in files.items(): (Path(tmp) / name).write_bytes(data)
+                out = settings.build(OOT, tmp, Path(tmp) / 'control.nacp')
+                rows = {s['env']: s for s in out['settings']}
+                self.assertEqual('DM_HDR' in rows, listed)
+                if listed:   # the host reads 0 and 2 (nvn_present.inc hdr_mode_parse): upstream's 1, an inverse tone map, is not offered
+                    s = rows['DM_HDR']
+                    self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Game', '0'))
+                    self.assertEqual(s['options'], [['0', 'Off'], ['2', "Game's HDR"]])
+                self.assertEqual(conforms(out, schema, schema), [])
+
+    def test_launcher_and_host_ask_for_the_same_hdr_query(self):   # settings.py's vi-hdr and nvn_present.inc mtl_hdr_game_native
+        self.assertTrue(HDR_QUERY.startswith(settings.VI_HDR_QUERY))
+        names = set(re.findall(r"""['"](_ZN2nn2vi\d+QueryDisplayHdr\w*)['"]""", (ROOT / 'dm/gfx/nvn/nvn_present.inc').read_text(encoding='utf-8')))
+        self.assertEqual(names, {settings.VI_HDR_QUERY})
 
     def test_frame_buffering_follows_the_profile(self):
         s = build(OOT)['DM_PRESENT_SNAP']
@@ -145,6 +171,20 @@ class LauncherSettingsTests(unittest.TestCase):
                         patch.object(settings.nacp, 'languages', return_value=['en-US']), self.assertRaises(SystemExit) as e:
                     settings.build(OOT, tmp, Path(tmp) / 'control.nacp')
                 self.assertIn(why, str(e.exception))
+
+
+HDR_QUERY = '_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE'
+
+
+def module(symbol, defined=False):
+    """A rewritten module's image as nso_syms.dynsyms reads it: the MOD0 offset at +4, MOD0 with the dynamic table's offset, DT_STRTAB and DT_SYMTAB,
+    the null symbol and one symbol, undefined (an import) unless defined"""
+    img = bytearray(0x200)
+    struct.pack_into('<I', img, 4, 0x10)
+    img[0x10:0x14] = b'MOD0'; struct.pack_into('<i', img, 0x14, 0x40 - 0x10)
+    struct.pack_into('<qQqQqQ', img, 0x40, 5, 0x130, 6, 0x100, 0, 0)
+    struct.pack_into('<IBBHQQ', img, 0x118, 1, 0x12, 0, 1 if defined else 0, 0, 0)
+    return bytes(img[:0x131]) + symbol.encode() + b'\0'
 
 
 def conforms(value, node, root, at='$'):

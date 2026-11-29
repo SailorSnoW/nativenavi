@@ -122,6 +122,7 @@ uint64_t guest_ticks(void);           // 31.25 MHz
 uint64_t guest_tick_hz(void);
 int dm_detclock_enabled(void);
 void dm_fstep_settle(void);   // window size, visibility, screen or fullscreen changed, or graphics resumed
+int mtl_link_vrr_120_hz(int hz);   // nvn_display.inc: in fullscreen the 120 Hz display link paces 60 and 30 fps on a variable-refresh screen at this rate
 void guest_clock_freeze_for(int reason, int on);   // reason: 0 tick hold, 1 background, 2 system keyboard, 3 NVN prepare, 4 NVN archive init
 void guest_clock_read_wait(void);     // counts dm_clock_reads; waits while backgrounded or preparing
 extern __thread uint64_t dm_clock_reads;

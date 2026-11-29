@@ -154,6 +154,7 @@ static const char *fwd_slashes(const char *p, char *buf, size_t n) {
     buf[i] = 0; return buf;
 }
 static int norm_rest(const char *rest, char *out, size_t n);
+static const char *normalize_rest(const char *rest, char *out, size_t n);
 static int rom_overlay_path(const mount_t *m, const char *rest, char *out, size_t n, int *deleted);
 // Changed while the game runs: open files stay, later opens and listings follow.
 static char g_overlay_live[4096];
@@ -175,8 +176,8 @@ static int img_path(const char *p, int *mi, int64_t *k) {
     for (int i = 0; i < g_nmnt; i++) {
         if (!mnt_is(&g_mnt[i], p, ln)) continue;
         if (!g_mnt[i].img) return 0;
-        char normed[1024]; const char *rest = c + 1; *mi = i;
-        if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) { *k = -1; return 1; } rest = normed; }
+        char normed[1024]; const char *rest = normalize_rest(c + 1, normed, sizeof normed); *mi = i;
+        if (!rest) { *k = -1; return 1; }
         char ov[1024]; int deleted = 0;
         if (g_mnt[i].overlay[0] && rom_overlay_path(&g_mnt[i], rest, ov, sizeof ov, &deleted)) return 0;
         if (deleted) { errno = ENOENT; *k = -1; return 1; }
@@ -427,6 +428,11 @@ static int norm_rest(const char *rest, char *out, size_t n) {
     }
     return 1;
 }
+// rest itself when it has no "." or ".." component, else its normalized form in out; NULL with errno when that fails
+static const char *normalize_rest(const char *rest, char *out, size_t n) {
+    if (!strstr(rest, "/.") && strcmp(rest, ".") && strcmp(rest, "..") && strncmp(rest, "./", 2) && strncmp(rest, "../", 3)) return rest;
+    return norm_rest(rest, out, n) ? out : NULL;
+}
 // create: only the last component may be missing
 static int host_path_ex(const char *p, char *out, size_t n, int *ro, int create) {
     char fwd[1024]; p = fwd_slashes(p, fwd, sizeof fwd); const char *c = strchr(p, ':');
@@ -435,8 +441,8 @@ static int host_path_ex(const char *p, char *out, size_t n, int *ro, int create)
     for (int i = 0; i < g_nmnt; i++) {
         if (!mnt_is(&g_mnt[i], p, ln)) continue;
         if (ro) *ro = g_mnt[i].ro;
-        char normed[1024]; const char *rest = c + 1;
-        if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) return 0; rest = normed; }
+        char normed[1024]; const char *rest = normalize_rest(c + 1, normed, sizeof normed);
+        if (!rest) return 0;
         if (g_mnt[i].overlay[0] && !create) return rom_overlay_path(&g_mnt[i], rest, out, n, NULL);
         strlcpy(out, g_mnt[i].dir, n);
         while (*rest) {
@@ -1032,9 +1038,8 @@ static size_t names_first(char (*names)[0x301], size_t n, size_t nover, size_t n
     free(again); free(by);
     return m;
 }
-// -1 with errno when an overlay folder cannot be read
+// rest: with forward slashes, normalized. -1 with errno when an overlay folder cannot be read
 static int dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
-    char fwd[1024]; rest = fwd_slashes(rest, fwd, sizeof fwd);
     char *roots = strdup(m->overlay);
     size_t cap = 2048; char (*names)[0x301] = malloc(cap * sizeof *names);
     const char **all = calloc(65, sizeof *all);
@@ -1114,7 +1119,8 @@ HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → o
     h->d = d; strlcpy(h->path, hp, sizeof h->path); h->mode = mode;
     const char *c = strchr(path, ':');
     if (c) for (int i = 0; i < g_nmnt; i++) if (g_mnt[i].overlay[0] && mnt_is(&g_mnt[i], path, (size_t)(c - path))) {
-        if (dir_snapshot(h, &g_mnt[i], c + 1)) {
+        char fwd[1024], normed[1024]; const char *rest = normalize_rest(fwd_slashes(c + 1, fwd, sizeof fwd), normed, sizeof normed);
+        if (!rest || dir_snapshot(h, &g_mnt[i], rest)) {
             int err = errno;
             closedir(d);
             free(h);

@@ -51,11 +51,11 @@ static id<MTLComputePipelineState> kernel_named(NSString *name) {
 // The binding of an address as the replay makes it (encode_args, NVN_RB_SBUFQ): the buffer that holds it and the offset there, or none, with its length table
 typedef struct { id<MTLBuffer> buf; uint64_t off; id<MTLBuffer> table; uint32_t before, total; } binding;
 static binding bind_addr(uint64_t addr) {
-    binding b = {0}; void *mb; uint64_t mo, gpu;
+    binding b = {0}; void *mb; uint64_t mo, gpu, blen = 0;
     uint32_t t[DMSH_SBLEN_SLOTS * 2]; memset(t, 0xEE, sizeof t);
     nvn_rbind rb = {.kind = NVN_RB_SBUFQ, .sbx = SLOT + 1};
-    if (addr && mtl_gpu_addr(addr, 1, &mb, &mo, &gpu)) { b.buf = (__bridge id<MTLBuffer>)mb; b.off = mo; sblen_put(t, &rb, b.buf, mo); }
-    else { b.buf = dummy_buf(); b.off = 0; sblen_put(t, &rb, nil, 0); }
+    if (addr && mtl_gpu_addr_len(addr, 1, &mb, &mo, &gpu, &blen)) { b.buf = (__bridge id<MTLBuffer>)mb; b.off = mo; sblen_put(t, &rb, blen, mo); }
+    else { b.buf = dummy_buf(); b.off = 0; sblen_put(t, &rb, 0, 0); }
     b.before = t[2 * SLOT]; b.total = t[2 * SLOT + 1];
     b.table = [g_dev newBufferWithBytes:t length:sizeof t options:MTLResourceStorageModeShared];
     return b;

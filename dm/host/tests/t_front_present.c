@@ -1,4 +1,5 @@
-// The Metal layer's opacity policy (../front_mac_present.h): non-opaque only in fullscreen on a mirrored display, or as DM_MAC_COMPOSITED forces.
+// The Mac front end's policies (../front_mac_present.h): the Metal layer non-opaque only in fullscreen on a mirrored display, or as DM_MAC_COMPOSITED forces;
+// the screen's mode in fullscreen (DM_SCREEN_MATCH, front_mac_keep_vrr).
 #include "../front_mac_present.h"
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +33,25 @@ int main(void) {
     CHECK(!strcmp(front_mac_layer_opaque_why(FRONT_MAC_COMP_AUTO, 0, 1), "window"), "why window");
     CHECK(!strcmp(front_mac_layer_opaque_why(FRONT_MAC_COMP_AUTO, 1, 0), "fullscreen on an unmirrored display"), "why fullscreen unmirrored");
     CHECK(!strcmp(front_mac_layer_opaque_why(FRONT_MAC_COMP_AUTO, 1, 1), "fullscreen on a mirrored display"), "why fullscreen mirrored");
+
+    CHECK(front_mac_screen_match_mode(NULL) == FRONT_MAC_MATCH_AUTO, "DM_SCREEN_MATCH unset -> auto");
+    CHECK(front_mac_screen_match_mode("0") == FRONT_MAC_MATCH_OFF, "0 -> keeps every mode");
+    CHECK(front_mac_screen_match_mode("1") == FRONT_MAC_MATCH_FIXED, "1 -> a fixed-rate mode for variable-refresh screens too");
+    CHECK(front_mac_screen_match_mode("") == FRONT_MAC_MATCH_AUTO, "empty -> auto");
+    CHECK(front_mac_screen_match_mode("2") == FRONT_MAC_MATCH_AUTO, "other -> auto");
+
+    // kept only by default, for 30 / 60 Hz requests, where the 120 Hz link paces the screen and no fixed candidate of 120 Hz or more exists
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 60, 1) == 1, "auto, VRR, 60 Hz asked, fixed 60 candidate, 120 Hz link -> kept");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 30, 60, 1) == 1, "auto, VRR, 30 Hz asked, fixed 60 candidate, 120 Hz link -> kept");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 0, 1) == 1, "auto, VRR, 60 Hz asked, no fixed candidate, 120 Hz link -> kept");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 120, 1) == 0, "240 Hz VRR with a fixed 120 Hz candidate -> fixed 120 Hz");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 30, 120, 1) == 0, "240 Hz VRR at 30 Hz asked with a fixed 120 Hz candidate -> fixed 120 Hz");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 120, 60, 1) == 0, "120 Hz asked -> the mode search decides");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_FIXED, 1, 60, 60, 1) == 0, "DM_SCREEN_MATCH=1 -> fixed-rate mode");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_FIXED, 1, 30, 60, 1) == 0, "DM_SCREEN_MATCH=1 at 30 Hz asked -> fixed-rate mode");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 0, 60, 60, 1) == 0, "a fixed-rate mode is not kept as VRR");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 60, 0) == 0, "no 120 Hz link (144 Hz, or DM_PRESENT_LINK set) -> fixed-rate mode");
+    CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 0, 60, 1) == 0, "nothing asked -> not kept");
 
     printf("front present policy: %d checks, %d failed\n", checks, fails);
     return fails != 0;

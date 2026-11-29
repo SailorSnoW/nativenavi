@@ -207,6 +207,8 @@ static void script_player(int p);
 // A restart of the process (a reset's fallback) goes on from here (DM_CTL_FROM), not from the reset line again.
 static _Atomic long g_ctl_off;
 long dm_ctl_offset(void) { return atomic_load(&g_ctl_off); }
+void mtl_hdr_set_requested(int mode);
+__attribute__((weak)) void mtl_hdr_set_requested(int mode) { (void)mode; }   // nvn_present.inc; host tests without graphics
 static void *ctl_main(void *arg) {
     const char *path = arg;
     const char *from = getenv("DM_CTL_FROM");
@@ -246,7 +248,9 @@ static void *ctl_main(void *arg) {
                 if (!strncmp(line, "peek ", 5)) { char *e2; uint64_t a = strtoull(line + 5, &e2, 16); dm_ctl_peek(a, (int)strtol(e2, NULL, 0)); continue; }
                 if (!strncmp(line, "memdump ", 8)) { char *e2, *e3; uint64_t a = strtoull(line + 8, &e2, 16), n = strtoull(e2, &e3, 0);
                                                      while (*e3 == ' ') e3++; dm_ctl_memdump(a, n, e3); continue; }
-                if (!strncmp(line, "env ", 4)) { char *eq = strchr(line + 4, '='); if (eq) { *eq = 0; setenv(line + 4, eq + 1, 1); LOG("DM_CTL: env %s=%s", line + 4, eq + 1);
+                if (!strncmp(line, "env ", 4)) { char *eq = strchr(line + 4, '='); if (eq) { *eq = 0;
+                                                     if (!strcmp(line + 4, "DM_HDR")) { int m = strcmp(eq + 1, "2") ? 0 : 2; mtl_hdr_set_requested(m); LOG("DM_CTL: env DM_HDR=%d", m); continue; }
+                                                     setenv(line + 4, eq + 1, 1); LOG("DM_CTL: env %s=%s", line + 4, eq + 1);
                                                      if (!strncmp(line + 4, "DM_IMU_", 7) || !strcmp(line + 4, "DM_SIX_DELAY")) { imu_env_reread(); } } continue; }
                 if (!strncmp(line, "texdump ", 8)) { void dm_gfx_texdump_next(const char *path); dm_gfx_texdump_next(line + 8); LOG("DM_CTL: colour targets of the next frame → %s (as DM_NVN_TEXDUMP)", line + 8); continue; }
                 if (!strncmp(line, "passdump ", 9)) { void dm_gfx_passdump_next(long n); dm_gfx_passdump_next(atol(line + 9)); LOG("DM_CTL: passes of the next %ld frames (as DM_NVN_PASSDUMP)", atol(line + 9)); continue; }

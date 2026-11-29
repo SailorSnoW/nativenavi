@@ -361,8 +361,12 @@ static int fb_depth_snap(NvShader *fs, const nvn_rbind *b, int tid, uint64_t ser
     return 1;
 }
 // Run before the colour attachments' snapshots and tile reads, which need the pass this decides on.
-static void fb_depth_rule(NvShader *fs, uint32_t dsw) {
-    uint64_t dser = R.rt.depth->serial; int slot[4], stid[4], ns = 0;
+// A draw that samples no plane of the depth attachment is kept (fbd) while the depth serial, the fragment stage's bindings and the registrations hold; not for a shader that
+// reads handles out of a uniform buffer (bindless)
+static void fb_depth_rule(__unsafe_unretained NvShader *fs, uint32_t dsw) {
+    uint64_t dser = R.rt.depth->serial, fgen = fbc_gen_load();
+    if (!fs->rf.bindless && dser && fs->fbd_dser == dser && fs->fbd_agen == g_args_gen[1] && fs->fbd_fgen == fgen) return;
+    int slot[4], stid[4], ns = 0;
     uint32_t direct = fs->rf.bindless ? fb_texu_reads(fs, dser, R.rt.n > 0) : 0;
     uint32_t slot_planes[4];
     const uint8_t *texs; int ntexs = sh_tex_list(fs, &texs);
@@ -376,7 +380,11 @@ static void fb_depth_rule(NvShader *fs, uint32_t dsw) {
         if (!image && ns < 4) { slot[ns] = i; stid[ns] = tid; slot_planes[ns++] = planes; }
         else direct |= planes;
     }
-    if (!ns && !direct) return;
+    if (!ns && !direct) {
+        if (!fs->rf.bindless && dser) { fs->fbd_dser = dser; fs->fbd_agen = g_args_gen[1]; fs->fbd_fgen = fgen; }
+        return;
+    }
+    fs->fbd_dser = 0;
     if (!fb_depth_on()) { g_fb_dread |= FB_DS_BOTH; return; }
     for (int q = 0; q < ns; q++) {
         if (!(slot_planes[q] & dsw) || !fb_depth_snap(fs, &fs->rf.b[slot[q]], stid[q], dser)) direct |= slot_planes[q];
@@ -403,7 +411,43 @@ static id<MTLTexture> fb_view(int tid, uint64_t ser, id<MTLTexture> base, id<MTL
     if (v) { os_unfair_lock_lock(&g_rmu); if (tid > 0 && tid < g_ntreg && g_treg[tid].ok && !g_treg[tid].gone && g_treg[tid].t.serial == ser) vc_put(base, g_treg[tid].t.pool, &k, v); os_unfair_lock_unlock(&g_rmu); }
     return v;
 }
-static void fb_prepare(NvProg *pr) {
+// Most draws sample no attachment of their pass. That finding is kept for the fragment shader while its bindings (g_args_gen[1]), the registrations (g_fbc_gen) and the
+// targets hold (g_fbsc), and inside an open pass the whole call is skipped (fb_c in NvShader) while nothing of the pass was read: only its write masks are taken then
+static struct { const void *fs; uint64_t agen, fgen, pass, setrt_n, dser, cser[8]; int n; uint32_t cmask; } g_fbsc;
+static inline int fbc_rt_same(uint64_t fgen) {
+    if (g_fbsc.fgen == fgen && g_fbsc.pass == g_pass.serial && g_fbsc.setrt_n == g_setrt_n && g_setrt_n) return 1;
+    if (R.rt.n != g_fbsc.n || (R.rt.depth ? R.rt.depth->serial : UINT64_MAX) != g_fbsc.dser) return 0;
+    for (int k = 0; k < R.rt.n && k < 8; k++) if ((R.rt.color[k] ? R.rt.color[k]->serial : UINT64_MAX) != g_fbsc.cser[k]) return 0;
+    return 1;
+}
+static void fbc_keep(__unsafe_unretained NvShader *fs, uint64_t fgen, uint32_t cmask) {
+    g_fbsc.fs = (__bridge const void *)fs; g_fbsc.agen = g_args_gen[1]; g_fbsc.fgen = fgen;
+    g_fbsc.pass = g_pass.serial; g_fbsc.setrt_n = g_setrt_n;
+    g_fbsc.n = R.rt.n; g_fbsc.cmask = cmask; g_fbsc.dser = R.rt.depth ? R.rt.depth->serial : UINT64_MAX;
+    for (int k = 0; k < R.rt.n && k < 8; k++) g_fbsc.cser[k] = R.rt.color[k] ? R.rt.color[k]->serial : UINT64_MAX;
+}
+static inline uint32_t fb_chmask8(uint32_t m) {   // bit k: target k's channel mask is not 0
+    m = (m | (m >> 1)) & 0x55555555u; m = (m | (m >> 2)) & 0x11111111u;
+    m = (m | (m >> 3)) & 0x03030303u; m = (m | (m >> 6)) & 0x000f000fu;
+    return (m | (m >> 12)) & 0xffu;
+}
+static __attribute__((noinline)) void fb_prepare_slow(__unsafe_unretained NvProg *pr);
+static inline __attribute__((always_inline)) void fb_prepare(__unsafe_unretained NvProg *pr) {
+    __unsafe_unretained NvShader *fs = pr ? pr->sh[1] : nil;
+    if (__builtin_expect(fs && g_enc && fs->fb_c_pass == g_pass.serial && fs->fb_c_setrt == g_setrt_n && fs->fb_c_agen == g_args_gen[1] && fs->fb_c_fgen == fbc_gen_load() &&
+                         fs->fb_c_spass == g_fb_pass && g_fb_pass == g_stat_pass && !(g_fb_rmask | g_fb_dread | g_fb_rebind), 1)) {
+        g_draw_seq++; g_fb_n = 0;
+        g_fb_wmask |= fs->fb_c_cmask & fb_chmask8(S.chmask.mask) & (fs->rf.color_known ? fs->rf.color_mask : 0xffu);
+        if (fs->fb_c_has_depth) {
+            if (S.ds.dt && S.ds.dw) g_fb_dwrote |= FB_DS_DEPTH;
+            if (S.ds.st && (S.st_wmask[0] || S.st_wmask[1]) && (S.ds.fail_f != NVN_STENCIL_OP_KEEP || S.ds.zfail_f != NVN_STENCIL_OP_KEEP || S.ds.zpass_f != NVN_STENCIL_OP_KEEP
+                || S.ds.fail_b != NVN_STENCIL_OP_KEEP || S.ds.zfail_b != NVN_STENCIL_OP_KEEP || S.ds.zpass_b != NVN_STENCIL_OP_KEEP)) g_fb_dwrote |= FB_DS_STENCIL;
+        }
+        return;
+    }
+    fb_prepare_slow(pr);
+}
+static __attribute__((noinline)) void fb_prepare_slow(__unsafe_unretained NvProg *pr) {
     g_draw_seq++; g_fb_n = 0;
     if (g_fb_rebind) { args_dirty_all(); g_fb_rebind = 0; }   // the previous draw had a substituted binding: re-encode with the originals
     if (!pr || (!R.rt.n && !R.rt.depth) || !fb_mode()) return;
@@ -416,8 +460,12 @@ static void fb_prepare(NvProg *pr) {
             || S.ds.fail_b != NVN_STENCIL_OP_KEEP || S.ds.zfail_b != NVN_STENCIL_OP_KEEP || S.ds.zpass_b != NVN_STENCIL_OP_KEEP)) dsw |= FB_DS_STENCIL;
     }
     if (!fs) { fb_ds_before_write(dsw); g_fb_dwrote |= dsw; return; }   // vertex-only draws can still write either plane
-    uint32_t wm = 0;
-    for (int k = 0; k < R.rt.n && k < 8; k++) if (R.rt.color[k] && ((S.chmask.mask >> (4 * k)) & 0xf) && (fs->rf.color_known ? fs->rf.color_mask >> k & 1 : 1)) wm |= 1u << k;
+    uint64_t fgen = fbc_gen_load();
+    int rt_same = g_fbsc.fs && fbc_rt_same(fgen);
+    uint32_t rt_cmask = 0;
+    if (rt_same) rt_cmask = g_fbsc.cmask;
+    else for (int k = 0; k < R.rt.n && k < 8; k++) if (R.rt.color[k]) rt_cmask |= 1u << k;
+    uint32_t wm = rt_cmask & fb_chmask8(S.chmask.mask) & (fs->rf.color_known ? fs->rf.color_mask : 0xffu);   // the attachments this draw writes
     if (g_enc && (wm & g_fb_rmask)) { g_fb_split++; rp_end(); fb_pass_sync(); }   // an earlier draw of this pass read an attachment this one writes: it must not see these writes
     fb_ds_before_write(dsw);
     if (R.rt.depth) fb_depth_rule(fs, dsw);
@@ -426,10 +474,13 @@ static void fb_prepare(NvProg *pr) {
         if (pool) g_fb_dread_pool = 1;
         if (pool || fs->rf.dyn) g_fb_dread |= FB_DS_BOTH;
     }
-    uint64_t tile[4]; int ntile = fb_tile_plan(pr, wm, tile);
-    const uint8_t *texs; int ntexs = sh_tex_list(fs, &texs);
+    // a hit: no binding of fs names a colour attachment of R.rt, so the tile plan finds none either
+    int fbc_hit = rt_same && g_fbsc.fs == (__bridge const void *)fs && g_fbsc.agen == g_args_gen[1] && g_fbsc.fgen == fgen, fbc_keepable = 1;
+    uint64_t tile[4] = {0}; int ntile = fbc_hit ? 0 : fb_tile_plan(pr, wm, tile);
+    const uint8_t *texs; int ntexs = fbc_hit ? 0 : sh_tex_list(fs, &texs);
     for (int ti = 0; ti < ntexs && g_fb_n < 4; ti++) {
         const nvn_rbind *b = &fs->rf.b[texs[ti]];
+        if (b->kind == NVN_RB_TEXU) fbc_keepable = 0;   // read out of a uniform buffer: no binding generation covers it
         int image = b->kind == NVN_RB_IMG && !b->rw && !b->atom && b->reg < 32;
         // A TEXU handle has no slot, so it never reads the tile, and no level is pinned for it. Arrays and tables of handles are not taken.
         int texu = b->kind == NVN_RB_TEXU && !b->n;
@@ -439,6 +490,7 @@ static void fb_prepare(NvProg *pr) {
         if (R.rt.depth && R.rt.depth->serial == ser) continue;
         for (int k = 0; k < R.rt.n && k < 8 && g_fb_n < 4; k++) {
             if (!R.rt.color[k] || R.rt.color[k]->serial != ser) continue;
+            fbc_keepable = 0;
             if (!image && !texu && (tile[b->reg >> 6] >> (b->reg & 63) & 1)) { PD("N %llu same-pass feedback sampling: slot %d reads attachment %d ser=%llu from the tile", g_stat_pass + !g_enc, b->reg, k, (unsigned long long)ser); continue; }
             uint64_t aser; int lv, sl; rt_sub(&R.rt, k, &aser, &lv, &sl);
             os_unfair_lock_lock(&g_rmu);
@@ -521,8 +573,18 @@ static void fb_prepare(NvProg *pr) {
             PD("N %llu same-pass feedback sampling: attachment %d ser=%llu level %d layer %d copied into a snapshot; this draw samples the snapshot", g_stat_pass + !g_enc, k, (unsigned long long)ser, lv, sl);
         }
     }
+    if (!fbc_hit) { if (fbc_keepable) fbc_keep(fs, fgen, rt_cmask); else g_fbsc.fs = NULL; }
     g_fb_wmask |= wm; g_fb_dwrote |= dsw;
     if (g_fb_n) { g_fb_seq = g_draw_seq; args_dirty_all(); g_fb_rebind = 1; }
+    // fb_prepare skips the next draws of this shader in this pass while they would do only what the lines above did
+    if (!g_fb_rebind && g_enc && g_fb_mode == 1 && !(g_fb_rmask | g_fb_dread) && !ntile &&
+        g_fbsc.fs == (__bridge const void *)fs && g_fbsc.pass == g_pass.serial && g_fbsc.setrt_n == g_setrt_n && g_setrt_n &&
+        g_fb_pass == g_stat_pass && !(fs->rf.pool || fs->rf.dyn) &&
+        (!R.rt.depth || (!fs->rf.bindless && R.rt.depth->serial && fs->fbd_dser == R.rt.depth->serial && fs->fbd_agen == g_args_gen[1] && fs->fbd_fgen == fgen))) {
+        fs->fb_c_pass = g_pass.serial; fs->fb_c_setrt = g_setrt_n;
+        fs->fb_c_agen = g_args_gen[1]; fs->fb_c_fgen = fgen; fs->fb_c_spass = g_fb_pass;
+        fs->fb_c_cmask = (uint8_t)rt_cmask; fs->fb_c_has_depth = R.rt.depth != NULL;
+    } else fs->fb_c_pass = 0;
     if (ntile) {
         g_fb_tseq = g_draw_seq; g_fb_tile_draws++;
         if (g_fb_tile_draws == 1 || g_fb_tile_draws == 1000 || g_fb_tile_draws % 100000 == 0)

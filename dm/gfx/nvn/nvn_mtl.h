@@ -20,6 +20,7 @@ void mtl_alias_drop_pool(const void *pool);
 // its shared sparse tiles go once no texture maps them
 void mtl_sp_phys_gone(const void *mem, uint64_t size);
 int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off);   // buf: a (__bridge) id<MTLBuffer>
+void mtl_pc_claim(void);   // the replay thread, at its start: its address-to-pool cache is a plain global (nvn_pool.inc pc_tab)
 int mtl_addr_known(uint64_t addr, uint64_t len);   // does not make the pool resident
 
 void mtl_prepare(void);                                // no GPU work; called outside the graphics gate
@@ -52,4 +53,12 @@ void mtl_arch_save(int wait_ms, int ending);         // writes even during the p
 enum { MTL_QUIT_ARCH_MS = 10000 };   // atexit's wait for the archive write; dm.h DM_QUIT_ARCH_MS is the same
 void mtl_warm_stop(void);   // the process is ending: the prewarm builds nothing more
 void mtl_present_wait(uint64_t ticket);
+// HDR output (DM_HDR; nvn_present.inc). Any thread.
+#define MTL_HDR_PAPER_WHITE 203   // nits: BT.2408's reference white, the paper white vi reports and the HDR present's 1.0
+void mtl_present_edr(float potential, float live);   // the screen's EDR headroom, the most it can show and what it shows now (front ends)
+int mtl_hdr_requested(void);              // 0 Off, 2 Game's HDR
+void mtl_hdr_set_requested(int mode);     // while the game runs (a menu, DM_CTL): 2 Game's HDR, anything else Off
+int mtl_hdr_game_native(void);            // main imports nn::vi::QueryDisplayHdrStatus: the game can render HDR itself
+int mtl_hdr_vi(uint16_t *peak);           // vi::QueryDisplayHdrStatus: 1 HDR output with that peak in nits, 0 SDR
+int mtl_hdr_vi_answer(void);              // the last answer mtl_hdr_vi gave, which a queued present carries
 void mtl_present_wait_texture(uint64_t ticket, uint64_t copy);   // with a snapshot, its copy has run on the GPU; else as mtl_present_wait

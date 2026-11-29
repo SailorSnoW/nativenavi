@@ -256,16 +256,22 @@ static uint32_t rop_word_for(const uint32_t cfmt[8], const uint8_t *lm, uint32_t
 static uint32_t rop_word(const uint8_t *lm) { return rop_word_for(g_pass.cfmt, lm, S.color.blend_en, S.blend, lop_on()); }
 // lm is the map the pipeline was made with (draw_ passes its copy: it clears g_pso_lmap once it has the pipeline)
 static uint32_t g_bz_last[2];
-static void bz_bind(id<MTL4RenderCommandEncoder> en, const uint8_t *lm) {
-    static uint64_t gpu, pass;
+// g_bz_sgen: the pipeline state the words were made at (g_mpso_sgen; 0 for a merged pass's map), so the replay thread binds the same block again without them
+static uint64_t g_bz_gpu, g_bz_pass, g_bz_sgen;
+static __attribute__((noinline)) void bz_bind_slow(id<MTL4RenderCommandEncoder> en, const uint8_t *lm) {
     uint32_t v[2] = {bz_word(lm), rop_word(lm)};
-    if (!gpu || pass != g_pass.serial || memcmp(v, g_bz_last, sizeof v)) {
-        __strong id<MTLBuffer> b; size_t off = arena_alloc(16, &b);
-        memset((uint8_t *)b.contents + off, 0, 16); memcpy((uint8_t *)b.contents + off, v, sizeof v);
-        gpu = b.gpuAddress + off; pass = g_pass.serial; memcpy(g_bz_last, v, sizeof v);
+    if (!g_bz_gpu || g_bz_pass != g_pass.serial || memcmp(v, g_bz_last, sizeof v)) {
+        __unsafe_unretained id<MTLBuffer> b; arena_at at = arena_take_u(16, &b); (void)b;
+        memset(at.cpu, 0, 16); memcpy(at.cpu, v, sizeof v);
+        g_bz_gpu = at.gpu; g_bz_pass = g_pass.serial; memcpy(g_bz_last, v, sizeof v);
         if (v[0]) { static uint64_t n; if (++n <= 3 || !(n & (n - 1))) MLOG("blend: a zero source weight on a floating-point target (outputs %#x): a non-finite colour is blended as 0 there, as NVIDIA's blender does (%llu passes or states so far)", v[0], (unsigned long long)n); }
     }
-    enc_r_args(en, MTLRenderStageFragment, gpu, DMSH_BLEND_BUFFER);
+    g_bz_sgen = lm ? 0 : g_mpso_sgen;
+    enc_r_args(en, MTLRenderStageFragment, g_bz_gpu, DMSH_BLEND_BUFFER);
+}
+static inline __attribute__((always_inline)) void bz_bind(id<MTL4RenderCommandEncoder> en, const uint8_t *lm) {
+    if (__builtin_expect(!lm && pc_tp() == g_pc_rep_tp && g_bz_gpu && g_bz_pass == g_pass.serial && g_bz_sgen == g_mpso_sgen, 1)) { enc_r_args(en, MTLRenderStageFragment, g_bz_gpu, DMSH_BLEND_BUFFER); return; }
+    bz_bind_slow(en, lm);
 }
 // NVN's logic operations have no Metal equivalent (docs/reference/rendering.md#logic-operations-through-a-library-of-its-own): the typed-output or side entry point reads each
 // attachment and combines; a target with no bits to combine (float, sRGB, signed) keeps COPY, in red. The operation replaces blending.

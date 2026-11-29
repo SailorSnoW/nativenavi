@@ -13,7 +13,7 @@ typedef struct nq_node {
     unsigned kind, mode, closed, waiting, ahead; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor, wait_since; unsigned wait_kind, wait_said; const sync_t *sync_source; nq_receipt *receipt;
     nq_signal *signals; unsigned signal_count;
-    tex_t texture; double period; int crop[4];
+    tex_t texture; double period; int crop[4]; int vi_hdr;   // NQ_PRESENT: vi_hdr, vi's HDR answer when the game queued the frame
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame, submitted; } nq_job;
@@ -56,6 +56,33 @@ static pthread_mutex_t nq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t nq_cv = PTHREAD_COND_INITIALIZER;
 static pthread_once_t nq_once = PTHREAD_ONCE_INIT;
 static nq_queue *nq_queues;
+// NQ_COMMANDS buffers kept for the next submissions' flatten: the largest NQ_BPOOL_N up to NQ_BPOOL_MAX, under nq_mu
+enum { NQ_BPOOL_N = 8, NQ_BPOOL_MAX = 8u << 20 };
+static struct { uint8_t *p; size_t cap; } g_nq_bpool[NQ_BPOOL_N];
+static int g_nq_bpool_n;
+static void nq_buf_give_locked(uint8_t *p, size_t cap) {
+    if (!p) return;
+    if (cap >= 4096 && cap <= NQ_BPOOL_MAX) {
+        if (g_nq_bpool_n < NQ_BPOOL_N) {
+            g_nq_bpool[g_nq_bpool_n].p = p; g_nq_bpool[g_nq_bpool_n].cap = cap; g_nq_bpool_n++;
+            return;
+        }
+        int sm = 0;
+        for (int i = 1; i < NQ_BPOOL_N; i++) if (g_nq_bpool[i].cap < g_nq_bpool[sm].cap) sm = i;
+        if (cap > g_nq_bpool[sm].cap) { free(g_nq_bpool[sm].p); g_nq_bpool[sm].p = p; g_nq_bpool[sm].cap = cap; return; }
+    }
+    free(p);
+}
+static void nq_buf_take(nq_node *n) {
+    pthread_mutex_lock(&nq_mu);
+    if (g_nq_bpool_n > 0) {
+        int pick = 0;
+        for (int i = 1; i < g_nq_bpool_n; i++) if (g_nq_bpool[i].cap > g_nq_bpool[pick].cap) pick = i;
+        n->bytes = g_nq_bpool[pick].p; n->capacity = g_nq_bpool[pick].cap;
+        g_nq_bpool[pick] = g_nq_bpool[--g_nq_bpool_n];
+    }
+    pthread_mutex_unlock(&nq_mu);
+}
 static int nq_test_held;
 // A wait the queued value of an event's last GPU write satisfies needs no completion; an ADD depends on the writes before it, so it still waits.
 typedef struct nq_event_write { struct nq_event_write *next; volatile uint32_t *word; uint64_t fence; uint32_t value; int exact; } nq_event_write;
@@ -271,6 +298,7 @@ void nvn_queue_reset_drop(void) {
 static void *nq_worker(void *unused) {
     (void)unused;
     pthread_setname_np("NVN queue replay");
+    mtl_pc_claim();
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     void *rt=nvn_rt_join("queue replay thread");
     uint64_t frame=UINT64_MAX;
@@ -410,7 +438,7 @@ static void *nq_worker(void *unused) {
                 fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);
-                present=mtl_present(&n->texture,n->period,n->crop,&copy);
+                present=mtl_present(&n->texture,n->period,n->crop,n->vi_hdr,&copy);
                 mtl_tex_unpin(n->texture.serial);
             }
             nq_cost_end(cost);
@@ -426,7 +454,7 @@ static void *nq_worker(void *unused) {
         }
         if(n->receipt) nq_put(n->receipt);
         free(n->signals);
-        free(n->bytes);
+        nq_buf_give_locked(n->bytes, n->capacity);
         free(n);
         pthread_cond_broadcast(&nq_cv);
         pthread_mutex_unlock(&nq_mu);
@@ -442,25 +470,39 @@ static nq_node *nq_append(nq_job *j,unsigned kind) {
     nq_node *n=calloc(1,sizeof *n);
     if(!n) die("queue continuation allocation failed");
     n->kind=kind;
+    if(kind==NQ_COMMANDS) nq_buf_take(n);
     if(j->last) j->last->next=n; else j->first=n;
     j->last=n;
     return n;
 }
-static void nq_bytes(nq_node *n, const void *bytes, size_t length) {
-    if (length > SIZE_MAX - n->length) die("queue commands allocation overflow");
-    size_t want = n->length + length;
-    if (want > n->capacity) {
-        size_t cap = n->capacity <= SIZE_MAX / 2 ? 2 * n->capacity : want;
-        cap = cap < want ? want : cap;
-        if (cap < 4096) cap = 4096;
-        void *grown = realloc(n->bytes, cap);
-        if (!grown) die("queue commands allocation failed");
-        n->bytes = grown;
-        n->capacity = cap;
-    }
-    memcpy(n->bytes + n->length, bytes, length);
-    n->length = want;
+static __attribute__((noinline, cold)) void nq_grow(nq_node *n, size_t want) {
+    size_t cap = n->capacity <= SIZE_MAX / 2 ? 2 * n->capacity : want;
+    cap = cap < want ? want : cap;
+    if (cap < 4096) cap = 4096;
+    void *grown = realloc(n->bytes, cap);
+    if (!grown) die("queue commands allocation failed");
+    n->bytes = grown;
+    n->capacity = cap;
 }
+static inline void nq_reserve(nq_node *n, size_t extra) {
+    if (__builtin_expect(extra > SIZE_MAX - n->length, 0)) die("queue commands allocation overflow");
+    size_t want = n->length + extra;
+    if (__builtin_expect(want > n->capacity, 0)) nq_grow(n, want);
+}
+static inline void nq_bytes(nq_node *n, const void *bytes, size_t length) {
+    nq_reserve(n, length);
+    memcpy(n->bytes + n->length, bytes, length);
+    n->length += length;
+}
+// The ops nq_record_one has to see: control flow (refused), waits and fences (they cut the job), event signals, the records whose objects it snapshots (CAP_K_PROG,
+// CAP_K_TEX in cap_rec_fields) and the retired ops, which it refuses. nq_flatten copies every other op below OP_COUNT_ in bulk
+_Static_assert(OP_COUNT_ == 60, "nvn_queue.inc: decide NQ_SPECIAL_MASK for the new op");
+static const uint64_t NQ_SPECIAL_MASK =
+    (1ull << OP_END) | (1ull << OP_JUMP) | (1ull << OP_CALL) |
+    (1ull << OP_WAIT_EVENT) | (1ull << OP_WAIT_SYNC) | (1ull << OP_FENCE_SYNC) | (1ull << OP_SIGNAL_EVENT) |
+    (1ull << OP_SET_RT) | (1ull << OP_BIND_PROGRAM) | (1ull << OP_COPY_B2T) | (1ull << OP_COPY_T2B) | (1ull << OP_COPY_T2T) | (1ull << OP_CLEAR_TEX) | (1ull << OP_DLSS) |
+    (1ull << OP_TF_BIND_RETIRED) | (1ull << OP_TF_STATE_RETIRED) | (1ull << OP_PATCH_SIZE_RETIRED);
+static inline int nq_is_plain_op(uint32_t op) { return op < OP_COUNT_ && !((NQ_SPECIAL_MASK >> op) & 1u); }
 static void nq_signal_add(nq_node *n,nq_signal s) {
     if(!(n->signal_count&(n->signal_count-1))) {
         n->signals=realloc(n->signals,(n->signal_count?2*n->signal_count:1)*sizeof *n->signals);   // NOLINT(bugprone-suspicious-realloc-usage): failure aborts
@@ -502,17 +544,6 @@ static void nq_record_one(nq_job *j,const uint8_t *p,op_hdr h) {
         }
     }
 }
-static void nq_record(nq_job *j,const uint8_t *p,op_hdr h) {
-    if(!rec_compact(h.op)) { nq_record_one(j,p,h); return; }
-    uint8_t x[REC_EXPAND_MAX] __attribute__((aligned(8)));
-    size_t n=rec_expand(p,x);
-    for(size_t o=0;o<n;) {
-        op_hdr c;
-        memcpy(&c,x+o,8);
-        nq_record_one(j,x+o,c);
-        o+=c.size;
-    }
-}
 // A piece runs what its command memory holds at submit (docs/reference/nvn-objects.md, "A called recording recorded over before its caller is submitted").
 static void nq_flatten(nq_job *j,const uint8_t *list) {
     for(const uint8_t *e=list;;e+=8) {
@@ -523,7 +554,39 @@ static void nq_flatten(nq_job *j,const uint8_t *list) {
         if(k!=CTL_CHUNK) die("NVN command list %p: corrupt control entry %#llx at %p",(const void *)list,(unsigned long long)v,(const void *)e);
         const uint8_t *p=ctl_addr(v),*pe=p+ctl_chunk_bytes(v);
         op_hdr h;
-        while(nvn_piece_record(list,v,p,pe,&h)) { nq_record(j,p,h); p+=h.size; }
+        // a run of plain records is copied with one memcpy; a run of compact ones (rec_compact) is expanded in place, into canonical records that are all plain
+        nq_node *cur=j->last && j->last->kind==NQ_COMMANDS && !j->last->closed ? j->last : NULL;
+        for(int have=nvn_piece_record(list,v,p,pe,&h);have;) {
+            if(nq_is_plain_op(h.op)) {
+                if(!cur) cur=nq_append(j,NQ_COMMANDS);
+                const uint8_t *run=p;
+                p+=h.size;
+                have=nvn_piece_record(list,v,p,pe,&h);
+                while(have && nq_is_plain_op(h.op)) { p+=h.size; have=nvn_piece_record(list,v,p,pe,&h); }
+                nq_bytes(cur,run,(size_t)(p-run));
+            } else if(rec_compact(h.op)) {
+                if(!cur) cur=nq_append(j,NQ_COMMANDS);
+                uint8_t *base=cur->bytes,*dst=base?base+cur->length:NULL,*dend=base?base+cur->capacity:NULL;
+                do {
+                    if(__builtin_expect(!base || (size_t)(dend-dst)<REC_EXPAND_MAX,0)) {
+                        cur->length=base?(size_t)(dst-base):0;
+                        nq_reserve(cur,REC_EXPAND_MAX);
+                        base=cur->bytes;
+                        if(!base) die("queue commands allocation failed");
+                        dst=base+cur->length; dend=base+cur->capacity;
+                    }
+                    dst+=rec_expand_h(h,p,dst);
+                    p+=h.size;
+                    have=nvn_piece_record(list,v,p,pe,&h);
+                } while(have && rec_compact(h.op));
+                cur->length=(size_t)(dst-base);
+            } else {
+                nq_record_one(j,p,h);
+                p+=h.size;
+                cur=j->last && j->last->kind==NQ_COMMANDS && !j->last->closed ? j->last : NULL;
+                have=nvn_piece_record(list,v,p,pe,&h);
+            }
+        }
         if(v&CTL_LAST) return;
     }
 }
@@ -578,6 +641,7 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     nq_node *n=nq_append(j,NQ_PRESENT);
     n->texture=*t; mtl_tex_pin(t->serial); n->period=period;
     if(crop) memcpy(n->crop,crop,sizeof n->crop);
+    n->vi_hdr=mtl_hdr_vi_answer();   // here, not on the worker: the game may ask vi again, and get another answer, before the worker replays this present
     pthread_mutex_lock(&nq_mu);
     j->receipt->refs++;
     uint64_t ticket=(uintptr_t)j->receipt;

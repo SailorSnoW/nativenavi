@@ -2,21 +2,24 @@
 // fx: the scaler state, nil = bilinear; uvb: the pass's crop constants (one buffer per present allocator, CPU-written)
 static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvb, fx_state *fx) {
     NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
-    present_pipeline(dst.pixelFormat);
+    int route = present_route(src.pixelFormat, dst.pixelFormat);   // the window's format: after MetalFX the picture is in the scaler's output format
+    id<MTLRenderPipelineState> ps = present_pipeline(dst.pixelFormat, route);
     double dw = dst.width, dh = dst.height;
     MTLViewport vp = present_fit(dw, dh);
     int full = vp.originX == 0 && vp.originY == 0 && vp.width == dw && vp.height == dh;
     int flipped = atomic_load_explicit(&g_origin_ll, memory_order_relaxed), wrote = 0;
     static int direct_ok = -1;
     if (direct_ok < 0) { const char *e = getenv("DM_FX_DIRECT"); direct_ok = !(e && !strcmp(e, "0")); }
-    // MetalFX may write dst itself, as the pass would only copy its output 1:1
-    id<MTLTexture> tex = present_raw_src(src), up = fx ? fx_encode(fx, cb, tex, r, vp, dst.pixelFormat, fx == &g_fx_present, direct_ok && full && !flipped ? dst : nil, &wrote) : nil;
+    // MetalFX may write dst itself, as the pass would only copy its output 1:1. Not on another route: MetalFX scales the stored (perceptual) values, which the route's pass
+    // then decodes, from half floats (8 bits would band PQ values)
+    MTLPixelFormat fx_pf = route == ROUTE_COPY ? dst.pixelFormat : MTLPixelFormatRGBA16Float;
+    id<MTLTexture> tex = present_raw_src(src), up = fx ? fx_encode(fx, cb, tex, r, vp, fx_pf, fx == &g_fx_present, direct_ok && full && !flipped && route == ROUTE_COPY ? dst : nil, &wrote) : nil;
     if (wrote) return PRESENT_METALFX;
     if (up && fx == &g_fx_present) {
         static int once;
         if (!once++)
             MLOG("present upscaling: the present pass draws MetalFX's output into the drawable: %s (drawable %lux%lu format %lu usage %#lx, picture %lux%lu)",
-                 !direct_ok ? "DM_FX_DIRECT=0" : !full ? "the picture does not fill it" : flipped ? "the lower-left origin flips it" : "the scaler cannot write it",
+                 !direct_ok ? "DM_FX_DIRECT=0" : route != ROUTE_COPY ? "the HDR route converts it" : !full ? "the picture does not fill it" : flipped ? "the lower-left origin flips it" : "the scaler cannot write it",
                  (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat, (unsigned long)dst.usage, (unsigned long)up.width, (unsigned long)up.height);
     }
     if (up) { tex = up; r[0] = r[1] = 0; r[2] = up.width; r[3] = up.height; }   // the scaled picture, the viewport's size: drawn 1:1
@@ -31,12 +34,9 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
     [en setArgumentTable:g_present_args atStages:MTLRenderStageFragment];
     [g_present_args setTexture:tex.gpuResourceID atIndex:0];
     [g_present_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
-    float *uv = uvb.contents; NSUInteger tw = tex.width, th = tex.height, cx = r[0], cy = r[1], cw = r[2], ch = r[3];
-    uv[0] = (float)cx / tw; uv[1] = (float)cy / th; uv[2] = (float)cw / tw; uv[3] = (float)ch / th;
-    uv[4] = (cx + 0.5f) / tw; uv[5] = (cy + 0.5f) / th; uv[6] = (cx + cw - 0.5f) / tw; uv[7] = (cy + ch - 0.5f) / th;
-    if (flipped) { uv[1] += uv[3]; uv[3] = -uv[3]; }   // lower-left origin: the window image is stored bottom-up
+    present_uniforms(uvb.contents, tex, r, flipped);
     at_addr(g_present_args, uvb.gpuAddress, 0, "present table slot", 1);
-    [en setViewport:vp]; [en setRenderPipelineState:g_blit_pso];
+    [en setViewport:vp]; [en setRenderPipelineState:ps];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     m4_end(en);
     return up ? PRESENT_METALFX : PRESENT_STANDARD;
@@ -45,7 +45,7 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
 static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, void (^done)(int)) {
     id<MTL4CommandAllocator> al = [g_dev newCommandAllocator];
     id<MTL4CommandBuffer> cb = [g_dev newCommandBuffer];
-    id<MTLBuffer> uvb = [g_dev newBufferWithLength:sizeof(float) * 8 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> uvb = [g_dev newBufferWithLength:sizeof(float) * PRESENT_UNIFORMS options:MTLResourceStorageModeShared];
     if (!al || !cb || !uvb) { MLOG("[RED] offscreen present: no command allocator or buffer"); return 0; }
     id<MTLTexture> raw = present_raw_src(src);
     fx_state fx = {0};
@@ -91,8 +91,9 @@ static void present_gpu_note(double s, int fx) {
     n[fx] = 0;
 }
 static double g_link_it_tin;   // only the display-link thread uses it
-// latch_ts: the targetTimestamp of a present the latch took, by when its GPU work must end (0 = not latched)
-static int present_now(const tex_t *t, double period, uint64_t ticket, const int crop[4], id<CAMetalDrawable> supplied, double target_ts, double latch_ts) {
+// latch_ts: the targetTimestamp of a present the latch took, by when its GPU work must end (0 = not latched); vi_hdr: vi's answer when the game queued the frame
+static int present_now(const tex_t *t, double period, uint64_t ticket, const int crop[4], int vi_hdr, id<CAMetalDrawable> supplied, double target_ts, double latch_ts) {
+    t_present_vi = vi_hdr;
     if (g_present_stall_ns) { struct timespec ts = {0, (long)g_present_stall_ns}; nanosleep(&ts, NULL); }
     g_present_n++;
     if (bootprof() && (g_present_n == 1 || g_present_n % 120 == 0)) {
@@ -164,7 +165,8 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
     if (!layer) return 0;
     if (!layer.displaySyncEnabled) layer.displaySyncEnabled = YES;
-    present_pipeline(layer.pixelFormat);   // the first frame compiles the pipeline before it takes the drawable
+    hdr_layer_update(src.pixelFormat);
+    present_pipeline(layer.pixelFormat, present_route(src.pixelFormat, layer.pixelFormat));   // the first frame compiles the pipeline before it takes the drawable
     if (g_grab_cb) grab_present(src, crop, layer.drawableSize);   // a peek without the lock; grab_present locks
     uint64_t dt0 = now_ns();
     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
@@ -177,6 +179,8 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
         pthread_mutex_unlock(&g_pq_mu);
     }
     [g_present_alloc4[alloc_i] reset];
+    uint64_t hold_v = atomic_load(&g_present_hold_v);
+    if (hold_v && g_present_hold) [g_q4 waitForEvent:g_present_hold value:hold_v];
     [g_q4 waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
@@ -186,7 +190,9 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     int fx_kind = kind == PRESENT_METALFX;
     cb_end(cb, drs);
     MTL4CommitOptions *o = [MTL4CommitOptions new];
+    __block double committed = 0;   // CACurrentMediaTime right before the commit: the GPU times' base
     [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
+        if (!f.error && gpu_time_valid(f.GPUStartTime, f.GPUEndTime) && f.GPUStartTime >= committed) nvn_queue_history_put(&g_present_history, ticket, (f.GPUStartTime - committed) * 1e3);
         if (f.error) { MLOG("[RED] display command buffer error: %s", f.error.description.UTF8String); gpu_lost_check(f.error, "display"); }
         if (latch_ts > 0 && f.GPUEndTime > latch_ts) atomic_fetch_add(&g_link_latch_late_gpu, 1);
         pthread_mutex_lock(&g_pq_mu);
@@ -199,6 +205,7 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     }];
     id<MTL4CommandBuffer> buffers[] = {cb};
     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+    committed = CACurrentMediaTime();
     [g_q4 commit:buffers count:1 options:o];
     if (target_ts > 0) {
         static double leads[300], e2e[300];   // e2e: game enqueue -> system-scheduled present
@@ -218,6 +225,12 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     }
     [g_q4 signalDrawable:dr];
     g_present_alloc_fence[alloc_i] = ticket;
+    // A drawable made before the front end changed the layer's format (front_layer_hdr, on its main thread) would be shown with the layer's new colour space, which its
+    // route did not write for. Only a change landing between here and the present can still show one such frame.
+    if (dr.texture.pixelFormat != layer.pixelFormat) {
+        MLOG("HDR: a drawable of format %lu after the layer changed to %lu: not presented", (unsigned long)dr.texture.pixelFormat, (unsigned long)layer.pixelFormat);
+        return 0;
+    }
     uint64_t pn = ticket;   // by the game's present number: the display link merges and drops old frames
     [dr addPresentedHandler:^(id<MTLDrawable> d) {
         CFTimeInterval tt = d.presentedTime;
@@ -236,6 +249,7 @@ typedef struct {
     tex_t t; double period; uint64_t frame; int crop[4];
     double t_in;   // CACurrentMediaTime
     uint64_t snap_v, sub_v;   // snap_v: the snapshot copy this present shows; sub_v: the submissions a present of the game's own texture follows
+    int vi_hdr;   // vi's HDR answer when the game queued the frame (mtl_hdr_vi_answer, on the game's thread)
 } pq_item;
 static void snap_commit_wait(uint64_t v);
 static pq_item g_pq[PQ];
@@ -300,10 +314,11 @@ static double link_gpu_lead(uint64_t frame, double t_in, double cb, double wk_cb
     if (t_in > end) end = t_in;
     return end + pres_gpu - wk_cb;
 }
-// On the display-link thread, once per frame (seconds). Not with present snapshots, which run the game a frame ahead on purpose, nor on the 120 Hz link.
+// On the display-link thread, once per frame (seconds). Not with present snapshots, which run the game a frame ahead on purpose. On the 120 Hz link the latch is off
+// (room 0): only frames that stood a whole tick are drained, and the queue keeps its slack
 static void link_drain_note(double cb, double age, int dropped, double lead, double gpu_lead, double room) {
     if (!link_drain_on()) return;
-    int rate = mtl_link_rate(), ok = !dropped && rate != 120 && !mtl_snap_on();
+    int rate = mtl_link_rate(), ok = !dropped && !mtl_snap_on();
     int k = nvn_link_drain_next(&g_link_drain, cb, age, 1.0 / rate, atomic_load(&g_link_blocked_ns) / 1e9, ok, lead, gpu_lead, room);
     if (k) atomic_store(&g_link_drain_req, k);
     if (k & LINK_DRAIN_LATCH) g_link_latch_misses = 0;
@@ -428,7 +443,7 @@ static void pq_drop(uint64_t first, uint64_t last) {
     }
     int submitted;
     snap_commit_wait(it.snap_v); sub_commit_wait(it.sub_v);
-    @autoreleasepool { submitted = present_now(&it.t, it.period, ticket, it.crop, update.drawable, update.targetPresentationTimestamp, latched_now ? update.targetTimestamp : 0); mtl_tex_unpin(it.t.serial); }
+    @autoreleasepool { submitted = present_now(&it.t, it.period, ticket, it.crop, it.vi_hdr, update.drawable, update.targetPresentationTimestamp, latched_now ? update.targetTimestamp : 0); mtl_tex_unpin(it.t.serial); }
     g_link_latch_health.prev = submitted && latched_now;
     g_link_hold_until = submitted && hold_ticks >= 2 ? tick_time + hold_ticks * tick_period : 0;
     if (!submitted) {
@@ -472,12 +487,11 @@ static const char *link_latency_why(void) { return g_present_latency > 0 ? "DM_P
 // Workaround: the 60 Hz link paces a 30 fps target in fullscreen on a fixed-rate screen, where the 30 Hz link skipped ticks; why is open (docs/reference/frame-rate.md).
 // In a window the drain makes the 60 Hz link better too, so the 30 Hz one stays only without the drain or with present snapshots.
 static int link_30hz(void) { return front_fullscreen() ? front_screen_variable_refresh() : !link_drain_on() || mtl_snap_on(); }
-// Workaround: the 120 Hz link in variable-refresh fullscreen with no fixed-rate multiple mode, where the system showed every 60 Hz-link present one refresh late
-// and the link skipped every other tick (docs/reference/frame-rate.md).
-static int link_vrr_120(void) {
-    int hz = front_screen_max_fps();
-    return !g_present_link_env && front_fullscreen() && front_screen_variable_refresh() && hz >= 120 && hz % 120 == 0;
-}
+// Workaround: the 120 Hz link (2 ticks a frame at 60 fps, 4 at 30) in variable-refresh fullscreen at a multiple of 120 Hz, where the system showed every 60 Hz-link
+// present one refresh late and the link skipped every other tick. The front end keeps such a screen's variable mode where its fixed one would be under 120 Hz (front_mac.m
+// front_mac_keep_vrr asks this predicate): docs/reference/frame-rate.md#the-60-hz-link-at-40-fps-in-fullscreen-on-a-promotion-screen
+int mtl_link_vrr_120_hz(int hz) { return !g_present_link_env && hz >= 120 && hz % 120 == 0; }
+static int link_vrr_120(void) { return front_fullscreen() && front_screen_variable_refresh() && mtl_link_vrr_120_hz(front_screen_max_fps()); }
 static _Atomic int g_test_link_hold;   // DM_TEST_LINK_STALL: a link made during the stall starts paused
 static int g_link_mode = 1;   // 1 / 2 as g_dm_present_link, 3 = the 30 Hz power-saving mode
 static uint64_t link_probe_ns(void) { return g_link_mode == 3 ? 2 * LINK_PROBE_NS : LINK_PROBE_NS; }
@@ -533,13 +547,14 @@ static void link_sync(void) {   // at every present, on the game's thread: the l
     if (g_rescue_mode || cov) want = 0;
     if (!want) { g_link_probe_pending = 0; g_link_probe_at = 0; }
     pthread_mutex_unlock(&g_pq_mu);
-    if (want && mtl_fps_target() == 30 && link_30hz()) want = 3;
+    int vrr120 = link_vrr_120();
+    if (want && mtl_fps_target() == 30 && !vrr120 && link_30hz()) want = 3;
     if (want) front_screen_match(want == 3 ? 30 : want == 2 ? 120 : 60);
     static int vrr_was;
-    int vrr = want == 1 && link_vrr_120();
+    int vrr = want == 1 && vrr120;
     if (vrr != vrr_was) {
         vrr_was = vrr;
-        MLOG("display link: %s (frame %llu)", vrr ? "120 Hz in fullscreen on a variable-refresh screen, a frame every other tick (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (window, fixed-rate screen or another frame rate)", (unsigned long long)atomic_load(&g_cur_frame));
+        MLOG("display link: %s (frame %llu)", vrr ? "120 Hz in fullscreen on a variable-refresh screen (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (window, fixed-rate screen or another frame rate)", (unsigned long long)atomic_load(&g_cur_frame));
     }
     if (vrr) want = 2;
     // Taken only once the link object exists, so a change while its thread starts is not lost.
@@ -632,7 +647,7 @@ static void *present_main(void *arg) {
         pthread_mutex_unlock(&g_pq_mu);
         int submitted;
         snap_commit_wait(it.snap_v); sub_commit_wait(it.sub_v);
-        @autoreleasepool { submitted = present_now(&it.t, it.period, ticket, it.crop, nil, 0, 0); mtl_tex_unpin(it.t.serial); }
+        @autoreleasepool { submitted = present_now(&it.t, it.period, ticket, it.crop, it.vi_hdr, nil, 0, 0); mtl_tex_unpin(it.t.serial); }
         pthread_mutex_lock(&g_pq_mu); g_classic_busy = 0; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
         if (!submitted) {
             pthread_mutex_lock(&g_pq_mu);
@@ -658,8 +673,8 @@ void mtl_present_discard(int on) {
     atomic_store(&g_present_discard, on != 0);
     if (on) present_drop_for_suspend();
 }
-static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4], uint64_t *copy);
-uint64_t mtl_present(const tex_t *t, double period, const int crop[4], uint64_t *copy) { return present_enqueue(t, period, crop, copy); }
+static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4], int vi_hdr, uint64_t *copy);
+uint64_t mtl_present(const tex_t *t, double period, const int crop[4], int vi_hdr, uint64_t *copy) { return present_enqueue(t, period, crop, vi_hdr, copy); }
 extern _Atomic uint64_t dm_present_ns;
 // Present snapshots: each present is copied into a host ring texture right after the frame's work, so the game's texture is free at once and the game runs up to a frame ahead
 // (with two swapchain textures the GPU would idle between frames, and macOS holds it at its lowest clock). A slot is reused once its present is processed and its copy completed.
@@ -762,7 +777,7 @@ static uint64_t snap_take(const tex_t *t) {
     return g_snap[k].serial;
 }
 // copy (may be NULL): the g_snap_ev value of this present's snapshot copy, 0 when none
-static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4], uint64_t *copy) {
+static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4], int vi_hdr, uint64_t *copy) {
     atomic_store(&dm_present_ns, now_ns());
     if (copy) *copy = 0;
     if (atomic_load(&g_present_discard)) return 0;   // ticket 0 = no pending present: the swapchain texture's acquire does not wait
@@ -804,7 +819,7 @@ static uint64_t present_enqueue(const tex_t *t, double period, const int crop[4]
     mtl_tex_pin(t->serial);
     pthread_mutex_lock(&g_pq_mu);
     while (g_pq_in - g_pq_done >= PQ) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // only when the queue is full: AcquireTexture usually blocks first
-    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), ss ? g_snap[slot].ev : 0, !ss && on_sub_thread() ? g_fence : 0};
+    pq_item *it = &g_pq[g_pq_in % PQ]; *it = (pq_item){*t, period, atomic_load(&g_cur_frame), {0}, CACurrentMediaTime(), ss ? g_snap[slot].ev : 0, !ss && on_sub_thread() ? g_fence : 0, vi_hdr};
     if (crop) memcpy(it->crop, crop, sizeof it->crop);
     uint64_t tk = ++g_pq_in;
     g_pres_tin[tk % PRING] = it->t_in;

@@ -12,6 +12,7 @@ import game, nacp, nso_syms
 SECTIONS = ('Game', 'Controls', 'Performance', 'Practice')
 SCHEMA = 1   # docs/launcher.schema.json; it grows only by optional fields
 PRACTICE_DIR = 'practice'
+VI_HDR_QUERY = '_ZN2nn2vi21QueryDisplayHdrStatus'   # the prefix nvn_present.inc mtl_hdr_game_native asks dm_game_imports for
 # A key is added here, in docs/frontends.md and in docs/launcher.schema.json together; a reader ignores keys it does not know
 META = {
     'level': r'basic',
@@ -54,6 +55,7 @@ def build(gid, patched, control):
     macros = dict(re.findall(r'^#define (DM_GAME_\w+) (.*)$', game.header_one(g), re.M))
     keys = fixups_keys(Path(patched) / 'main.fixups.tsv')
     mac_mic = nso_syms.audio_input_capable(Path(patched).glob('*.patched.bin'))
+    vi_hdr = []   # read once, when a row asks: main is large
     tools = Path(patched) / PRACTICE_DIR
     practice = any(tools.glob('*.patched.bin')) and any(tools.glob('*.ips'))
     have = nacp.languages(control)
@@ -66,6 +68,9 @@ def build(gid, patched, control):
     def shown(cond, n):
         if cond == 'always': return True
         if cond == 'mac-mic': return mac_mic
+        if cond == 'vi-hdr':
+            if not vi_hdr: vi_hdr.append(nso_syms.imports_prefix([Path(patched) / 'main.patched.bin'], VI_HDR_QUERY))
+            return vi_hdr[0]
         if cond == 'practice': return practice
         if cond == 'languages>1': return len(langs) > 1
         if cond.startswith('fixups:'): return cond[7:] in keys

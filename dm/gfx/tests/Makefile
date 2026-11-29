@@ -94,7 +94,7 @@ pygpu_%:
 check_py_gpu: $(addprefix pygpu_,$(basename $(notdir $(PY_GPU))))
 # What scripts/test.py asks: the run list, the Python files above, and the tests it runs one at a time. SERIAL_TESTS measure time against the display, the GPU or a
 # sleeping thread (presents, the display link, pacing, pipeline compile waits): beside other tests on the GPU their timings are another machine's
-SERIAL_TESTS = t_link_latch_cb t_link_ticks t_present_snap t_present_crop t_present_alloc t_present_rescue t_perf_order t_gpu_timing t_counter_clock t_pso_stall t_pso_race \
+SERIAL_TESTS = t_link_latch_cb t_link_ticks t_present_snap t_present_crop t_present_alloc t_present_probes t_present_rescue t_perf_order t_gpu_timing t_counter_clock t_pso_stall t_pso_race \
 	t_pso_look_wait t_pso_bg_look t_upload_idle t_thermal t_pace t_fstep t_ubc_wait t_wait_event t_pool_stats t_alias_takeover
 print-run:
 	@echo $(RUN_TESTS)
@@ -366,7 +366,7 @@ check_t_present_crop: t_present_crop
 	DM_PRESENT_SNAP=0 DM_NVN_ENC_THREAD=1 ./t_present_crop
 	DM_PRESENT_SNAP=1 DM_NVN_ENC_THREAD=0 ./t_present_crop
 	DM_PRESENT_SNAP=1 DM_NVN_ENC_THREAD=1 ./t_present_crop
-t_present_rescue: t_present_rescue.m t_present_rescue_focus.c $(MTL_T_DEP)
+t_present_rescue: t_present_rescue.m t_present_rescue_focus.c ../../host/front_mac_present.h $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_present_rescue.m t_present_rescue_focus.c $(MTL_T_OBJ) $(FW)
 .PHONY: check_t_present_rescue
 check_t_present_rescue: t_present_rescue
@@ -376,6 +376,12 @@ t_present_alloc: t_present_alloc.m $(MTL_T_DEP)
 .PHONY: check_t_present_alloc
 check_t_present_alloc: t_present_alloc
 	MTL_DEBUG_LAYER=1 ./t_present_alloc
+t_present_probes: t_present_probes.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_present_probes.m $(MTL_T_OBJ) $(FW)
+.PHONY: check_t_present_probes
+check_t_present_probes: t_present_probes
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./t_present_probes
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_present_probes
 # A GPU whose access macOS revoked (DM_TEST_GPU_LOST, set by the test): the front end told once, the game's waits released, presents stopped
 t_gpu_lost: t_gpu_lost.m t_gpu_lost_front.c $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_gpu_lost.m t_gpu_lost_front.c $(MTL_T_OBJ) $(FW)
@@ -986,6 +992,14 @@ check_t_sparse_pool_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 t_sparse_copy: t_sparse_copy.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_sparse_copy.m $(MTL_T_OBJ_NOHLE) $(FW)
 check_t_sparse_copy: RUN_ENV = MTL_DEBUG_LAYER=1
+# The per-draw scans' negative caches (fb_prepare, fb_depth_rule, ubd_conflict_textures, ubd_conflict_sh, ubd_conflict) and what invalidates them
+t_scan_cache: t_scan_cache.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_scan_cache.m $(MTL_T_OBJ) $(FW)
+check_t_scan_cache: RUN_ENV = MTL_DEBUG_LAYER=1
+# The draw replay's per-draw memos (cbsize_table_u, encode_args_patch_cb, g_ed_dirty, the per-program pipeline, g_vbuf_dirty, border_need, vbuf_prepare, vconv_bind, udc_note_draw)
+t_draw_cache: t_draw_cache.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_draw_cache.m $(MTL_T_OBJ) $(FW)
+check_t_draw_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 
 # Line coverage of the whole run, GPU tests included (../../sanitizers/coverage.mk; CI measures the host and texture tests only): every test of the run list built with
 # COV_FLAGS in place of the plain build ($(FLAGS) rebuilds both ways), run with -k so one failing test keeps the others' counts; writes coverage.lcov here

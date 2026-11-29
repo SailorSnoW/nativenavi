@@ -52,10 +52,13 @@ static int vconv_ncomp(int f) {   // 0 = not one
     return 0;
 }
 // Maxwell widens 8 / 16-bit components by the format's signedness; vfmt_for_ct's switch to the other sign would widen them the wrong way.
-static int vconv_int(int f, int *bits, int *sgn) {   // 0 = not one
-    static const uint8_t T[16] = { 0x03, 0x04, 0x08, 0x09, 0x0F, 0x10, 0x14, 0x15, 0x1B, 0x1C, 0x20, 0x21, 0x27, 0x28, 0x2C, 0x2D };   // per component count: UI8, I8, UI16, I16
-    for (int i = 0; i < 16; i++) if (T[i] == f) { *bits = i & 2 ? 16 : 8; *sgn = i & 1; return i / 4 + 1; }
-    return 0;
+static inline int vconv_int(int f, int *bits, int *sgn) {   // 0 = not one
+    // by format: components | 0x10 16-bit | 0x20 signed (per component count: UI8, I8, UI16, I16); a table, as every float input of every draw asks (vconv_wanted)
+    static const uint8_t T[256] = { [0x03] = 0x01, [0x04] = 0x21, [0x08] = 0x11, [0x09] = 0x31, [0x0F] = 0x02, [0x10] = 0x22, [0x14] = 0x12, [0x15] = 0x32,
+                                    [0x1B] = 0x03, [0x1C] = 0x23, [0x20] = 0x13, [0x21] = 0x33, [0x27] = 0x04, [0x28] = 0x24, [0x2C] = 0x14, [0x2D] = 0x34 };
+    unsigned e = (unsigned)f < 256 ? T[f] : 0;
+    if (!e) return 0;
+    *bits = e & 0x10 ? 16 : 8; *sgn = e >> 5 & 1; return (int)(e & 7);
 }
 // *_UI2F / *_I2F (0x51-0x68): integers converted to float without normalizing (200 -> 200.0), which Metal has no format for.
 static int vconv_i2f(int f, int *bits, int *sgn) {   // 0 = not one
@@ -513,13 +516,20 @@ static void vconv_note(int f, int ct) {
 // a mesh is often drawn several times a frame
 static struct { uint64_t addr, size, serial, v0, nv, nt; uint32_t fmt, off, stride; uint64_t gpu; } g_vconv[64];
 static int g_vconv_next;
-static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+// vs->vc_*: on the replay thread, the attribute state (g_vattr_gen) at which none of the shader's inputs wanted a conversion; which inputs do follows S.attr, the shader
+// and plain alone (vconv_wanted, vin_on)
+static uint64_t g_vconv_sub;
+static __attribute__((noinline)) void vconv_bind_slow(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+    if (g_vconv_sub != g_sub_serial) { g_vconv_sub = g_sub_serial; vc_stat(); vk_sweep(); }
+    uint8_t pl = plain != 0;
+    int rep = pc_tp() == g_pc_rep_tp;
+    if (rep && vs->vc_vgen == g_vattr_gen && vs->vc_plain == pl && !vs->vc_any) return;
     const nvn_refl *rf = &vs->rf;
-    int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, plain);   // rk: -1 = not looked up yet
+    int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, plain), any = 0;   // rk: -1 = not looked up yet
     int64_t rlo = 0, rhi = 0;
-    vc_stat(); vk_sweep();
     for (int v = 0; v < rf->nv && slot < VCONV_SLOT0 + VCONV_MAX; v++) {
         if (!vconv_wanted(rf, v, NULL, on) || rf->v[v].nvn >= 32 || rf->v[v].nvn >= S.nattr) continue;   // S.attr holds 32
+        any = 1;
         int a = rf->v[v].nvn, st = S.attr[a].stream, f = S.attr[a].fmt;
         uint32_t off = S.attr[a].offset, stride = st < 16 ? S.stream[st].stride : 0;
         uint64_t addr = st < 16 ? S.vbuf[st].address : 0, size = st < 16 ? S.vbuf[st].size : 0, gpu = 0;
@@ -557,6 +567,11 @@ static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain,
         if (gpu) enc_r_vbuf(en, (NSUInteger)slot, gpu - v0 * 16);   // vertex id v0 reads the first converted element
         slot++;
     }
+    if (rep) { vs->vc_vgen = g_vattr_gen; vs->vc_plain = pl; vs->vc_any = (uint8_t)any; }
+}
+static inline __attribute__((always_inline)) void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+    if (__builtin_expect(g_vconv_sub == g_sub_serial && pc_tp() == g_pc_rep_tp && vs->vc_vgen == g_vattr_gen && vs->vc_plain == (uint8_t)(plain != 0) && !vs->vc_any, 1)) return;
+    vconv_bind_slow(en, vs, plain, dw, di);
 }
 static MTLVertexFormat vfmt(int f) {
     switch (f) {

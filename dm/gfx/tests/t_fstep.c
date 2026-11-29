@@ -21,6 +21,22 @@ static void run(sim *m, int n, double w, int kmin, int kmax, int fixed) {
 // seven frames of 1.6 vsyncs: 4.2 vsyncs behind in the last 30 frames, 3.6 without the longest, over FSTEP_LATE a frame
 static void hitch(sim *m) { run(m, 7, 1.6, 1, 3, 0); }
 
+// An M1 Pro's GPU clock (upstream's Ocarina of Time run): at1 / at2 / at3 vsyncs at holds 1–3 (at hold 3 the clock falls until the work fills about two thirds of the frame);
+// the first 20 frames back at hold 1 run as slowly as the hold before. ±0.04 of jitter
+typedef struct { int k0, ramp; double prev; uint32_t r; } m1clock;
+static double m1_gpu(m1clock *c, int k, double at1, double at2, double at3) {
+    if (k == 1 && c->k0 > 1) c->ramp = 20;
+    double t = k == 1 ? at1 : k == 2 ? at2 : at3;
+    if (k > 1) c->prev = t; else if (c->ramp > 0) { c->ramp--; t = c->prev; }
+    c->k0 = k; c->r = c->r * 1664525u + 1013904223u;
+    return t + ((c->r >> 8) % 1000) / 1000.0 * 0.08 - 0.04;
+}
+// one frame of a GPU-bound game at a 60 fps cap, as fstep_tick hands it on (hle_nvn.c)
+static void gpu_frame(sim *m, nvn_fgpu *g, double gpu, double w) {
+    m->slow = nvn_fstep_gpu_slowed(g, gpu, &m->s, 1); m->s.gpu_to = nvn_fgpu_between(g);
+    run(m, 1, w, 1, 3, 0);
+}
+
 int main(void) {
     {   // 120 fps (fps_high): kmin 1, kmax 2, in ticks of 1/120 s
         sim m = {0}; m.s.per_vsync = 2; m.s.no_payback = 1;
@@ -220,10 +236,15 @@ int main(void) {
         snprintf(b, sizeof b, "  game time %.0f against real time %.2f (debt %.2f, dropped %.0f)", m.game, m.real, m.s.debt, m.s.dropped);
         check(m.real - m.game - m.s.debt > -1.01 && m.real - m.game - m.s.debt < 1.01 && m.s.dropped == 0, b);
     }
-    {
-        sim m = {0}; nvn_fgpu g = {0};
-        for (int i = 0; i < 2000; i++) { double w = i < 600 ? 0.86 : 1.12; m.slow = nvn_fstep_gpu_slowed(&g, w, &m.s, 1); run(&m, 1, w, 1, 3, 0); }
-        check(m.s.k == 2 && m.s.probes == 0, "heavier scene, GPU 0.86 → 1.12 at hold 2: not slowed, no probe");
+    {   // a heavier scene at the same clock, 1.24 times the light one's GPU time: not slowed. At 1.3 times it is: the reference learns only frames hold 1 holds, so two
+        // probes fail and their ratio starts no other
+        for (int v = 0; v < 2; v++) {
+            sim m = {0}; nvn_fgpu g = {0};
+            for (int i = 0; i < 4000; i++) { double w = i < 600 ? (v ? 0.86 : 0.9) : 1.12; m.slow = nvn_fstep_gpu_slowed(&g, w, &m.s, 1); run(&m, 1, w, 1, 3, 0); }
+            snprintf(b, sizeof b, v ? "  0.86 → 1.12, 1.3 times: two probes fail, then none (k %d, probes %llu, failed %llu)" : "heavier scene, GPU 0.9 → 1.12 at hold 2: not slowed, no probe (k %d, probes %llu)",
+                     m.s.k, (unsigned long long)m.s.probes, (unsigned long long)m.s.failed);
+            check(m.s.k == 2 && m.s.probes == (v ? FSTEP_GPU_FAILS : 0) && m.s.failed == m.s.probes, b);
+        }
     }
     {   // the CPU holds the frame back, not the GPU (5.7 times the GPU time but 3 ms)
         sim m = {0}; nvn_fgpu g = {0}; int slowed = 0;
@@ -330,6 +351,96 @@ int main(void) {
         }
         snprintf(b, sizeof b, "two probes failed by a stall give no ratio, the next probe holds (k %d, probes %llu, failed %llu, ratios %d)", m.s.k, (unsigned long long)m.s.probes, (unsigned long long)m.s.failed, g.ratio_n[1][2] + g.ratio_n[1][3]);
         check(m.s.k == 1 && m.s.failed == 2 && m.s.probes == 3 && g.ratio_n[1][2] + g.ratio_n[1][3] == 0, b);
+    }
+    {   // the M1 Pro's scene (1.8 / 1.9 / 2.0): a hitch every 30 s steps to 3, the probes to hold 1 fail and give hold 3's ratio; then a probe to hold 2 after each hitch
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 5}; int at3 = 0; uint64_t f0 = 0;
+        for (int i = 0; i < 12600; i++) {
+            int k = m.s.k ? m.s.k : 1, h = i >= 1500 && (i - 1500) % 1800 < 6;
+            double gt = i < 600 ? 0.5 : h ? 2.8 : m1_gpu(&c, k, 1.8, 1.9, 2.0);
+            if (g.ratio_n[1][3] < FSTEP_GPU_FAILS) f0 = m.s.failed; else at3 += k == 3;
+            gpu_frame(&m, &g, gt, gt);
+        }
+        snprintf(b, sizeof b, "GPU 2.0 at hold 3, 1.9 at 2, 1.8 at 1 (OoT, M1 Pro): hold 2 after each hitch (k %d, %d frames at hold 3 after the ratio, failed %llu)", m.s.k, at3,
+                 (unsigned long long)(m.s.failed - f0));
+        check(g.ratio_n[1][3] >= FSTEP_GPU_FAILS && g.ratio_at[1][3] > 1.05 && m.s.k == 2 && at3 <= 600 && m.s.failed == f0, b);
+    }
+    {   // a fresh start: a load, then 2.5 vsyncs at hold 1 among stalls, 1 → 3 with hold 3's clock falling to 2.0. Those late frames do not raise the reference, so the probes come
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 9}; int at3 = 0, n3 = 0;
+        for (int i = 0; i < 6000; i++) {
+            int k = m.s.k ? m.s.k : 1; n3 += k == 3;
+            double gt = i < 600 ? 0.85 : i < 900 ? 0.15 : k == 1 && !m.s.ups ? 2.5 : m1_gpu(&c, k, 1.8, 1.9, fmax(2.0, 2.5 - n3 * 0.0025));
+            at3 += i >= 3000 && k == 3;
+            gpu_frame(&m, &g, gt, i >= 900 && i < 1000 && i % 20 == 0 ? 10 : gt);   // the stalls
+        }
+        snprintf(b, sizeof b, "  a load, then 2.5 at hold 1 among stalls, 1 → 3: hold 2 (k %d, %d of the last 3000 frames at hold 3, failed %llu, reference %.2f)", m.s.k, at3,
+                 (unsigned long long)m.s.failed, g.ref_at[1]);
+        check(m.s.k == 2 && at3 == 0 && m.s.failed <= 2 * FSTEP_GPU_FAILS && g.ref_at[1] < 0.5, b);
+    }
+    {   // 2.4 at every hold: two failed probes give the ratio 1, which fits no hold between
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 11};
+        for (int i = 0; i < 6000; i++) { int k = m.s.k ? m.s.k : 1; double gt = i < 600 ? 0.5 : m1_gpu(&c, k, 2.4, 2.4, 2.4); gpu_frame(&m, &g, gt, gt); }
+        snprintf(b, sizeof b, "  2.4 at every hold: hold 3, no probe to hold 2 (k %d, probes %llu, failed %llu)", m.s.k, (unsigned long long)m.s.probes, (unsigned long long)m.s.failed);
+        check(m.s.k == 3 && m.s.probes == FSTEP_GPU_FAILS && m.s.failed == FSTEP_GPU_FAILS, b);
+    }
+    {   // the GPU fits hold 2 but the CPU needs 2.3: probes to hold 2 back off as the unpaced ones do (uhold, up to 60 s)
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 13}; uint64_t p = 0; double last = 0, gap = 1e9; int late_probes = 0;
+        for (int i = 0; i < 36000; i++) {
+            int k = m.s.k ? m.s.k : 1; double gt = i < 600 ? 0.5 : m1_gpu(&c, k, 1.8, 1.9, 2.0);
+            gpu_frame(&m, &g, gt, i < 600 ? gt : fmax(gt, 2.3));
+            if (m.s.probes != p) { p = m.s.probes; if (m.real >= 18000 * 3) { late_probes++; if (last) gap = fmin(gap, m.real - last); } last = m.real; }
+        }
+        snprintf(b, sizeof b, "  the CPU needs hold 3 (2.3): probes to hold 2 fail at most once a minute (%d in the last %.0f min, %.0f s apart at least)", late_probes, (m.real - 18000 * 3) / 3600,
+                 gap / 60);
+        check(m.s.k == 3 && late_probes >= 2 && gap >= FSTEP_UHOLD_MAX, b);
+    }
+    {   // an overloaded GPU under 1.6x DVFS: cur over the ratio (2.1) fits no hold between
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 17};
+        for (int i = 0; i < 6000; i++) { int k = m.s.k ? m.s.k : 1; double gt = i < 600 ? 0.5 : m1_gpu(&c, k, 2.1, 3.0, 3.4); gpu_frame(&m, &g, gt, gt); }
+        snprintf(b, sizeof b, "  overloaded GPU under 1.6x DVFS (2.1 / 3.0 / 3.4): hold 3, no probe to hold 2 (k %d, probes %llu, failed %llu)", m.s.k, (unsigned long long)m.s.probes, (unsigned long long)m.s.failed);
+        check(m.s.k == 3 && m.s.probes == FSTEP_GPU_FAILS && m.s.failed == FSTEP_GPU_FAILS && g.ratio_at[1][3] > 1.5, b);
+    }
+    {   // the ratio says hold 2 fits (1.85) but hold 2 takes 2.20: its probes back off to once a minute, game time stays paced
+        sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 19}; uint64_t p = 0; double last = 0, gap = 1e9; int late_probes = 0;
+        for (int i = 0; i < 36000; i++) {
+            int k = m.s.k ? m.s.k : 1; double gt = i < 600 ? 0.5 : m1_gpu(&c, k, 1.85, 2.20, 2.15);
+            gpu_frame(&m, &g, gt, gt);
+            if (m.s.probes != p) { p = m.s.probes; if (m.real >= 18000 * 3) { late_probes++; if (last) gap = fmin(gap, m.real - last); } last = m.real; }
+        }
+        snprintf(b, sizeof b, "  borderline GPU-overloaded at hold 2 (1.85 / 2.20 / 2.15): backs off to 60 s (%d in last %.0f min, gap %.0f s)", late_probes, (m.real - 18000 * 3) / 3600, gap / 60);
+        check(m.s.k == 3 && late_probes >= 2 && gap >= FSTEP_UHOLD_MAX && fabs(m.real - m.game - m.s.debt) < 1.01, b);
+    }
+    {   // a held probe to hold 2 resets hold and uhold after 8 s; a later fit trial 2 → 1 clears probe and uprobe
+        for (int fail_fit = 0; fail_fit < 2; fail_fit++) {
+            sim m = {0}; nvn_fgpu g = {0}; m1clock c = {.r = 5};
+            for (int i = 0; i < 8000 && (g.ratio_n[1][2] < FSTEP_GPU_FAILS || g.ratio_n[1][3] < FSTEP_GPU_FAILS); i++) {
+                int k = m.s.k ? m.s.k : 1, h = i >= 1500 && (i - 1500) % 1800 < 6;
+                double gt = i < 600 ? 0.5 : h ? 2.8 : m1_gpu(&c, k, 1.8, 1.9, 2.0);
+                gpu_frame(&m, &g, gt, gt);
+            }
+            // one failed probe to hold 2 (CPU 2.3) doubles uhold, the next holds
+            run(&m, 6, 2.8, 1, 3, 0);
+            uint64_t f0 = m.s.failed;
+            for (int i = 0; i < 600 && m.s.failed == f0; i++) { int k = m.s.k ? m.s.k : 1; double gt = m1_gpu(&c, k, 1.8, 1.9, 2.0); gpu_frame(&m, &g, gt, fmax(gt, 2.3)); }
+            int uhold_raised = m.s.uhold > FSTEP_HOLD0;
+            for (int i = 0; i < 1200 && !(m.s.k == 2 && m.s.probe == 2); i++) { int k = m.s.k ? m.s.k : 1; double gt = m1_gpu(&c, k, 1.8, 1.9, 2.0); gpu_frame(&m, &g, gt, gt); }
+            int at2_p2 = m.s.k == 2 && m.s.probe == 2 && m.s.uprobe == 2;
+            if (fail_fit) for (int i = 0; i < 300; i++) { double gt = m1_gpu(&c, 2, 1.8, 1.9, 2.0); gpu_frame(&m, &g, gt, gt); }
+            int reset_ok = !fail_fit || (m.s.k == 2 && m.s.hold == FSTEP_HOLD0 && m.s.uhold == FSTEP_HOLD0);
+            // a light scene with the GPU probes gated off (Low Power Mode, heat)
+            m.slow = 0; m.s.gpu_to = 0;
+            for (int i = 0; i < 600 && m.s.k != 1; i++) run(&m, 1, 0.6, 1, 3, 0);
+            int trial_clean = m.s.k == 1 && m.s.trial == FSTEP_RUN && m.s.probe == 0 && m.s.uprobe == 0;
+            double uhold_before = m.s.uhold;
+            if (fail_fit) {
+                run(&m, 15, 1.5, 1, 3, 0);   // fail the fit trial: uhold must not double
+                snprintf(b, sizeof b, "  hold-2 probe held > 8 s then failed fit trial 2 → 1: uhold stays %.0f (k %d)", m.s.uhold, m.s.k);
+                check(uhold_raised && at2_p2 && reset_ok && trial_clean && m.s.k == 2 && m.s.uhold == uhold_before, b);
+            } else {
+                run(&m, FSTEP_RUN + 5, 0.6, 1, 3, 0);   // fit trial holds: enters tpend, not probe == 2
+                snprintf(b, sizeof b, "  hold-2 probe then held fit trial 2 → 1: enters tpend (k %d, tpend %d, probe %d, uprobe %d)", m.s.k, m.s.tpend, m.s.probe, m.s.uprobe);
+                check(uhold_raised && at2_p2 && trial_clean && m.s.k == 1 && m.s.tpend == 1 && m.s.probe == 0 && m.s.uprobe == 0, b);
+            }
+        }
     }
     // GPU clock following the hold (dvfs): w is the GPU time at hold 1's clock, drop times as long at a longer hold, and the first 20 frames back at hold 1 still drop
     for (int c = 0; c < 4; c++)

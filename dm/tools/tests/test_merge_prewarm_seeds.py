@@ -11,9 +11,13 @@ VERTEX, PIXEL, COMPUTE, MESH, TASK = (f'{n:016x}_b' for n in range(1, 6))
 OLD_VERTEX = f'{6:016x}_b'   # 1.0.0's alone
 
 
-def key(vs, fs='', vs_stage=0, fs_stage=1):
-    """pso_skey's hex: the shader names, their stages, the render state zero"""
-    return (vs.encode().ljust(24, b'\0') + fs.encode().ljust(24, b'\0') + bytes([vs_stage, fs_stage if fs else 0]) + bytes(462)).hex()
+def key(vs, fs='', vs_stage=0, fs_stage=1, cfmt0=0, dfmt=0, sfmt=0, pool_mark_off=0):
+    """pso_skey's hex: the shader names, their stages, the render state zero but the first colour format, the depth / stencil formats and
+    nxnative's pool_mark_off"""
+    state = bytearray(462)   # from byte 50: k.cfmt[0] is at 104, k.dfmt at 136, k.sfmt at 140, nxnative's k.pool_mark_off at 509
+    for at, v in ((54, cfmt0), (86, dfmt), (90, sfmt)): state[at:at + 4] = v.to_bytes(4, 'little')
+    state[459] = pool_mark_off
+    return (vs.encode().ljust(24, b'\0') + fs.encode().ljust(24, b'\0') + bytes([vs_stage, fs_stage if fs else 0]) + bytes(state)).hex()
 
 
 def shader_map(rows):
@@ -82,6 +86,23 @@ class Merge(unittest.TestCase):
         out = self.merge(a, b, '--apply', '--note', 'Rows of a test.').stdout
         self.assertIn('b.tsv: 2 rows: 1 added, 1 duplicate', out)
         self.assertEqual(self.manifest.read_text(), self.original + f'# Rows of a test.\nR\t{key(VERTEX, PIXEL)}\nM\t-\t{key(MESH, vs_stage=4)}\n')
+
+    def test_attachment_formats_metal_cannot_render(self):
+        good = f'R\t{key(VERTEX, PIXEL, cfmt0=55, dfmt=252)}'
+        user = self.recorded('pso_user.tsv', good,
+                             f'R\t{key(VERTEX, PIXEL, cfmt0=252)}',            # Depth32Float as a colour format (upstream nxnative issue #3462)
+                             f'R\t{key(VERTEX, PIXEL, cfmt0=130)}',            # BC1
+                             f'R\t{key(VERTEX, PIXEL, dfmt=70)}',              # RGBA8Unorm as the depth format
+                             f'R\t{key(VERTEX, PIXEL, dfmt=250, sfmt=260)}',   # depth and stencil of two textures
+                             f'M\t{TASK}\t{key(MESH, vs_stage=4, cfmt0=252)}')
+        self.assertIn('1 added, 5 invalid pipeline', self.merge(user, '--apply').stdout)
+        self.assertEqual(self.manifest.read_text().splitlines()[-1], good)
+
+    def test_nxnative_rows_after_its_key_split(self):
+        upstream = self.recorded('pso_manifest.tsv', f'R\t{key(VERTEX, pool_mark_off=1)}', f'R\t{key(VERTEX, PIXEL, pool_mark_off=1)}',
+                                 f'M\t{TASK}\t{key(MESH, vs_stage=4, pool_mark_off=1)}')
+        self.assertIn('2 added, 1 duplicate', self.merge(upstream, '--apply').stdout)
+        self.assertEqual(self.manifest.read_text().splitlines()[-2:], [f'R\t{key(VERTEX, PIXEL)}', f'M\t{TASK}\t{key(MESH, vs_stage=4)}'])
 
     def test_a_list_it_cannot_read(self):
         r = self.merge(self.root / 'missing.tsv', '--apply', check=False)

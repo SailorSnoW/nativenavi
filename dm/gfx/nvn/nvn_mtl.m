@@ -33,6 +33,7 @@
 #include "nvn_link_latch.h"
 #include "nvn_present_history.h"
 #include "nvn_timestamp.h"
+#include "nvn_pso_ds.h"
 #include "msl_image.h"
 #include "dmsh_chain.h"   // DMSH_CHAIN: the shader library chain version this tree expects
 #include "game_profile.h"
@@ -154,10 +155,12 @@ static id<MTL4ArgumentTable> g_vt, g_ft, g_ct, g_up_ct, g_ot;   // g_ot: a task 
 static int g_vbuf_cache = 1;
 static uint64_t g_vt_addr[31];
 static uint32_t g_vt_valid;
-static uint64_t g_ft_addr[31];   // as last set: a waiting run of mesh draws is drawn before one changes
+static uint64_t g_ft_addr[31];   // as last set (enc_r_args)
 static uint32_t g_ft_valid;
+static unsigned g_vbuf_dirty = 0xffffu;   // vertex streams whose table slot (VB_SLOT) may not hold what bind_vbufs bound there last
 static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip, g_vbuf_copies, g_vbuf_copy_bytes;
 static id<MTL4ArgumentTable> g_present_args;
+enum { PRESENT_UNIFORMS = 12 };   // floats of the present pass's constants (present.metal Crop, present_uniforms)
 static id<MTLBuffer> g_present_uv[3];
 static uint64_t g_present_alloc_fence[3];
 // Under g_pq_mu: per present allocator, the newest ticket its feedback reported done; reset only once it reaches the ticket that last used it. Not g_pq_done, which runs
@@ -189,7 +192,7 @@ static uint64_t g_link_held;
 static int g_pq_inflight;   // Under g_pq_mu
 int g_dm_present_link;   // DM_PRESENT_LINK: 0 drawable acquired directly; 1 display link at 60 Hz; 2 at 120 Hz, a frame every other tick
 static int g_present_latency;   // 0 = not set: link_latency picks it
-static int g_present_link_env;   // set: its mode holds everywhere (no 120 Hz move in variable-refresh fullscreen)
+static _Atomic int g_present_link_env;   // set: its mode holds everywhere (no 120 Hz move in variable-refresh fullscreen); the Mac front end reads it (mtl_link_vrr_120_hz)
 static uint64_t g_pq_done;
 static uint64_t g_pq_read;
 static id<MTLResidencySet> g_res, g_snap_res;
@@ -391,10 +394,12 @@ static void ws_report(uint64_t frame, uint64_t frames) {
 static _Atomic uint64_t g_sub_cmt;   // with no encode thread, the last committed (mtl_sub_commit)
 static _Atomic int g_seg_inflight;
 static int cut_busy_limit(void);     // 0 unbounded, 1 GPU-idle (default), N bounded depth
-// kept as blocks: several merged submissions' feedback can ride on one commit
-@interface DmCommitFB : NSObject { @public NSMutableArray *blocks; }
+// kept as blocks: several merged submissions' feedback can ride on one commit. gpu_tag: the frame its GPU time counts for, + 1 (0 = none; gpu_tag_commit)
+@interface DmCommitFB : NSObject { @public NSMutableArray *blocks; uint64_t gpu_tag; }
 - (void)addFeedbackHandler:(void (^)(id<MTL4CommitFeedback>))b;
 @end
+static uint64_t bp_now(void);
+static void gpu_tag_commit(DmCommitFB *fb, uint64_t t);
 @implementation DmCommitFB
 - (instancetype)init { if ((self = [super init])) blocks = [NSMutableArray array]; return self; }
 - (void)addFeedbackHandler:(void (^)(id<MTL4CommitFeedback>))b { [blocks addObject:[b copy]]; }

@@ -8,6 +8,7 @@
 #   default   a value (a toggle's: 1 on, 0 off); DM_GAME_<NAME>: the host's own default from the game profile (game_profile.h, game.py); build:<VAR>: the build's setting (the packer's environment)
 #   shown     always; DM_GAME_<NAME>!=<value> or ==<value>; fixups:<KEY>: main's rewriter table has that key (a stub in the game's build, patch_nso.py); languages>1 (more than one to pick, so also when the control data lists none);
 #             mac-mic: a Mac app whose modules import the supported polling InputStream API;
+#             vi-hdr: main imports nn::vi::QueryDisplayHdrStatus, as loader.c dm_game_imports reads it (the game can render HDR itself);
 #             practice: an app that carries the practice tools (Resources/dm/practice, which the host loads with DM_PRACTICE=1): the rewritten modules' practice/ has a rewritten module and an IPS (the packing script's practice_tools stage);
 #   section   Game, Controls, Performance or Practice: a heading on the single settings screen. Rows appear in table order within each section
 #             Reset to tested defaults clears all launcher choices; values fixed by an env file stay
@@ -22,6 +23,7 @@ DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		le
 DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Screen upscaling	Scales the finished picture to your screen. Uses more GPU time and can increase heat.
 DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	3D upscaler	Replaces the game's own upscaler of the 3D scene. Saves GPU time; the picture looks different.
 DM_UPSCALER_SHARPNESS	range	0.0:1.0:0.05	DM_GAME_UPSCALER_SHARPNESS	DM_GAME_UPSCALER_N!=0	Game	3D upscaler sharpness		needs=DM_UPSCALER=metalfx
+DM_HDR	choice	0=Off,2=Game's HDR	0	vi-hdr	Game	HDR	Shows the game's own HDR picture on an HDR (EDR) screen. A brighter screen uses more power.
 DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
 DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	always	Game	Display mode		level=basic
 DM_DISCORD	toggle	-	1	DM_GAME_DISCORD_APP!=	Game	Discord status	Shows where you are, Link's hearts and your play time on your Discord profile while Discord runs.	level=basic

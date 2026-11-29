@@ -136,10 +136,23 @@ static void shmap_read(void) {
     uint8_t up_color;
     uint8_t up_chain;   // 0 not looked up, 1 one of the upscaler chain, 2 not one
     uint8_t tex_n, tex_idx[NVN_REFL_MAXB], buf_n, buf_idx[NVN_REFL_MAXB]; int lists_nb;   // sh_lists_make; lists_nb: the rf.nb they were made for + 1, 0 not made
+    uint8_t ubd_nu, ubd_ix[23];   // rf.b's bindings that read a uniform slot (ubd_conflict_ubo): 0 not listed, n + 1, 0xff too many (the whole stage is scanned)
+    // Negative caches of the per-draw scans, each valid for the generations it holds (g_fbc_gen and the stage's binding generations): ubd_conflict_textures (ubdt),
+    // ubd_conflict_sh (ubsc, also at g_ubd_ver), fb_depth_rule (fbd, for depth serial fbd_dser) and fb_prepare's fast path within an open pass (fb_c)
+    uint64_t ubdt_agen, ubdt_fgen;
+    uint64_t ubsc_ver, ubsc_agen, ubsc_ugen, ubsc_fgen; uint8_t ubsc_use_env;
+    uint64_t fbd_agen, fbd_fgen, fbd_dser;
+    uint64_t fb_c_pass, fb_c_setrt, fb_c_agen, fb_c_fgen, fb_c_spass; uint8_t fb_c_cmask, fb_c_has_depth;
     uint64_t cbs_seen; uint32_t cbs_runs;
     uint8_t ab_cbuf_only;   // 1: its only uniform-buffer reads are plain CBUF slots, so a block can be patched; 0 not decided, 2 not
+    // encode_args_patch_cb: rf.b's CBUF / CBSIZE bindings (ab_np: 0 not listed, n + 1, 0xff too many), each CBUF slot's binding (ab_cb_bix, 0xff none) when every one
+    // has a binding of its own (ab_cb_direct), and the uniform sizes (g_cbsize_gen) and arena (g_arena_epoch) the block's CBSIZE table was written at
+    uint8_t ab_np, ab_ix[23]; uint16_t ab_cb_mask; uint8_t ab_has_cbsize, ab_cb_other, ab_cb_direct, ab_cbs_aid, ab_cb_bix[16];
+    uint64_t ab_cbs_gen, ab_cbs_epoch;
+    uint8_t bd_sampu;   // border_need: 0 not looked at, 1 no SAMPU binding, 2 one (its sampler is read from a uniform buffer)
+    uint8_t vc_plain, vc_any; uint64_t vc_vgen;   // vconv_bind's last look
     // Borrowed from its arena (a strong reference would pin retired arenas) and reused only within render pass ab_pass: another pass's arena may have been reclaimed.
-    __unsafe_unretained id<MTLBuffer> ab_buf; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; uint32_t ab_binst; uint64_t ab_pgen, ab_gen, ab_ugen;
+    __unsafe_unretained id<MTLBuffer> ab_buf; uint8_t *ab_cpu; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; uint32_t ab_binst; uint64_t ab_pgen, ab_gen, ab_ugen;
     id<MTLLibrary> bflib; int bflib_state; NSMutableArray *bffn;   // bflib: the readable-tile version <key>_bf
     uint64_t mis[4];
     NSString *ventry; id<MTLFunction> vfn; int vfn_state;   // ventry: the entry point loaded (by the depth mode)
@@ -157,7 +170,8 @@ typedef struct { int8_t fx[32]; uint8_t fbmask, lmap[8]; } bf_key;
 @implementation NvBfFn @end
 #include "nvn_pso_skey.h"
 // sh: by host stage (0 vertex, 1 pixel, 3 task, 4 mesh, 5 compute; 2 stays empty). c_*: + 1 once known (the shaders are fixed once made)
-@interface NvProg : NSObject { @public NvShader *sh[6]; NvProg *mesh_raster; int8_t c_sw, c_iw, c_img; } @end
+// pso_c_*: the last render pipeline draw_ took for it, while g_pso_st_sgen, the pass and the draw's border / early flags stay (pso_c_flags)
+@interface NvProg : NSObject { @public NvShader *sh[6]; NvProg *mesh_raster; int8_t c_sw, c_iw, c_img; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end
 @implementation NvProg @end
 // pso's are raw pointers, and the background's dictionary goes with its task
 @interface WarmItem : NSObject { @public
@@ -628,17 +642,23 @@ static void up_mfx_read_color(NvShader *cs, const NVNshaderData *sd);
 // A plain pointer (the serial table and lpr hold the object): a function returning an object hands it over retained and autoreleased, two runtime calls at each
 // of the calls a draw makes (docs/reference/frame-rate.md, "Retain and release in every draw's helpers").
 #define prog_get(cp) ((__bridge NvProg *)prog_get_ref(cp))
+// prog_get_ref's last result: the same object, serial and serial table give it again
+static const prog_t *g_pg_lp;
+static uint64_t g_pg_lser, g_pg_lgen;
+static NvProg *g_pg_lpr;
+static void *prog_get_ref(const prog_t *cp);
+// draw_'s per-draw form: the last result compared inline, prog_get_ref called only on a change. Into an __unsafe_unretained variable
+static inline void *prog_fast(const prog_t *p) { return p && p == g_pg_lp && p->serial == g_pg_lser && g_ser_gen == g_pg_lgen ? (__bridge void *)g_pg_lpr : NULL; }
+static inline void *prog_get_v(const prog_t *p) { void *f = prog_fast(p); return f ? f : prog_get_ref(p); }
+#define PROG_GET(p) ((__bridge NvProg *)prog_get_v(p))
 static void *prog_get_ref(const prog_t *cp) {   // the submit thread only
     prog_t *p = (prog_t *)cp;
     if (!p) return NULL;
-    static const prog_t *lp;
-    static uint64_t lser, lgen;
-    static NvProg *lpr;
     uint64_t gen = g_ser_gen;
-    if (p == lp && p->serial == lser && gen == lgen && lpr) return (__bridge void *)lpr;
+    if (p == g_pg_lp && p->serial == g_pg_lser && gen == g_pg_lgen && g_pg_lpr) return (__bridge void *)g_pg_lpr;
     __unsafe_unretained NvProg *have = p->serial ? serial_get(p->serial) : nil;
     if (have) {
-        lp = p; lser = p->serial; lgen = gen; lpr = have;
+        g_pg_lp = p; g_pg_lser = p->serial; g_pg_lgen = gen; g_pg_lpr = have;
         return (__bridge void *)have;
     }
     shmap_load();
