@@ -3,7 +3,7 @@ integer outputs bit for bit and float outputs through their normalized target's 
 outputs get none. With --fixture <dir>, writes the replay test's shaders (t_logic.m): the base and side libraries and their generated reflection"""
 import ast, collections, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, threading, types, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'tools'))
-import dmsh_abi, dmsh_atomic, dmsh_chain, dmsh_entry, dmsh_fetch, dmsh_logic, dmsh_metalwa, dmsh_reflect, dmsh_rewrite, dmsh_side, dmsh_wide
+import dmsh_abi, dmsh_atomic, dmsh_chain, dmsh_entry, dmsh_fetch, dmsh_logic, dmsh_metalwa, dmsh_reflect, dmsh_rewrite, dmsh_side, dmsh_varying, dmsh_wide
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # its sibling test module, also when the file runs alone (python -m unittest <file>, as CI does)
 from test_dmsh_alpha import compile_lib   # noqa: E402
 
@@ -122,7 +122,7 @@ def fixture(out):   # Actual build reflection and libraries, starting at the syn
             pathlib.Path(dest).write_bytes(data)
 
     ns = dict(globals(), loc={key: ('synthetic', 0)}, pc_of={key: []}, out=str(out), w=str(work), CHAIN=dmsh_chain.version(),
-              BF_WANT=set(), DUAL_WANT=set(), SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
+              BF_WANT=set(), DUAL_WANT=set(), VARYING={}, SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
               SPIRV_CROSS='synthetic-msl', XC=[], clone=shutil.copyfile,
               subprocess=types.SimpleNamespace(run=lambda *a, **kw: subprocess.CompletedProcess(a, 0), CalledProcessError=subprocess.CalledProcessError),
               MTL=types.SimpleNamespace(compile=compile_msl, compile_split=compile_split, with_compiler=lambda target, refl: refl))

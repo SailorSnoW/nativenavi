@@ -4,7 +4,7 @@
 # Environment: DM_GAME (a derived profile), XLATE (the translator), DMSH_CAS (compile cache folder or file), DMSH_PREFILL (library roots, :-separated),
 #   J (concurrency), DMSH_PROCS (processes that finish shaders, default J; 0 = threads)
 import atexit, errno, inspect, multiprocessing, os, re, sys, json, mmap, struct, hashlib, shutil, subprocess, tempfile, time, collections, threading, concurrent.futures as cf
-import dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_metalwa, dmsh_abi as abi
+import dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_metalwa, dmsh_varying, dmsh_abi as abi
 dm_dir, out = sys.argv[1:3]
 want = set(sys.argv[3:])
 cache_root = out
@@ -356,7 +356,8 @@ def late_discard(key, unit):
 
 def ps_libraries(key, msl, full, bindings):
     """<key>_b, _bx (alpha test, logic op, main0_u) and _bf (readable tile, main0_f) cut from one compile (dmsh_side.cut). What does not build is left out with a
-    red line, its stale library removed. → the reflection's view. Raises CalledProcessError when the plain source does not compile"""
+    red line, its stale library removed. → (the reflection's view, cut: <key>_b is not a compile of msl as stored). Raises CalledProcessError when the plain
+    source does not compile"""
     def drop(*suffixes):
         for s in suffixes:
             try: os.unlink(os.path.join(out, key + s + '.metallib'))
@@ -367,6 +368,7 @@ def ps_libraries(key, msl, full, bindings):
     folded, fmeta = dmsh_fetch.fold(src or full, bindings, om_only_ok=key in BF_WANT)
     for unit, fetch in ([(folded, fmeta)] if folded else []) + ([(src or full, None)] if src or typed else []):
         unit = late_discard(key, unit)
+        unit = dmsh_varying.pixel(unit, VARYING.get(key))   # last: the fold reads the float4 forms, as a cache hit's stored source keeps them
         names = ['_b'] + (['_bx'] if side else []) + (['_bf'] if fetch else [])
         groups = ([side] if side else []) + ([{'main0_f'}] if fetch else [])
         u = os.path.join(w, key + '_bu.metal')
@@ -387,17 +389,18 @@ def ps_libraries(key, msl, full, bindings):
         drop(*{'_bx', '_bf'} - set(names))
         SIDE_STATS['generated'] += bool(side - typed)
         BF_STATS['generated'] += bool(fetch)
-        return {**{f: {'entries': info[f]} for f in ('alpha', 'logic') if src and side and info[f]}, **({'fetch': fetch} if fetch else {}), **({'entry_u_side': True} if typed else {})}
+        return {**{f: {'entries': info[f]} for f in ('alpha', 'logic') if src and side and info[f]}, **({'fetch': fetch} if fetch else {}), **({'entry_u_side': True} if typed else {})}, True
     SIDE_STATS['not generated'] += not src
     drop('_bx', '_bf')
     plain = late_discard(key, full)
+    plain = dmsh_varying.pixel(plain, VARYING.get(key))
     if plain is full: MTL.compile('mac', msl, os.path.join(out, key + '_b.metallib'))
     else:
         u = os.path.join(w, key + '_bu.metal')
         open(u, 'w').write(plain)
         try: MTL.compile('mac', u, os.path.join(out, key + '_b.metallib'))
         finally: os.unlink(u)
-    return {}
+    return {}, plain is not full
 
 pc_of, loc = {}, {}
 # shader_map.tsv column 3 → stage and package prefix. The game has only these five, all NVN2: anything else stops the build (check_record)
@@ -485,7 +488,7 @@ def job_for(key, name, rec, w):
 
 RULES = []
 # CODE_FP: the code form (no comments, docstrings, layout) of this file and of the modules that run only on a cache miss; test_dmsh_code_fp.py checks the list.
-CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_metalwa, abi))
+CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_metalwa, dmsh_varying, abi))
                          + b'\0' + inspect.getsource(dmsh_fetch.screen_varyings).encode()
                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()).hexdigest()
 TOOL_FP = tool_fingerprint().encode()
@@ -506,6 +509,28 @@ def load_pairs(game, package):
     return pairs
 
 PAIRS = load_pairs(GAME, dm_dir)
+PARTNERS = collections.defaultdict(set)   # either side of a pair → the other sides
+for _v, _ps in PAIRS.items():
+    for _p in _ps: PARTNERS[_v].add(_p); PARTNERS[_p].add(_v)
+VARYING = {}   # vertex or pixel key → its pair component's {location: width} (dmsh_varying.widths); no entry: every varying stays a float4
+
+def varying_widths(keys):
+    """Fills VARYING for the components of keys, from the SPH of every member the shader map has (so a partial build reads records it does not build)"""
+    for key in keys:
+        if key in VARYING or key not in PARTNERS: continue
+        comp, todo = {key}, [key]
+        while todo:
+            for p in PARTNERS[todo.pop()] - comp: comp.add(p); todo.append(p)
+        members = []
+        for k in sorted(comp):
+            if k not in loc: continue
+            rec = rec_of(k)[1]
+            members.append((loc[k][0][:2], rec[0x38:rec.find(bytes.fromhex('34127698'), 0x38)][:0x80]))
+        VARYING.update(dict.fromkeys(comp, dmsh_varying.widths(members) or {}))
+
+def varying_keyed(digest, key):
+    w = VARYING.get(key)
+    return hashlib.sha256(f'{digest}\0varying\0{sorted(w.items())}'.encode()).hexdigest() if w else digest
 
 def build_keys(want, locations, pairs):
     """A partial vertex build needs its available paired pixel shaders before padding; a full build keeps every shader."""
@@ -736,9 +761,14 @@ def finish(key, w, j, c1):
         if pad: open(msl, 'w').write(src)
     discard = False
     if j['stage'] == 'vs':   # the analysis below uses the source with only main0
+        plain_vs = src
         src, full = dmsh_entry.vs_depth(src)
         discard = dmsh_entry.vs_writes(src, dmsh_reflect.reflect(key, 'vs', src, res))
-        if discard: full += dmsh_entry.vs_discard(src)
+        single = src
+        if VARYING.get(key):   # the libraries' source only: every analysis of src reads the float4 forms
+            try: single, full = dmsh_entry.vs_depth(dmsh_varying.vertex(plain_vs, VARYING[key], partner_inputs(key)))
+            except ValueError as e: return 'varying widths failed', str(e)[:160], None
+        if discard: full += dmsh_entry.vs_discard(single)
         open(msl, 'w').write(full)
     fu = dmsh_entry.fs_uint(src) if j['stage'] == 'ps' else None
     fd = dmsh_entry.fs_dual(src) if j['stage'] == 'ps' and key in DUAL_WANT else None
@@ -753,9 +783,12 @@ def finish(key, w, j, c1):
     else: fu = fd = None
     try: binds = dmsh_reflect.reflect(key, mesh['kind'] if mesh else j['stage'], src, res)   # before the compile: the readable-tile version needs the texture slots
     except ValueError as e: return 'reflection failed', str(e)[:160], None
+    if j['stage'] == 'ps':
+        try: dmsh_varying.pixel(open(msl).read(), VARYING.get(key))
+        except ValueError as e: return 'varying widths failed', str(e)[:160], None
     lost = []
     def compile_libraries():
-        if j['stage'] == 'ps': return ps_libraries(key, msl, open(msl).read(), binds), False
+        if j['stage'] == 'ps': return ps_libraries(key, msl, open(msl).read(), binds)
         if j['stage'] == 'vs': return vs_libraries(key, msl, open(msl).read())
         MTL.compile('mac', msl, lib)
         return {}, False
@@ -787,7 +820,8 @@ def finish(key, w, j, c1):
             'threadgroup_size': j.get('local'), 'c1': c1.hex(), 'notes': res['notes'] + (['not in the answer table, queries use defaults'] if j.get('no_facts') else []), 'drv_reads': dr, 'drv_unfillable': dmsh_reflect.unfillable(dr, mesh['kind'] if mesh else j['stage']),
             'bindings': binds,
             'vertex_inputs': [{'location': int(m.group(3)), 'msl_type': m.group(1)} for m in dmsh_reflect.attributes(src)],
-            'raster': {**dmsh_reflect.raster_facts(j['stage'], src), **({'omap': ps_omap(open(j['code'], 'rb').read())} if j['stage'] == 'ps' else {})}, 'vs_pad': pad}
+            'raster': {**dmsh_reflect.raster_facts(j['stage'], src), **({'omap': ps_omap(open(j['code'], 'rb').read())} if j['stage'] == 'ps' else {})}, 'vs_pad': pad,
+            **({'varying': {str(l): n for l, n in sorted(VARYING[key].items())}} if j['stage'] in ('vs', 'ps') and VARYING.get(key) else {})}
     refl.update(side)
     write_refl(key, refl, cut)
     return 'ok', '', refl
@@ -872,10 +906,11 @@ def rec_of(key):
     rec = os.pread(fd, e - o, o)
     check_record(key, name, rec)
     return name, rec
-for key in keys: digests[key] = shader_key(key, *rec_of(key))
+varying_widths(keys)
+for key in keys: digests[key] = varying_keyed(shader_key(key, *rec_of(key)), key)
 def plain_digest(k):
     if k in digests: return digests[k]
-    return shader_key(k, *rec_of(k)) if k in loc else 'missing'
+    return varying_keyed(shader_key(k, *rec_of(k)), k) if k in loc else 'missing'
 for key in keys:
     if PAIRS.get(key): digests[key] = pair_keyed(digests[key], [plain_digest(p) for p in sorted(PAIRS[key])])
 for i, key in enumerate(keys):
@@ -923,8 +958,9 @@ def fin(key, wb):
                 refl.update(side)
                 write_refl(key, refl, cut)
             if refl['stage'] == 'ps':
-                refl.update(ps_libraries(key, os.path.join(out, key + '_b.metal'), src, refl['bindings']))   # stored without the side-library reflection (publish_cache)
-                write_refl(key, refl)
+                side, cut = ps_libraries(key, os.path.join(out, key + '_b.metal'), src, refl['bindings'])   # stored without the side-library reflection (publish_cache)
+                refl.update(side)
+                write_refl(key, refl, cut)
             return key, 'ok', '', refl
         if key in xerr or not os.path.exists(os.path.join(wb, key + '.spv')): return key, 'translation failed', xerr.get(key, 'no spv'), None
         result = (key,) + finish(key, wb, jobs[key], c1s[key])
