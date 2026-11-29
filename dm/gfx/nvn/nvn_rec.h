@@ -107,7 +107,8 @@ enum {
     RO_NOTE,   // a[0] an _Atomic uint64_t set to a[1] once every earlier call is made
 };
 typedef struct { uint32_t op, nobj; uint64_t a[15]; } rec_t;   // the first nobj slots are retained objects (0 = nil), released once made
-enum { REC_BLK = 256 };
+// 2,048 records a block (256 before): a sleeping encode thread is woken by a syscall at each publish; a commit still publishes at once
+enum { REC_BLK = 2048 };
 typedef struct rec_blk { struct rec_blk *next; int n; rec_t r[REC_BLK]; } rec_blk;
 
 static int g_rec = -1;
