@@ -109,9 +109,9 @@ static inline void state_bind_vstream(const void *a) {
 }
 static inline void state_bind_vbuf(uint32_t op, const void *a) {
     p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp);
+    if (b->first < 0 || b->n < 0 || b->n > 16 - b->first) return;   // BindVertexBuffers records none outside the 16 slots
     for (int k = 0; k < b->n; k++) {   // a stream bound again where it was keeps its slot and proofs
         int s_ = b->first + k;
-        if ((unsigned)s_ >= 16) continue;
         uint32_t bit = 1u << s_; uint64_t va = b->r[k].address, vsz = b->r[k].size;
         if (S.vbuf[s_].address == va && S.vbuf[s_].size == vsz) continue;
         g_vbuf_dirty |= bit;
