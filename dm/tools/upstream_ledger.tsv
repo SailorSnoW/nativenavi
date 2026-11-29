@@ -531,59 +531,192 @@ fc2a15d034a6	2026-11-27	skip	-	game: Mario Kart World adds prewarm seeds	another
 fed937db8ae5	2026-11-27	skip	-	packing/shader_split: decode Yaz0 in batches of whole groups (PR #3295)	the game's RomFS is zstd with dictionaries: no Yaz0 shader archives
 ffe0d357b489	2026-11-27	skip	-	game: add provisional Thronebreaker 1.0.2 support	another game; its threads.md hunk is a Found-on link
 019ca69225ed	2026-11-28	skip	-	game: Pokemon Pokopia adds prewarm seeds	another game's prewarm seed list
+02d587737a52	2026-11-28	skip	vshadow trimming of 48781edc (skipped); t_sparse_shadow gone; the game has no sparse pools	nvn/sparse: preserve boundary fragments when cutting shadows	
+033501bf5362	2026-11-28	skip	another game's prewarm seed list	game: Minecraft Dungeons II adds prewarm seeds	
+03c90315f1d2	2026-11-28	no-op	every hunk targets code the fork lacks (dm_thread_native_wait stub, guest_applet_wait, pool_depth_snapshot_case, the no-base NUP test, DLSS queue)	ci/tests: restore checks after host and shader profile changes	
 0431a0e550f8	2026-11-28	skip	-	game: Outer Wilds adds prewarm seeds	another game's prewarm seed list
+045c179f1bbe	2026-11-28	partial	84c66a1,29e0181	game: The Legend of Zelda: Ocarina of Time adds prewarm seeds	OoT seed rows normalised to this key (upstream's pool_mark_off byte cleared): 764 new (712 R, 52 M; 753 carry to 1.0.0); other games' shaders, duplicates and the Depth32Float row dropped
 04be4be6478f	2026-11-28	skip	-	game: Donkey Kong Bananza adds prewarm seeds	another game's prewarm seed list
+066d2fadd410	2026-11-28	deferred	mem_census by pool type + auto census: diagnostic, 0 memory-pressure trims / OOM lines in the game's logs; only its two triggers are cheap	gfx/nvn: report double-held textures by pool type in mem_census (#1281)	
+089c1e5b10c1	2026-11-28	skip	another game's profile (Luigi's Mansion 3)	game/0100DCA0064A6000: guard billboard skeleton lookup in RenderManager::RenderFrame	
+0e1683c05fc2	2026-11-28	no-op	t_pso_skey fixtures by offsetof for c0fdbda5's pool_mark_off (skipped); the fork's test matches its key	nvn/pso: build legacy key fixtures from field offsets	
 10c5d44cea34	2026-11-28	skip	-	game: Super Mario Odyssey adds prewarm seeds	another game's prewarm seed list
+1179da4a496a	2026-11-28	skip	t_depth_mode stderr check of ec22116a (skipped)	nvn/tests: check stderr capture in the depth mode test	
 150a18c66db1	2026-11-28	skip	-	game: Donkey Kong Bananza adds prewarm seeds	another game's prewarm seed list
+1670fd26d896	2026-11-28	skip	another game's prewarm seed list	game: Animal Crossing: New Horizons adds prewarm seeds	
+16a1ccfbc2a6	2026-11-28	skip	another game's prewarm seed list	game: Donkey Kong Country: Tropical Freeze adds prewarm seeds	
 16b2da9b1afa	2026-11-28	skip	-	game: Mario Kart World adds prewarm seeds	another game's prewarm seed list
 183c4563da4f	2026-11-28	skip	-	game: Splatoon 2 adds prewarm seeds	another game's prewarm seed list
+18a2480acf7d	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
 1a54371cf7c0	2026-11-28	partial	fa6723d,08c5d9b,c0b7c9a	gfx/nvn: bring Cyberpunk 2077 to Mac gameplay	the encoder-ended guards and the early-depth entry (1,066 shaders; no read-only draw in the Spirit Temple, unmeasured); its QueryDisplayCurrentRefreshRate is the 2-argument overload the game does not import; the rest is Cyberpunk's (REDengine caches, bindless image pool, push blocks, sparse, DLSS)
+1c3724f10e6b	2026-11-28	skip	another game's prewarm seed list	game: Assassin's Creed® Ⅲ Remastered adds prewarm seeds	
 21b16f59079e	2026-11-28	skip	-	tools/prewarm: keep inbox captures with missing shaders	inbox captures with missing shaders: the local tool has no inbox
+249b003da41f	2026-11-28	ported	191ea6a	nvn/fstep: probe the hold between when kmin does not fit (#3388)	the frame step probes the hold between (found on OoT on an M1 Pro, 20 fps where 30 holds); t120 parts dropped (5fc927d5 skipped)
+24f217717e12	2026-11-28	skip	save_sync removed in the fork	host/save_sync: honor offline save sync choice	
+2509b0b856d3	2026-11-28	skip	another game's prewarm seed list	game: DRAGON BALL XENOVERSE 2 FOR NINTENDO SWITCH adds prewarm seeds	
+25346cb0beb7	2026-11-28	ported	07b0343	nvn/replay: cache per-draw state, pipelines, streams, and arg patches	per-draw state, pipeline, stream and argument-patch memos; depth bounds, geometry-as-mesh, fam_san_c, IMGP stripped
+25c5566ae052	2026-11-28	ported	5525629	mac/front: keep variable refresh at 60 and 30 fps on the 120 Hz link (PR #3448)	variable refresh kept at 60/30 fps on the 120 Hz link in fullscreen on ProMotion; untested headless, the player's fullscreen A/B is open (DM_SCREEN_MATCH=1 keeps fixed 60 Hz)
 28d41fc9d2a8	2026-11-28	ported	5becfbb,af5570e	nvn/prewarm: stop recording and prewarming standalone S rows	prepare 11.35 -> 6.4-6.6 s before the first frame (60,918 -> 27,534 lines, this Mac, 1.0.0); no extra library loads at the scene load
+2e0c2b059fb2	2026-11-28	ported	e13d2fb	gfx/chain: ignore non-element device references in constant_reads	constant_reads unblocked for 765 of the game's pixel shaders; chain 171a5ab1454d; no GPU change measured in the Spirit Temple (20.8-21.2 ms like the base)
+3142c2ac7247	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	tools/engine_patches, games: cut REDengine 3 48 GiB VA reserve, add US Witcher 3	
+31cbdf1f1c09	2026-11-28	skip	rejoin a game-split Joy-Con pair: the fork removed the merge / LR-assignment entries (6ddc6dc), the game imports none and is single-player	host/hid: rejoin a game-split Joy-Con pair via merge, LR mode, or hold (#3425)	
 3316717391a7	2026-11-28	skip	-	game: Mario Kart 8 Deluxe adds prewarm seeds	another game's prewarm seed list
+3612ec074f7c	2026-11-28	skip	another game's prewarm seed list	game: Mario Kart 8 Deluxe adds prewarm seeds	
+39fdbff9693c	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's (pool_mark_off byte cleared)
+3a177d45e498	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows: none new after normalisation
+3b9eb19bb0c9	2026-11-28	skip	another game's port; its host parts are separate commits reviewed here (ecc1ecbc, 7c5ad2c4, 4d1e1eb5, df26b3b5)	game: port Naruto Storm 4 Road to Boruto to Mac	
 3c38476080ff	2026-11-28	skip	-	game: Orbitals adds prewarm seeds	another game's prewarm seed list
 3d6b4975bccb	2026-11-28	skip	-	game: Mario Kart World adds prewarm seeds	another game's prewarm seed list
+3ec05262edc8	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows: none new after normalisation
 4031aa56d05c	2026-11-28	partial	df1df00	game: The Legend of Zelda: Ocarina of Time adds prewarm seeds	R and M rows only, with 8c7660df
+4041b0822f1a	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	games/0100E870163CA000: add Batman: Arkham Asylum profile (#3338)	
 40df4d9a15c1	2026-11-28	skip	-	game: Super Mario Bros. Wonder adds prewarm seeds	another game's prewarm seed list
+418d951803a7	2026-11-28	skip	another game's prewarm seed list	game: Red Dead Redemption adds prewarm seeds	
+41b4ed95ebda	2026-11-28	skip	builds on the ua_* uncompressed-alias family (8ddd5c3f, deferred) and c0fdbda5 (skipped); the fork covers RGB9E5/R32 with storage views	nvn/alias: flush open pass before choosing uncompressed alias sync source	
+424583b73065	2026-11-28	skip	another game's prewarm seed list	game: The Legend of Zelda: Echoes of Wisdom adds prewarm seeds	
+43173db57b5b	2026-11-28	no-op	t_rt_recycle placed-texture retirement check only; the fork's test already checks the live set (6dd2677)	gfx/tests: update t_rt_recycle for placed-texture residency	
 44b2912f5308	2026-11-28	skip	-	game: Mario Tennis Fever adds prewarm seeds	another game's prewarm seed list
 4666610e0322	2026-11-28	skip	-	gfx/gl: list named block members as active uniforms, add glGetActiveUniformsiv	OpenGL removed
 46ba619a54cc	2026-11-28	skip	-	game: Cuphead adds prewarm seeds	another game's prewarm seed list
+496b8e6c41e1	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: Stray defaults to 60 fps	
+49998bfe288a	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game/minecraft: add Nintendo Switch Edition 1.0.17	
+4a7a373f20e7	2026-11-28	skip	another game's prewarm seed list	game: Donkey Kong Bananza adds prewarm seeds	
+4c8f7efce6ae	2026-11-28	skip	another game's prewarm seed list	game: DARK SOULS: REMASTERED adds prewarm seeds	
+4d1e1eb5863f	2026-11-28	no-op	sync magic read only by the removed GL export and host signal; the fork reads it only in dm_gfx_reset over live objects	nvn: validate a sync when installing a new queue fence	
+4d89f250ab71	2026-11-28	skip	another game's prewarm seed list	game: Pokémon: Let's Go, Pikachu! adds prewarm seeds	
 4fbe83b099e5	2026-11-28	partial	df1df00	game: The Legend of Zelda: Ocarina of Time adds prewarm seeds	R and M rows only, with 8c7660df
 564e31941e90	2026-11-28	skip	-	game: FINAL FANTASY RESONANCE adds prewarm seeds	another game's prewarm seed list
+585dd907a13e	2026-11-28	skip	another game's prewarm seed list	game: Orbitals adds prewarm seeds	
+5a81a10317aa	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: STORY OF SEASONS: Grand Bazaar targets 60 fps	
 5b4f2c97b23a	2026-11-28	skip	-	game: The Binding of Isaac: Rebirth adds prewarm seeds	another game's prewarm seed list
+5c841a8563fd	2026-11-28	ported	d6d3fc4	nvn/replay: trim hot-path ARC, lookup, and diagnostic overhead	replay hot-path ARC, lookups and diagnostics; with 6ccaca8e, 63611f3e, 25346cb0: 29.8 k -> 22.9 k instructions a draw on the M2 Pro (Spirit Temple)
+5cbfbfea707d	2026-11-28	skip	prewarm inbox import of other games only (no OoT rows); the inbox is not in this fork	tools/prewarm: import inbox seed lists	
+5cf95ddeecd1	2026-11-28	ported	5634921	gfx/chain: fold exact FPMinMax signed-zero, unordered FP compare, and FTZ checks	exact FMNMX / unordered compare / FTZ folds (exact in fast math too, Orin oracle unchanged); chain 171a5ab1454d
+5e388b57f768	2026-11-28	skip	another game's port; its host parts are separate commits reviewed here (ecc1ecbc, 7c5ad2c4, 4d1e1eb5, df26b3b5)	game: port STORY OF SEASONS: Grand Bazaar	
+5f2147dcaf3a	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: target 60 fps in Demon Slayer and prewarm the opening fight	
+63611f3e4848	2026-11-28	ported	98287b7	nvn/replay: cache per-draw feedback and deferred-update scans	feedback and deferred-update scan caches, invalidated at every bulk state writer of this tree
 64bf81854a0a	2026-11-28	skip	-	game: OCTOPATH TRAVELER II adds prewarm seeds	another game's prewarm seed list
+65043e64ed93	2026-11-28	skip	another game's prewarm seed list	game: Pokémon Legends: Z-A adds prewarm seeds	
+670ac2ebb0dd	2026-11-28	no-op	aura buffer-texture fetches: none of the game's 42,816 shaders logs "Failed to find handle source"	gfx/chain: recover aura buffer-texture fetches through c1 literals	
+69721307a888	2026-11-28	skip	another game's prewarm seed list	game/0400453019AA8001: add prewarm seeds	
 6b0295f04d68	2026-11-28	skip	-	game: Outer Wilds adds prewarm seeds	another game's prewarm seed list
+6cba6201b521	2026-11-28	skip	16 KB placement tiles for large sparse 3D textures (Metroid Prime 4): the game reaches no sparse pool (0 in 404 logs)	gfx/nvn: back large sparse 3D textures with 16 KB placement sparse tiles (#3456)	
+6ccaca8e2711	2026-11-28	ported	b1d1596,a10119c	nvn/queue: bulk-copy flatten, pool buffers, and trim record overhead	bulk flatten on this tree's j->last; REC_BLK 2,048 in its own commit (A/B on the M2 Pro: no difference against 256)
+6d4be5e4c0d8	2026-11-28	skip	another game's prewarm seed list	game: Pokemon Pokopia adds prewarm seeds	
+6d7682b1d9d4	2026-11-28	skip	ktgl_zl scanner test: gone	tools/tests: scope the ktgl_zl scanner mock	
+7071a5ef28d5	2026-11-28	skip	another game's prewarm seed list	game/040015100B514001: add prewarm seeds	
+717e51f077e5	2026-11-28	skip	another game's prewarm seed list	game: Mario Kart World adds prewarm seeds	
+7358330fa40d	2026-11-28	skip	another game's prewarm seed list	game: Super Mario Odyssey adds prewarm seeds	
+7669f465ffce	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: port Love Is All Around 2	
 7a5c0c93aa7b	2026-11-28	skip	-	game: The Legend of Zelda: Echoes of Wisdom adds prewarm seeds	another game's prewarm seed list
+7ba14f791373	2026-11-28	deferred	view sets of 64 ways and retired-view reuse: builds on 1a54371c (partial), 2fc4e70a (skipped) and fam_*; ~11 views made a frame p50 here	gfx/nvn: eliminate bindless pool and view-cache churn across submissions	
 7ba2b149e060	2026-11-28	skip	-	game: Splatoon 2 adds prewarm seeds	another game's prewarm seed list
+7bc66e5a3d2d	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
+7c5ad2c4bb1b	2026-11-28	no-op	backed sparse mips / untracked upload reuse (Grand Bazaar): no texture overruns its pool and no "tracking ranges are full" in the game's logs	nvn/texture: track backed sparse mips and reuse uploads	
 7d398f7a9636	2026-11-28	skip	-	game: Mario Kart World adds prewarm seeds	another game's prewarm seed list
 8222e18257dc	2026-11-28	skip	-	game: The Legend of Zelda: Breath of the Wild adds prewarm seeds	another game's prewarm seed list
+82bada1b7502	2026-11-28	skip	another game's prewarm seed list	game: Mario Tennis Fever adds prewarm seeds	
+83493e9485b2	2026-11-28	deferred	-	gfx/chain: coalesce same-base raw global loads with 2-page zero-call lookup	raw-load coalescing: with 8d2f6b57, 2 of 3 Spirit Temple runs on the M2 Pro stopped at the load (vertex function builds held their stripe > 20 s) and no GPU gain; kept on port/nov29-chain (4d2cbf5)
 85a76536a65b	2026-11-28	skip	-	game: DARK SOULS: REMASTERED adds prewarm seeds	another game's prewarm seed list
+893f48410349	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
+8955c6bde9ac	2026-11-28	skip	arena handle tables (Hogwarts Legacy): 5 of 42,816 shaders reflect tex_htab/samp_htab, 0 such tables in the game's logs	gfx/nvn: allocate uniform-buffer handle tables in the frame arena (#3446)	
 89da762cc14c	2026-11-28	skip	-	game: Mario Tennis Fever adds prewarm seeds	another game's prewarm seed list
+8ed199c783cb	2026-11-28	skip	another game's prewarm seed list	game: PRAGMATA adds prewarm seeds	
+8f95f178b4cc	2026-11-28	ported	68e2278	nvn/present: enable standing-frame drain on the 120 Hz display link	standing-frame drain on the 120 Hz link, with 25c5566a
 9067f3ba110c	2026-11-28	skip	-	game: Pokémon Legends: Arceus adds prewarm seeds	another game's prewarm seed list
+91da6b21e098	2026-11-28	skip	Vulkan: removed	vulkan/formats: add VK_EXT_4444_formats and GPU conv copies (PR #3443)	
+92239217d9f1	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows: none new after normalisation
+92dea66c45a5	2026-11-28	ported	fdc8189	nvn/pso: reject non-color-renderable colour attachments and drop bad Ocarina seed row (#3462)	the colour-renderable guard and attach()'s cause fix; the bad Depth32Float row was never in this manifest (MTLDevice path would abort the same way)
 93ffd8af0419	2026-11-28	skip	-	game: Super Smash Bros. Ultimate adds prewarm seeds	another game's prewarm seed list
+94318b0105a7	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: port Stray	
 9657b82c7dfd	2026-11-28	skip	-	game: Pokémon Scarlet adds prewarm seeds	another game's prewarm seed list
 99796d09f379	2026-11-28	skip	-	game: The Legend of Zelda: Tears of the Kingdom adds prewarm seeds	another game's prewarm seed list
+9ef8c65ef367	2026-11-28	skip	_bgv geometry-reader pipelines: the game has no geometry shaders; the one _bgv row filed under OoT is another game's	nvn/prewarm: accept _bgv geometry reader pipelines	
 a181de9bb9d8	2026-11-28	skip	-	game: Nintendo Switch Sports Resort adds prewarm seeds	another game's prewarm seed list
+a1e04fc65384	2026-11-28	skip	another game's prewarm seed list	game: The Legend of Zelda: Tears of the Kingdom adds prewarm seeds	
 a29058b61a1e	2026-11-28	skip	-	game: PRAGMATA adds prewarm seeds	another game's prewarm seed list
+a325ae21c974	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
 a4e520da65f7	2026-11-28	partial	af5570e	tools/prewarm: select shader maps by capture version	the per-version shader map check of the local tool
+a67695c020ce	2026-11-28	skip	another game's prewarm seed list	game: Super Smash Bros. Ultimate adds prewarm seeds	
 a6f301d5bd72	2026-11-28	skip	-	game: Pokémon Legends: Z-A adds prewarm seeds	another game's prewarm seed list
 a83895425046	2026-11-28	skip	-	opengl/shaders: drop empty file-scope declarations in GLSL (PR #3415)	OpenGL removed
+a9fef45533ac	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: port DRAGON BALL FighterZ	
+ab2712dfcf53	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
+ada6bba01f76	2026-11-28	skip	prewarm inbox import of other games only (no OoT rows); the inbox is not in this fork	tools/prewarm: import inbox seed lists	
+ae7a69215e8b	2026-11-28	no-op	upstream lint_c baseline rows; the fork keeps its own baseline by its split files	ci/lint-c: remove resolved NVN findings from the baseline	
 b020ebe5ed1a	2026-11-28	skip	-	game/0100FE701475A000: add prewarm seeds	another game's prewarm seed list
+b0511b41c903	2026-11-28	skip	another game's prewarm seed list	game: The Legend of Zelda: Breath of the Wild adds prewarm seeds	
+b2e803f2ee86	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: port Demon Slayer The Hinokami Chronicles 2	
 b366830b5387	2026-11-28	skip	-	game: The Legend of Zelda: Tears of the Kingdom adds prewarm seeds	another game's prewarm seed list
+b43124a02ad3	2026-11-28	skip	null check of the arena handle-table lead buffer of 8955c6bd (skipped)	nvn/texture: check handle-table lead storage before copying	
+b635080fdaf2	2026-11-28	ported	9efa408	packing/nup: add --verify to check every file without writing (PR #1649)	pack_nup.py --verify (without upstream's --program); checks the Proton-dumped NUPs
+b78767c6e3de	2026-11-28	skip	another game's prewarm seed list	game: Hollow Knight: Silksong adds prewarm seeds	
+b78f3da079d6	2026-11-28	partial	2419516	nvn/present: add HDR output (BT.2446 inverse tone map, game's own HDR) (#3216)	the game's own HDR (DM_HDR=2) only; BT.2446 inverse tone map left out (an enhancement); live picture untested here
+b79569869749	2026-11-28	skip	another game's prewarm seed list	game: It Takes Two adds prewarm seeds	
+bd23a1c59691	2026-11-28	skip	another game's prewarm seed list	game: Rhythm Heaven Groove adds prewarm seeds	
 be422808173e	2026-11-28	skip	-	game: The Legend of Zelda: Breath of the Wild adds prewarm seeds	another game's prewarm seed list
+c0fdbda57db3	2026-11-28	skip	pool read marks compiled out 28 of 30 frames: the game streams textures only after a read mark (pool_budget room 0), so first reads would wait ~0.5 s; the alias part needs ua_*	gfx/shaders,nvn: specialize out steady-state pool read marks and defer active-RT alias syncs	
 c3a3739eb1eb	2026-11-28	skip	-	game: Metroid Dread adds prewarm seeds	another game's prewarm seed list
+c4c5143bf16b	2026-11-28	skip	Vulkan: removed	gfx/vk: implement all twelve VK_EXT_extended_dynamic_state states	
 c4c63f588e95	2026-11-28	ported	62292c9,c0b7c9a	gfx/shaders: cache raw global memory range and delta in shared registers	neutral on the M2 Pro: -0.2 ms of a 21 ms frame, +0.35 ms of a 31 ms one (Spirit Temple, 1.0.0); kept for newer GPUs (upstream -17 % on an M6, Cyberpunk)
+c52ab2d0fa2b	2026-11-28	skip	ORDER_FRAGMENTS_TILED tile reads: the game's barriers carry TILED only inside 0x97; its one same-pass feedback reads no tile	nvn/feedback: read tile after ORDER_FRAGMENTS_TILED barriers (#3375)	
+c6a187a509b7	2026-11-28	skip	UE3 compact shader records containers in shader_split.py (a chain file): the game's RomFS has none	packing/ue3: read compact shader records without stored NVN controls (#3337)	
 c79fb4d17e17	2026-11-28	partial	df1df00	game: The Legend of Zelda: Ocarina of Time adds prewarm seeds	R and M rows only, with 8c7660df
+c8cb821e5a0c	2026-11-28	skip	another game's port or profile; no shared code this fork keeps	game: run Naruto Storm 4 at 60 fps	
 cdf8a1352f10	2026-11-28	skip	-	game: DARK SOULS: REMASTERED adds prewarm seeds	another game's prewarm seed list
+d184d1e6aedb	2026-11-28	skip	another game's prewarm seed list	game: OCTOPATH TRAVELER II adds prewarm seeds	
 d377dc9b3bd3	2026-11-28	skip	-	game: Pokémon Violet adds prewarm seeds	another game's prewarm seed list
+d379ceda33b2	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised; its _bgv row is another game's
+d4d5c88b2321	2026-11-28	skip	upstream's prewarm inbox import script, not in this fork (scripts/merge_prewarm_seeds.py instead)	tools/prewarm: commit each inbox import as one batch	
+d73df4155fde	2026-11-28	skip	another game's prewarm seed list	game/0100D2D0190A4000: add prewarm seeds	
 db1599731739	2026-11-28	skip	-	game: Super Mario Bros. Wonder adds prewarm seeds	another game's prewarm seed list
 dcc9085799b0	2026-11-28	skip	-	game: Kirby and the Forgotten Land adds prewarm seeds	another game's prewarm seed list
+dd07f6a3e64e	2026-11-28	ported	e395c49	nvn/present: add queue-wait probes @gpu_q_ms and @pres_q_ms	@gpu_q_ms / @pres_q_ms probes, the commit time taken after replay-ahead holds
+dd6ba39e7c76	2026-11-28	skip	another game's prewarm seed list	game: FINAL FANTASY X/X-2 HD Remaster adds prewarm seeds	
+de95859703f8	2026-11-28	ported	bc710c5	host/switch2: fall back to the console command channel for Joy-Con 2 replacements	Joy-Con 2 replacements on the console's command channel; untested here (no NYXI Hyperion 3)
+df26b3b59c2e	2026-11-28	skip	OpenGL capture lists: GL and build_ipa removed	packing: keep OpenGL capture lists in shader-only profiles	
+e03edbd7706a	2026-11-28	skip	Vector Unit APF containers in shader_split.py (a chain file): the game's RomFS has none	packing/shader_split: read Vector Unit APF packages (#3223)	
 e168b5e1b744	2026-11-28	skip	-	game: Donkey Kong Bananza adds prewarm seeds	another game's prewarm seed list
+e26d42aec0e6	2026-11-28	skip	ApplicationId 0 in IsSaveDataExisting / MountSaveDataReadOnly: removed in the fork (6ddc6dc), not imported by main	host/fs: resolve ApplicationId 0 to calling application in save calls	
+e32e556ce5f6	2026-11-28	no-op	tbdr_budget without a shader map: both of the game's profiles have one	tools/tbdr: export budgets without a generated shader map	
+e500dfc3fb6d	2026-11-28	skip	Team Ninja .ZL_ containers in shader_split.py (a chain file): the game's RomFS has none	packing/shader_split: inflate Team Ninja's sized chunked zlib .ZL_ files (#3437)	
+e68ccb49af99	2026-11-28	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
+e9f0e94e56f9	2026-11-28	skip	another game's prewarm seed list	game: Nintendo Switch Sports Resort adds prewarm seeds	
 eaa89abcf786	2026-11-28	skip	-	game/0400453019AA8001: add prewarm seeds	another game's prewarm seed list
 eb3a5732e311	2026-11-28	skip	-	game: The Legend of Zelda: Breath of the Wild adds prewarm seeds	another game's prewarm seed list
 ebd6449845a2	2026-11-28	partial	df1df00	game: The Legend of Zelda: Ocarina of Time adds prewarm seeds	R and M rows only, with 8c7660df
+ebf356dc1a66	2026-11-28	deferred	dedicated Metal 4 present queue: judge on the player's screens with dd07f6a3's @gpu_q_ms / @pres_q_ms first	nvn/present: add opt-in dedicated Metal 4 present queue (DM_PRESENT_QUEUE)	
+ec22116a81e7	2026-11-28	skip	depth state across devices (LEGO Harry Potter, NROs): one device, GL depth mode, NRO removed	nvn/shaders: reset depth state on device init and key cache by depth	
+ecc1ecbcc28b	2026-11-28	skip	ngc content version (Grand Bazaar): main imports no nn::ngc	host/ngc: report a valid offline content version	
 ed07c3d6eabb	2026-11-28	skip	-	game: Castlevania: Belmont's Curse adds prewarm seeds	another game's prewarm seed list
+eeee07a3ade5	2026-11-28	skip	pyright typing of fe76f31d (skipped)	tools/jump_solver: type the callee state for pyright	
 f36fa59becd8	2026-11-28	skip	-	game: Captain Toad: Treasure Tracker adds prewarm seeds	another game's prewarm seed list
 f437fe7e4f9d	2026-11-28	skip	-	game: Mario Kart World adds prewarm seeds	another game's prewarm seed list
 fa07c09f1624	2026-11-28	skip	-	games/profiles: generate shader split tables at build time instead of committing them	the fork derives 1.0.0's tables in <build>/profile and keeps 1.1.1's committed (pso_carry's source map, shader_programs.tsv, bfsha)
+fe76f31d00ff	2026-11-28	skip	jump_solver callee summaries on 01134c23's stack-slot model (skipped); the game's modules rewrite fully; would rerun every rewrite	rewriter/jump_solver: summarize bounded non-escaping callees for stack slots	
 fee528277185	2026-11-28	skip	-	game: Super Mario 3D World + Bowser's Fury adds prewarm seeds	another game's prewarm seed list
+fff2edee96c9	2026-11-28	no-op	renames the geometry CPU phase; the fork has no geometry phase	nvn/profiling: distinguish the geometry setup phase	
+108ce101a890	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100A0902789A000: add SpongeBob SquarePants: Titans of the Tide 1.4.0 profile (#719)	
+1a759cef1f0f	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100C07018CA6000: add Baten Kaitos I & II HD Remaster 1.0.3 profiles (#1948)	
+254409635e20	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010069C00401A000: add RIVE: Ultimate Edition 1.22 profile (#3326)	
+2caac44f409f	2026-11-29	skip	Unity NVN vblank timing (Graveyard Keeper 2); hle_fpslock / unity_fps removed	host/fps: recognize Unity NVN vblank timing	
+3facc519db55	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100005027A18000: add Graveyard Keeper 2 1.0.5 profile	
+42cb28551afc	2026-11-29	skip	Night in the Woods; its .eh_frame walk without a search table is a no-op for the game's modules and would rerun the rewrite	game: port Night in the Woods 1.0.2	
+46493b0d7b00	2026-11-29	skip	build_ipa_from_nsp: iOS / NSP removed	scripts/build_ipa_from_nsp: reuse package and RomFS sizes in build and survey	
+4f0693fdde44	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/01000B20117B8000: add Re:ZERO - The Prophecy of the Throne 1.0.0 profile (#1687)	
+54463ed832c1	2026-11-29	partial	ffe6377	host/fs: normalize overlay directory suffix once	OpenDirectory normalises the path before the overlay listing (mods); b7c47939's streamed listing not taken
+5a6b46e9d00f	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	game: add Cyberpunk 2077 Switch 2 profile and prewarm list	
+689ef7b67e0b	2026-11-29	skip	OpenGL: removed	gfx/gl: synchronize ordinary write buffer maps with pending draws	
+6b2111f3ea33	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010006E0230AC000: add Tales of Eternia Remastered 2.0.0 and 2.1.0 profile (#2985)	
+6f8acd18c208	2026-11-29	skip	null-path guard for b7c47939's code (skipped); the fork's lint row is already gone	host/fs: validate directory paths before lookup	
+72948402185d	2026-11-29	ported	fdc8189	nvn/tests: pass the color attachment flag in t_pfv	t_pfv's colour-attachment flag, with 92dea66c
+76da975efd30	2026-11-29	no-op	the two patch_nso lint rows are already absent from the fork's baseline	ci/lint-python: drop resolved patch_nso findings	
+7801ddc3b6e0	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010049901D704000: add Shin chan: Shiro and the Coal Town 1.0.2 profile (#624)	
+8d2f6b576dd7	2026-11-29	deferred	-	gfx/nvn,chain: split 4 GiB gmem_map ranges, single-pool 2 MiB hints, and 2-entry raw global cache	with 83493e94 (compile stalls on the M2 Pro, no GPU gain); kept on port/nov29-chain (4d004f1)
+8d93891562f4	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100CD4012DCA000: add ROMANCE OF THE THREE KINGDOMS XIV with Power-Up Kit (Asia) 1.1.1 profile (#3451)	
+b7c4793912f7	2026-11-29	skip	streamed image children by exact name: against the fork's case-folded overlay and .dm-delete markers; the game lists two small folders	host/fs: stream image children in overlay directory handles	
+c3c786ffd02d	2026-11-29	ported	e8c17f3	host/front: label SDR sRGB and HDR extended linear sRGB (#3454)	explicit sRGB / extended linear sRGB layer colour spaces, with the HDR port
+cfdb5e3bb989	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	game: WarioWare: Get It Together! adds base 1.0.0 profile	
+e539d8a6f168	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100990011866000: add Aokana - Four Rhythms Across the Blue 1.01 profile (#1372)	
+f3d215e72888	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100DCD01525A000: add Persona 3 Portable 1.0.2 profile (#3050)	
+f59463bc1ff3	2026-11-29	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
