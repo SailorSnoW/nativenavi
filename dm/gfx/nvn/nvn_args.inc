@@ -1246,6 +1246,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             __unsafe_unretained id<MTLBuffer> db; arena_at at = arena_take_u(sizeof S.push[0], &db);
             memcpy(at.cpu, S.push[nvn_stage == 5 ? 1 : 0], sizeof S.push[0]);
             slots[aid] = at.gpu; USE(db, MTLResourceUsageRead);
+            if (bl) { char hx[32 * 9 + 1]; uint32_t w[32]; memcpy(w, at.cpu, sizeof w); for (int k = 0; k < 32; k++) snprintf(hx + 9 * k, 10, " %08x", w[k]); PD("B %llu st%d push%s", g_stat_pass, nvn_stage, hx); }
         } else if (b->kind == NVN_RB_DRV0 || b->kind == NVN_RB_DRV2) {
             // Driver segments, 0 when packaging proved them unread: c0 = the storage buffer table (0x10 r: address 64, size 32 bits), c2 = the handle tables (DMSH_C2_*).
             int bank = b->kind == NVN_RB_DRV2 ? 2 : 0;
