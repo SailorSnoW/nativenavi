@@ -477,12 +477,11 @@ static const char *link_latency_why(void) { return g_present_latency > 0 ? "DM_P
 // Workaround: the 60 Hz link paces a 30 fps target in fullscreen on a fixed-rate screen, where the 30 Hz link skipped ticks; why is open (docs/reference/frame-rate.md).
 // In a window the drain makes the 60 Hz link better too, so the 30 Hz one stays only without the drain or with present snapshots.
 static int link_30hz(void) { return front_fullscreen() ? front_screen_variable_refresh() : !link_drain_on() || mtl_snap_on(); }
-// Workaround: the 120 Hz link in variable-refresh fullscreen with no fixed-rate multiple mode, where the system showed every 60 Hz-link present one refresh late
-// and the link skipped every other tick (docs/reference/frame-rate.md).
-static int link_vrr_120(void) {
-    int hz = front_screen_max_fps();
-    return !g_present_link_env && front_fullscreen() && front_screen_variable_refresh() && hz >= 120 && hz % 120 == 0;
-}
+// Workaround: the 120 Hz link (2 ticks a frame at 60 fps, 4 at 30) in variable-refresh fullscreen at a multiple of 120 Hz, where the system showed every 60 Hz-link
+// present one refresh late and the link skipped every other tick. The front end keeps such a screen's variable mode where its fixed one would be under 120 Hz (front_mac.m
+// front_mac_keep_vrr asks this predicate): docs/reference/frame-rate.md#the-60-hz-link-at-40-fps-in-fullscreen-on-a-promotion-screen
+int mtl_link_vrr_120_hz(int hz) { return !g_present_link_env && hz >= 120 && hz % 120 == 0; }
+static int link_vrr_120(void) { return front_fullscreen() && front_screen_variable_refresh() && mtl_link_vrr_120_hz(front_screen_max_fps()); }
 static _Atomic int g_test_link_hold;   // DM_TEST_LINK_STALL: a link made during the stall starts paused
 static int g_link_mode = 1;   // 1 / 2 as g_dm_present_link, 3 = the 30 Hz power-saving mode
 static uint64_t link_probe_ns(void) { return g_link_mode == 3 ? 2 * LINK_PROBE_NS : LINK_PROBE_NS; }
@@ -538,13 +537,14 @@ static void link_sync(void) {   // at every present, on the game's thread: the l
     if (g_rescue_mode || cov) want = 0;
     if (!want) { g_link_probe_pending = 0; g_link_probe_at = 0; }
     pthread_mutex_unlock(&g_pq_mu);
-    if (want && mtl_fps_target() == 30 && link_30hz()) want = 3;
+    int vrr120 = link_vrr_120();
+    if (want && mtl_fps_target() == 30 && !vrr120 && link_30hz()) want = 3;
     if (want) front_screen_match(want == 3 ? 30 : want == 2 ? 120 : 60);
     static int vrr_was;
-    int vrr = want == 1 && link_vrr_120();
+    int vrr = want == 1 && vrr120;
     if (vrr != vrr_was) {
         vrr_was = vrr;
-        MLOG("display link: %s (frame %llu)", vrr ? "120 Hz in fullscreen on a variable-refresh screen, a frame every other tick (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (window, fixed-rate screen or another frame rate)", (unsigned long long)atomic_load(&g_cur_frame));
+        MLOG("display link: %s (frame %llu)", vrr ? "120 Hz in fullscreen on a variable-refresh screen (DM_PRESENT_LINK=1 keeps 60 Hz)" : "60 Hz again (window, fixed-rate screen or another frame rate)", (unsigned long long)atomic_load(&g_cur_frame));
     }
     if (vrr) want = 2;
     // Taken only once the link object exists, so a change while its thread starts is not lost.

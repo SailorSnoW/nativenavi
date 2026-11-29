@@ -190,7 +190,7 @@ static uint64_t g_link_held;
 static int g_pq_inflight;   // Under g_pq_mu
 int g_dm_present_link;   // DM_PRESENT_LINK: 0 drawable acquired directly; 1 display link at 60 Hz; 2 at 120 Hz, a frame every other tick
 static int g_present_latency;   // 0 = not set: link_latency picks it
-static int g_present_link_env;   // set: its mode holds everywhere (no 120 Hz move in variable-refresh fullscreen)
+static _Atomic int g_present_link_env;   // set: its mode holds everywhere (no 120 Hz move in variable-refresh fullscreen); the Mac front end reads it (mtl_link_vrr_120_hz)
 static uint64_t g_pq_done;
 static uint64_t g_pq_read;
 static id<MTLResidencySet> g_res, g_snap_res;

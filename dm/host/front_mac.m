@@ -100,7 +100,8 @@ static void layer_opaque_sync(NSScreen *screen, int fullscreen) {
 }
 static int win_fullscreen(NSWindow *win) { return g_fullscreen || (win.styleMask & NSWindowStyleMaskFullScreen) != 0; }
 // Fullscreen switches the screen, for this app only, to a mode whose rate the game's divides (DM_SCREEN_MATCH=0: off), VRR screens
-// too (their 60 Hz link misses): docs/reference/frame-rate.md#fullscreen-switches-the-screen-to-a-rate-the-frame-rate-divides
+// too (their 60 Hz link misses), except one the 120 Hz link paces whose fixed mode would be under 120 Hz (front_mac_keep_vrr; DM_SCREEN_MATCH=1 switches it too):
+// docs/reference/frame-rate.md#fullscreen-switches-the-screen-to-a-rate-the-frame-rate-divides
 static NSWindow *g_win;
 static _Atomic int g_match_want;   // present thread only; 0 = not known
 // A switch the screens undo (window off the screen, or back at its own mode after MATCH_SETTLE_S) and redone soon is a bounce;
@@ -142,17 +143,24 @@ static void screen_match_restore(int on_it, int undone) {
 }
 static void screen_match_apply(void);
 static void screen_match_once(void) {   // never entered twice at once
-    static int off = -1;
-    if (off < 0) {
-        const char *e = getenv("DM_SCREEN_MATCH");
-        off = e && !strcmp(e, "0");
-        if (off) LOG("front end: the screen keeps its refresh rate in fullscreen too (DM_SCREEN_MATCH=0)");
+    static int match = -1;
+    if (match < 0) {
+        match = front_mac_screen_match_mode(getenv("DM_SCREEN_MATCH"));
+        if (match == FRONT_MAC_MATCH_OFF) LOG("front end: the screen keeps its refresh rate in fullscreen too (DM_SCREEN_MATCH=0)");
+        if (match == FRONT_MAC_MATCH_FIXED) LOG("front end: a variable-refresh screen goes to a fixed-rate mode in fullscreen too (DM_SCREEN_MATCH=1)");
     }
+    int off = match == FRONT_MAC_MATCH_OFF;
     NSScreen *scr = g_win.screen;
     int want = g_match_want, full = (g_win.styleMask & NSWindowStyleMaskFullScreen) != 0;
     CGDirectDisplayID id = scr ? [scr.deviceDescription[@"NSScreenNumber"] unsignedIntValue] : kCGNullDirectDisplay;
     if (g_match_orig && (!full || id != g_match_id)) screen_match_restore(id == g_match_id, full);
     static int last_want;
+    static CGDirectDisplayID kept_id;
+    static int kept_hz;
+    if (!full) {
+        kept_id = kCGNullDirectDisplay;
+        kept_hz = 0;
+    }
     if (!full || want != last_want) {
         if (g_match_bounced && full) LOG("front end: the screen's rate is matched again for %d fps", want);
         last_want = want;
@@ -212,7 +220,13 @@ static void screen_match_once(void) {   // never entered twice at once
             pick_hz = r;
         }
     }
-    if (!pick && vrr && (hz <= 0 || hz_multiple(hz, want))) {
+    if (front_mac_keep_vrr(match, vrr, want, (int)round(pick_hz), mtl_link_vrr_120_hz(g_screen_fps))) {
+        if (kept_id != id || kept_hz != g_screen_fps) {
+            kept_id = id;
+            kept_hz = g_screen_fps;
+            LOG("front end: variable-refresh screen at %d Hz keeps its mode in fullscreen: the 120 Hz display link paces it (DM_SCREEN_MATCH=1 switches it to a fixed-rate mode)", (int)g_screen_fps);
+        }
+    } else if (!pick && vrr && (hz <= 0 || hz_multiple(hz, want))) {
         LOG("front end: variable-refresh screen at %.0f Hz has no fixed-rate mode of this size at a multiple of %d Hz: it keeps its rate", hz, want);
     } else if (!pick) {
         LOG("front end: screen at %.0f Hz has no mode of this size at a multiple of %d Hz: frames are paced on the nearest refreshes", hz, want);
