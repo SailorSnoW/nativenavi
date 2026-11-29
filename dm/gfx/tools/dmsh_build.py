@@ -741,7 +741,7 @@ def finish(key, w, j, c1):
         src = dmsh_rewrite.max_threads(src, j.get('local'))
         open(msl, 'w').write(src)
         src, ndsr = dmsh_ndsr.network(src, j.get('local'), spill)   # last
-        if ndsr and 'split' in ndsr: open(msl, 'w').write(src)
+        if ndsr and 'network' in ndsr: open(msl, 'w').write(src)
     if 'dmsh_raw_find' in src:
         src = dmsh_rewrite.raw_noinline(src, mesh['kind'] if mesh else j['stage'])
         open(msl, 'w').write(src)
@@ -816,7 +816,7 @@ def finish(key, w, j, c1):
             **({'tg_spill': spill} if spill else {}),
             **({'tg_fence': dict(zip(('fence', 'barrier'), tgf))} if any(tgf) else {}),
             **({'loop_sites': loop_sites} if j['stage'] == 'cs' and loop_sites else {}),
-            **({'split': ndsr['split']} if ndsr and 'split' in ndsr else {'ndsr_refused': ndsr['refused']} if ndsr else {}),
+            **({'ndsr': ndsr['network']} if ndsr and 'network' in ndsr else {'ndsr_refused': ndsr['refused']} if ndsr else {}),
             'threadgroup_size': j.get('local'), 'c1': c1.hex(), 'notes': res['notes'] + (['not in the answer table, queries use defaults'] if j.get('no_facts') else []), 'drv_reads': dr, 'drv_unfillable': dmsh_reflect.unfillable(dr, mesh['kind'] if mesh else j['stage']),
             'bindings': binds,
             'vertex_inputs': [{'location': int(m.group(3)), 'msl_type': m.group(1)} for m in dmsh_reflect.attributes(src)],
@@ -1059,8 +1059,8 @@ ok = [r[3] for r in res if r[1] == 'ok']
 rd = [x for x in ok if x['drv_reads']]
 print(f'shaders reading driver segments at run time {len(rd)} (c0 {sum("0" in x["drv_reads"] for x in rd)}, c2 {sum("2" in x["drv_reads"] for x in rd)}); reading what the replay layer cannot fill {sum(bool(x["drv_unfillable"]) for x in ok)}')
 for e, n in collections.Counter(u for x in ok for u in x['drv_unfillable']).most_common(15): print(f'  cannot fill {n:5d}  {e}')
-nd = [x for x in ok if x.get('split')]
-print(f'agl\'s NDSR network on simdgroup matrices in two passes (dmsh_ndsr.py): {len(nd)} kernels ({" ".join(x["dm_ctl"] for x in nd)}); '
+nd = [x for x in ok if x.get('ndsr')]
+print(f'HMMA networks on simdgroup matrices (dmsh_ndsr.py): {len(nd)} kernels ({" ".join(x["dm_ctl"] for x in nd)}); '
       f'{sum(1 for x in ok if x.get("ndsr_refused"))} other kernels with HMMA calls left as translated')
 for e, n in collections.Counter(x['ndsr_refused'] for x in ok if x.get('ndsr_refused')).most_common(6): print(f'  {n:5d}  {e}')
 tgf = [x['tg_fence'] for x in ok if x.get('tg_fence')]

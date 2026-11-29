@@ -130,7 +130,6 @@ static void shmap_read(void) {
     uint8_t mesh_kind, mesh_notask; uint16_t mesh_threads, mesh_payload;   // task (1) or mesh (2)
     id<MTLFunction> mesh_obj;   // no task: the object function launching its workgroups in blocks of DMSH_MESH_GRID
     int cps_failed;
-    int split_failed;
     uint64_t loop_sub, loop_gpu; _Atomic int loop_reported;
     uint8_t up_mfx;   // 0 not decided, 1 drawn by MetalFX when DM_UPSCALER=metalfx, 2 not one or one its colour keeps
     uint8_t up_color;
@@ -436,18 +435,14 @@ static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e) 
 @interface FnOff : NSObject { @public MTL4FunctionDescriptor *d4; MTLFunctionConstantValues *cv; id<MTLFunction> dev; int none, dev_failed; } @end
 @implementation FnOff @end
 // a mask whose constants f's entry point does not declare is none (it builds as on)
-enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_SPLIT0 = 4, FN_SPLIT1 = 8, FN_MASKS = 16 };
-static int fc_index(NSDictionary *fc, NSUInteger index) {   // by its index, whatever the MSL calls it
-    for (MTLFunctionConstant *c in fc.allValues) if (c.index == index) return 1;
-    return 0;
-}
+enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_MASKS = 4 };
 @interface FnOffSet : NSObject { @public FnOff *m[FN_MASKS]; } @end
 @implementation FnOffSet @end
 static os_unfair_lock g_fn_off_lock = OS_UNFAIR_LOCK_INIT;
 static NSMapTable *g_fn_off;
 static FnOff *fn_off(id<MTLFunction> f, int mask) {
     mask &= FN_MASKS - 1;
-    if (!mask || (mask & FN_SPLIT0 && mask & FN_SPLIT1)) return nil;
+    if (!mask) return nil;
     MTL4FunctionDescriptor *fd = fn4_of(f);
     if (!fd) return nil;   // no library to specialize from (diagnostic overrides)
     os_unfair_lock_lock(&g_fn_off_lock);
@@ -472,13 +467,11 @@ static FnOff *fn_off(id<MTLFunction> f, int mask) {
         NSDictionary *fc = ld ? [ld.library newFunctionWithName:ld.name].functionConstantsDictionary : nil;   // the entry's, not f's: a specialized f lists no constants
         int border = (mask & FN_OFF_BORDER) && fc[@"dm_border_off"];
         int blend = (mask & FN_OFF_BLEND) && fc[@"dm_blend_off"];
-        int split = (mask & (FN_SPLIT0 | FN_SPLIT1)) && fc_index(fc, DMSH_SPLIT_FC);
-        if (!border && !blend && !split) { o->none = 1; return nil; }
+        if (!border && !blend) { o->none = 1; return nil; }
         if (!cv) { cv = [MTLFunctionConstantValues new]; fc_set_mwa(cv, fc); }
         BOOL yes = YES;
         if (border) [cv setConstantValue:&yes type:MTLDataTypeBool atIndex:DMSH_BORDER_FC];
         if (blend) [cv setConstantValue:&yes type:MTLDataTypeBool atIndex:DMSH_BLEND_OFF_FC];
-        if (split) { BOOL p1 = (mask & FN_SPLIT1) != 0; [cv setConstantValue:&p1 type:MTLDataTypeBool atIndex:DMSH_SPLIT_FC]; }
         MTL4SpecializedFunctionDescriptor *sd = [MTL4SpecializedFunctionDescriptor new]; sd.functionDescriptor = ld; sd.constantValues = cv;
         o->cv = cv; o->d4 = sd;
         return o;

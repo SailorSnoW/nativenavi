@@ -17,8 +17,6 @@ import vol_space
 # The constants the host sets (nvn_mtl.m pre_fn, fn_spec): dm_border_off true (almost no draw binds a border twin); dm_blend_off false, so one pulling
 # base serves draws of both blend_live values as a hybrid stand-in; dm_mwa3_fc false, as the host's mwa_on leaves it unless DM_NVN_METALWA=1 (issue #3405)
 HOST_CONSTANTS = {'dm_border_off': (abi.BORDER_FC, True), 'dm_blend_off': (abi.BLEND_OFF_FC, False), 'dm_mwa3_fc': (abi.MWA_FC, False)}
-# A kernel in two passes (dmsh_ndsr.py) gets three compute pipelines: DMSH_SPLIT_FC undefined, false and true (nvn_mtl.m split_pipes)
-SPLIT_PASSES = {'split0': False, 'split1': True}
 
 PLATFORM, SDK = 'macos', 'macosx'   # as metal-tt's -macos-version-min takes it
 
@@ -73,26 +71,19 @@ def functions(path):
     return {k: bool(v) for k, v in constants(path).items()}
 
 
-def _constant_entries(cnst):
+def _constant_names(cnst):
     """a 16-bit count, then per constant its NUL-terminated name, a type byte, a 16-bit index and a byte"""
     n, p, out = struct.unpack_from('<H', cnst, 0)[0], 2, []
     for _ in range(n):
         end = cnst.index(b'\0', p)
         if end + 4 > len(cnst): raise ValueError('a truncated CNST tag')
-        out.append((cnst[p:end].decode(), struct.unpack_from('<H', cnst, end + 2)[0]))
+        out.append(cnst[p:end].decode())
         p = end + 1 + 4
     return tuple(out)
 
 
-def _constant_names(cnst): return tuple(n for n, _ in _constant_entries(cnst))
-
-
-def split_constant(path, entry):
-    return next((n for n, i in constants(path, indices=True).get(entry, ()) if i == abi.SPLIT_FC), None)
-
-
-def constants(path, indices=False):
-    """From the function list (NAME tags) and each function's CNST tag; with indices, (name, index) pairs. Raises ValueError on a file it cannot read"""
+def constants(path):
+    """From the function list (NAME tags) and each function's CNST tag. Raises ValueError on a file it cannot read"""
     with romfs.open(path, 'rb') as f: b = f.read(1 << 20)
     if b[:4] != b'MTLB' or len(b) < 0x58: raise ValueError(f'{path}: not a Metal library')
     fo, _, po, ps = struct.unpack_from('<QQQQ', b, 0x18)
@@ -119,7 +110,7 @@ def constants(path, indices=False):
         for _ in range(count):   # each entry: its size (not counting the size field), then tags
             size = struct.unpack_from('<I', b, p)[0]
             t = tags(p + 4, p + 4 + size)
-            consts.append((_constant_entries if indices else _constant_names)(t[b'CNST']) if b'CNST' in t else ())
+            consts.append(_constant_names(t[b'CNST']) if b'CNST' in t else ())
             p += 4 + size
         if p != po + ps: raise ValueError(f'{path}: public metadata does not match the function list')
     except (struct.error, KeyError, UnicodeDecodeError) as e: raise ValueError(f'{path}: unreadable function list ({e})') from e
@@ -206,14 +197,12 @@ def plan_compute(lib_dir, chain, shaders):
         if entry not in fs:
             left['entry'] += 1
             continue
-        split = j.get('split') if isinstance(j.get('split'), dict) and j['split'].get('fc') == abi.SPLIT_FC else None
-        if any(c not in HOST_CONSTANTS and not (split and c == split_constant(lib_dir / f'{pc}.metallib', entry)) for c in fs[entry]):
+        if any(c not in HOST_CONSTANTS for c in fs[entry]):
             left['constants'] += 1
             continue
-        for p in [(pc, entry)] + ([(pc, entry, x) for x in SPLIT_PASSES] if split else []):
-            if p not in seen:
-                seen.add(p)
-                pipes.append(p)
+        if (pc, entry) not in seen:
+            seen.add((pc, entry))
+            pipes.append((pc, entry))
     return pipes, left
 
 
@@ -241,7 +230,7 @@ def script(lib_dir, bases, computes=()):
     """One render pipeline descriptor per base and one compute descriptor per (library, entry), naming the function alone as cps_bundle looks it up; a function
     with constants is named through its specialization by HOST_CONSTANTS"""
     libs, fns, specs, declared, pipes = {}, {}, {}, {}, []
-    def fd(lib, entry, split=None):   # split: a pass of a kernel in two, its constant set as split_pipes sets it
+    def fd(lib, entry):
         if lib not in declared:
             try: declared[lib] = constants(romfs.Path(lib_dir) / f'{lib}.metallib')
             except (OSError, ValueError): declared[lib] = {}   # plan read every base's libraries; one it could not read is not among them
@@ -251,9 +240,9 @@ def script(lib_dir, bases, computes=()):
         label = f'{lib}.{entry}'
         if label not in fns: fns[label] = {'label': label, 'library': f'lib:{source}', 'name': entry}
         if not cs: return f'fnd:{label}'
-        spec = f'{label}.host' + (f'.{split}' if split else '')
+        spec = f'{label}.host'
         if spec not in specs:
-            values = sorted([HOST_CONSTANTS[c] for c in cs if c in HOST_CONSTANTS] + ([(abi.SPLIT_FC, SPLIT_PASSES[split])] if split else []))
+            values = sorted(HOST_CONSTANTS[c] for c in cs if c in HOST_CONSTANTS)
             specs[spec] = {'label': spec, 'function_descriptor': f'fnd:{label}',
                            'constant_values': [{'id_type': 'FunctionConstantIndex', 'id': {'data': i}, 'value_type': 'ConstantBool', 'value': {'data': v}} for i, v in values]}
         return f'fnd:{spec}'

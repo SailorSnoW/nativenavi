@@ -1,5 +1,5 @@
-// Compute pipelines, library prefetch, dispatch encoders and barriers, loop containment, kernels in two passes.
-// cps_key.off: 1 without the border corrections, | FN_SPLIT0 / FN_SPLIT1
+// Compute pipelines, library prefetch, dispatch encoders and barriers, loop containment.
+// cps_key.off: 1 without the border corrections
 typedef struct { const void *cs; uintptr_t off; } cps_key;
 static nvn_hmap g_cps = {.klen = sizeof(cps_key)};
 // shader_load can return distinct objects for one shader: equal when the library key and the selected entry match
@@ -262,38 +262,6 @@ static id<MTLComputePipelineState> dispatch_cps(NvShader *cs, int off, const cps
     hm_put_id(&g_cps, k, ps);
     return ps;
 }
-// docs/reference/shaders.md, agl's NDSR network on simdgroup matrices, in two passes. Both passes or none: one that does not build leaves the shader in one pass.
-static int split_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_SPLIT", 1); return sw_on(m); }
-static int split_pipes(NvShader *cs, int off, const p_dispatch *dp, id<MTLComputePipelineState> __strong sp[2]) {
-    if (cs->split_failed) return 0;
-    if (dp->ind) { static int once; if (!once++) MLOG("compute shader %s: an indirect dispatch runs in one pass (its words' scratch needs the grid)", cs->key); return 0; }
-    const NSUInteger want = (NSUInteger)MAX(cs->rf.tg[0], 1) * MAX(cs->rf.tg[1], 1) * MAX(cs->rf.tg[2], 1);
-    for (int p = 0; p < 2; p++) {
-        cps_key k = {(__bridge const void *)cs, (uintptr_t)(off | (p ? FN_SPLIT1 : FN_SPLIT0))};
-        if ((sp[p] = hm_get_id(&g_cps, &k))) continue;
-        NSError *e = nil; uint64_t bt = bp_now();
-        sp[p] = fn_off(cs->fn, (int)k.off) ? cps_new_b(cs->fn, (int)k.off, &e) : nil;
-        g_bp_pso_n++; g_bp_pso_ns += bp_now() - bt;
-        if (!sp[p] || sp[p].maxTotalThreadsPerThreadgroup < want) {
-            MLOG("[RED] compute shader %s: pass %d of its two does not build (%s): it runs in one pass", cs->key, p,
-                 sp[p] ? "fewer threads a threadgroup than its local size" : e ? e.localizedDescription.UTF8String : "the library has no such specialization");
-            cs->split_failed = 1; sp[0] = sp[1] = nil; return 0;
-        }
-        hm_put_id(&g_cps, &k, sp[p]);
-    }
-    return 1;
-}
-static void split_dispatch(id ce, NvShader *cs, id<MTLComputePipelineState> __strong sp[2], const p_dispatch *dp, const uint16_t *tg) {
-    const uint64_t groups = (uint64_t)dp->x * dp->y * dp->z, threads = (uint64_t)tg[0] * tg[1] * tg[2];
-    __strong id<MTLBuffer> wb = nil; size_t wo = arena_alloc((size_t)(groups * threads * cs->rf.split_words * 4), &wb);   // frame scratch: the submission keeps it until the GPU is done
-    enc_c_args(ce, wb.gpuAddress + wo, DMSH_SPLIT_SLOT);
-    const MTLSize n = MTLSizeMake(dp->x, dp->y, dp->z), t = MTLSizeMake(tg[0], tg[1], tg[2]);
-    enc_c_pso(ce, sp[0]); enc_c_dispatch(ce, n, t);
-    [(id<MTL4ComputeCommandEncoder>)ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:resource_vis()];
-    enc_c_pso(ce, sp[1]); enc_c_dispatch(ce, n, t);
-    static int once; if (!once++) MLOG("compute shader %s: in two passes, %u words a thread between them (%.1f MB of frame scratch a dispatch; DM_NVN_SPLIT=0 runs one pass)", cs->key, cs->rf.split_words,
-                                       groups * threads * cs->rf.split_words * 4 / 1048576.0);
-}
 static void dispatch_(const p_dispatch *dp) {
     // Metal rejects an empty direct grid; an indirect grid's counts are the GPU's
     if (!dp->ind && (!dp->x || !dp->y || !dp->z)) return;
@@ -344,8 +312,6 @@ static void dispatch_(const p_dispatch *dp) {
     if (up_chain_dispatch(cs, dp->ind != 0)) return;
     if (up_mfx_wanted(cs) && !dp->ind && up_mfx_encode(cs)) return;
     if (!ps && !(ps = dispatch_cps(cs, off, &k))) return;
-    id<MTLComputePipelineState> sp[2] = {nil, nil};
-    if (cs->rf.split_words && split_on() && !cs->rf.tg_spill) split_pipes(cs, off, dp, sp);
     // Threadgroup memory past Metal's 32 KB in a device buffer (dmsh_rewrite.py tg_spill): an indirect grid is read after waiting for the GPU (mdi_wait).
     uint64_t tg_groups = 0;
     if (cs->rf.tg_spill) {
@@ -380,8 +346,7 @@ static void dispatch_(const p_dispatch *dp) {
             [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:resource_vis()];
         }
         enc_c_dispatch_indirect(ce, ig, MTLSizeMake(tg[0], tg[1], tg[2]));
-    } else if (sp[1]) split_dispatch(ce, cs, sp, dp, tg);
-    else enc_c_dispatch(ce, MTLSizeMake(dp->x, dp->y, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));
+    } else enc_c_dispatch(ce, MTLSizeMake(dp->x, dp->y, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));
     bufsnap_after(cs, ce);
 }
 // Image stores into one side of a compressed-alias pair are copied to the other side once the dispatch is encoded, also when a host kernel took it over.

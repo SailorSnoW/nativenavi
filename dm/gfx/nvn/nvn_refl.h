@@ -40,7 +40,6 @@ typedef struct {
     uint16_t tg[3];
     uint32_t tg_spill;       // threadgroup memory bytes taken from a device buffer at DMSH_TG_SLOT
     uint32_t loop_sites;     // 0: no containment state to bind
-    uint8_t split_words;     // two passes: pass 0 writes this many u32s a thread at DMSH_SPLIT_SLOT; 0 = one
     uint8_t mesh_spill;      // stage array in a scratch buffer at DMSH_MESH_SCRATCH_SLOT
     struct { uint8_t reg; uint16_t word; uint32_t value; } first[4]; uint8_t nfirst;   // stores the host makes before each dispatch
     uint8_t route_b, has_c1;

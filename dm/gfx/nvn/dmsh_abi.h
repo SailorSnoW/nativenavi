@@ -161,6 +161,3 @@
 #define DMSH_LOOP_SLOT 28
 #define DMSH_LOOP_BYTES 16
 #define DMSH_LOOP_HIT 8
-// Two-pass compute: DMSH_SPLIT_FC undefined for one pass, false for pass 0 (writes its u32s at DMSH_SPLIT_SLOT by thread index in the grid), true for pass 1; a barrier between
-#define DMSH_SPLIT_FC 218
-#define DMSH_SPLIT_SLOT 29

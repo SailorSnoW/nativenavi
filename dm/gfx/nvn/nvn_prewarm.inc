@@ -517,10 +517,6 @@ static void warm_task(WarmTask *t) {
             if (cs && !ps) MLOG("[RED] background compute pipeline creation failed: %s", e.localizedDescription.UTF8String);
             if (ps && g_pre_tool) g_warm_cps++;
             else if (ps) { WarmItem *item = [WarmItem new]; item->kind = 2; item->key = t->key; item->shader = cs; item->object = ps; item->cps_off = 1; warm_enqueue(item); g_warm_cps++; }
-            for (int pass = 0; ps && cs->rf.split_words && pass < 2; pass++) {   // a kernel in two passes: both passes' pipelines too
-                int off = 1 | (pass ? FN_SPLIT1 : FN_SPLIT0); id sp = fn_off(cs->fn, off) ? cps_new_b(cs->fn, off, &e) : nil;
-                if (sp && !g_pre_tool) { WarmItem *item = [WarmItem new]; item->kind = 2; item->key = t->key; item->shader = cs; item->object = sp; item->cps_off = off; warm_enqueue(item); }
-            }
             g_warm_done++; return;
         }
         pso_skey sk; [t->rs[0] getBytes:&sk length:sizeof sk];

@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-# agl's NDSR upscaler network recognised in its translated MSL, its HMMA core rewritten on simdgroup matrices, in two passes by a function constant
-# (docs/reference/shaders.md#agls-ndsr-network-on-simdgroup-matrices-in-two-passes)
+# A compute kernel's HMMA.16816 calls (agl's NDSR upscaler networks) read from its translated MSL as a graph of 8x8 tiles and written again on simdgroup matrices
+# (docs/reference/shaders.md#agls-ndsr-networks-on-simdgroup-matrices)
 import re
 from typing import Any
-import dmsh_abi as abi, dmsh_rewrite
+import dmsh_rewrite
 
-# SIMD-group sg runs 8 patches (bx), each three blocks of two groups g: H = W1_g . X, Y += H . W2_g (X the window for block 0, ReLU(Y) after; block 2 keeps n 0-7).
-# Weights: 12 16x16-half matrices in PTX A-fragment order (lane L's words at 512 j + 16 L), W1_g = 4b + 2g, W2_g = 4b + 2g + 1
+# A word is a lane's two halves; over a SIMD-group's 32 lanes (g = lane >> 2, t = lane & 3) it is the 8x8 tile M[g][2t], M[g][2t + 1]. A call's A is the tiles a0 a2 / a1 a3,
+# its B the transposes of b0 (k 0-7) and b1 (k 8-15), C and D the tiles c0 / c1 and d0 / d1. Weights: 16x16-half matrices in PTX A-fragment order (lane L's four
+# words of matrix j at 512 j + 16 L)
 THREADS = 128
-PATCHES = 8
-BLOCKS = 3
-WIN_ROW = 144
+GROUPS = THREADS // 32
 MATRIX = 512
-CALLS = 176
-FINAL_WORDS = PATCHES
+TG_MAX = 32768   # Metal's threadgroup memory
 ARGS = ['lane', 'blk', 'a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'acc0', 'acc1', 'fl', 'aaddr', 'ao0', 'ao1', 'ao2', 'ao3', 'astr', 'd1']   # as dmsh_rewrite.HMMA_ARGS
 
 
@@ -147,12 +145,13 @@ class Threads:
     """Per-thread values of one 128-thread threadgroup; one that depends on anything but the thread raises Refused"""
     INT = {'int', 'uint', 'bool', 'short', 'ushort'}
 
-    def __init__(self, defs, types):
-        self.defs, self.types, self.memo = defs, types, {}
+    def __init__(self, defs, types, writes=None):
+        self.defs, self.types, self.writes, self.memo = defs, types, writes or {}, {}
 
     def var(self, n):
         if n in self.memo: return self.memo[n]
         if n not in self.defs: raise Refused(f'{n} has no definition the analysis reads')
+        if self.writes.get(n, 0) > 1: raise Refused(f'{n} is written more than once')
         self.memo[n] = None   # a cycle
         v = self.conv(self.types[n], self.ev(parse(self.defs[n])))
         self.memo[n] = v
@@ -242,11 +241,12 @@ BARRIER = '    threadgroup_barrier(mem_flags::mem_threadgroup);'
 WLOAD = re.compile(r'^\*\(const device packed_uint([24])\*\)&(.+)\._m0\[int\((_\w+)\)\]$')
 ASSIGN = re.compile(r'(?<![\w.])(_\w+)\s*(?:<<|>>|[-+*/%&|^])?=(?!=)')
 NAME = re.compile(r'\b_\w+\b')
+TG_DECL = re.compile(r'^    threadgroup spvUnsafeArray<uint, (\d+)> (\w+);$')
 
 
 class Graph:
-    """Interned terms: ('Z',), ('W', j, w) weight j word w, ('S', off) window word at base + off bytes, ('R', x) ReLU of both halves,
-    ('H', a0..a3, b0, b1, c0, c1) one HMMA.16816, ('D', h, i) its D word i"""
+    """Interned terms. Words: ('Z',), ('W', j, w) weight matrix j's word w, ('S', row, b0..b3) the window tile whose row has `row` halves and whose first half is b[sg]
+    in SIMD-group sg, ('R', x) ReLU of both halves, ('D', h, i) a call's D word i. ('H', a0..a3, b0, b1, c0, c1) one HMMA.16816"""
 
     def __init__(self):
         self.ids, self.terms = {}, []
@@ -257,42 +257,6 @@ class Graph:
             i = self.ids[t] = len(self.terms)
             self.terms.append(t)
         return i
-
-    def show(self, i, depth=3):
-        t = self.terms[i]
-        if t[0] in ('Z', 'W', 'S'): return t[0] + ''.join(f'.{x}' for x in t[1:])
-        if depth == 0: return '…'
-        if t[0] == 'R': return f'relu({self.show(t[1], depth)})'
-        if t[0] == 'D': return f'{self.show(t[1], depth - 1)}.d{t[2]}'
-        return 'H(' + ' '.join(self.show(x, depth) for x in t[1:]) + ')'
-
-
-def window_base(x):
-    sg, lane = x // 32, x % 32
-    return WIN_ROW * (6 * sg + lane // 4) + 4 * (lane % 4)
-
-
-def expected(T):
-    """d0 of each patch's last D"""
-    Z = T(('Z',))
-    W = lambda j, w: T(('W', j, w))   # noqa: E731
-    D = lambda h, i: T(('D', h, i))   # noqa: E731
-    H = lambda A, B, C: T(('H',) + tuple(A) + tuple(B) + tuple(C))   # noqa: E731
-    out = []
-    for p in range(PATCHES):
-        X = [(T(('S', 12 * p + 1152 * nb)), T(('S', 12 * p + 1152 * nb + 16))) for nb in (0, 1)]
-        for b in range(BLOCKS):
-            Y = []
-            for nh in ((0, 1) if b < BLOCKS - 1 else (0,)):
-                c = (Z, Z)
-                for g in (0, 1):
-                    G = [H((W(4 * b + 2 * g, w) for w in range(4)), X[nb], (Z, Z)) for nb in (0, 1)]
-                    y = H((D(G[0], 0), D(G[0], 1), D(G[1], 0), D(G[1], 1)), (W(4 * b + 2 * g + 1, 2 * nh), W(4 * b + 2 * g + 1, 2 * nh + 1)), c)
-                    c = (D(y, 0), D(y, 1))
-                Y.append(c)
-            if b < BLOCKS - 1: X = [(T(('R', Y[0][nb])), T(('R', Y[1][nb]))) for nb in (0, 1)]   # D word (m g / g+8, n 2t) as B word (k 2t / 2t+8, n g): the transposed tile
-        out.append(Y[0][0])
-    return out
 
 
 def relu_source(defs, e):
@@ -322,6 +286,83 @@ def relu_source(defs, e):
     return src
 
 
+class Bytes:
+    """A word as four bytes of one threadgroup array: per byte, per thread, its byte address there (None: zero). The translator reads a word whole, or at a half's
+    address as two 16-bit loads (a word shifted by the address's low bits and masked) joined byte by byte"""
+
+    def __init__(self, th, defs, types, once, arrays, line_of):
+        self.th, self.defs, self.types, self.once, self.arrays, self.line_of = th, defs, types, once, arrays, line_of
+        self.memo, self.reads = {}, {}   # reads: array → lines that read it
+
+    def name(self, n):
+        if n not in self.memo:
+            if n not in self.defs or not self.once(n): raise Refused(f'{n}: an operand of unknown origin')
+            self.memo[n] = self.ev(parse(self.defs[n]), n)
+        return self.memo[n]
+
+    @staticmethod
+    def const(e):
+        if e[0] != 'num' or not re.fullmatch(r'(?:0x[0-9a-fA-F]+|\d+)u?', e[1]): raise Refused('a shift or mask that is not a constant')
+        return int(e[1].rstrip('u'), 0)
+
+    def signed(self, e):
+        if e[0] == 'call' and e[2] is None and e[1] in ('int', 'uint'): return e[1] == 'int'
+        if e[0] == 'call' and e[1] == 'as_type': return e[2] != 'uint'
+        return not (e[0] == 'name' and self.types.get(e[1]) == 'uint')
+
+    def ev(self, e, n):
+        zero = (None,) * THREADS
+        k = e[0]
+        if k == 'name': return self.name(e[1])
+        if k == 'num' and self.const(e) == 0: return (None, (zero,) * 4)
+        if k == 'call' and len(e[3]) >= 1:
+            fn, ta, args = e[1], e[2], e[3]
+            if fn == 'as_type' and ta in ('int', 'uint', 'float') and len(args) == 1:
+                x = args[0]
+                if x[0] == 'index' and x[1][0] == 'name' and x[1][1] in self.arrays:
+                    ix = self.th.ev(x[2])[1]
+                    self.reads.setdefault(x[1][1], set()).add(self.line_of[n])
+                    return (x[1][1], tuple(tuple(4 * i + b for i in ix) for b in range(4)))
+                return self.ev(x, n)
+            if fn in ('int', 'uint') and ta is None and len(args) == 1: return self.ev(args[0], n)
+            if fn == 'extract_bits' and len(args) == 3:
+                arr, by = self.ev(args[0], n)
+                off, cnt = self.const(args[1]), self.const(args[2])
+                if off % 8 or cnt % 8 or not 0 < cnt <= 32 - off: raise Refused(f'{n}: bits that are not whole bytes')
+                return (arr, tuple(by[off // 8 + b] if b < cnt // 8 else zero for b in range(4)))
+        if k == 'bin' and e[1] in ('<<', '>>'):
+            arr, by = self.ev(e[2], n)
+            s = self.th.ev(e[3])[1]
+            if any(x % 8 or x > 24 for x in s): raise Refused(f'{n}: a shift that is not whole bytes')
+            if e[1] == '>>' and self.signed(e[2]) and by[3] != zero: raise Refused(f'{n}: an arithmetic shift of a word\'s top byte')
+            d = [x // 8 if e[1] == '>>' else -(x // 8) for x in s]
+            return (arr, tuple(tuple(by[b + d[i]][i] if 0 <= b + d[i] < 4 else None for i in range(THREADS)) for b in range(4)))
+        if k == 'bin' and e[1] == '&' and 'num' in (e[2][0], e[3][0]):
+            x, m = (e[2], e[3]) if e[3][0] == 'num' else (e[3], e[2])
+            arr, by = self.ev(x, n)
+            m = self.const(m)
+            if any((m >> 8 * b) & 0xff not in (0, 0xff) for b in range(4)): raise Refused(f'{n}: a mask that is not whole bytes')
+            return (arr, tuple(by[b] if (m >> 8 * b) & 0xff else zero for b in range(4)))
+        if k == 'bin' and e[1] == '|':
+            (a1, b1), (a2, b2) = self.ev(e[2], n), self.ev(e[3], n)
+            if a1 and a2 and a1 != a2: raise Refused(f'{n}: bytes of two arrays')
+            if any(x is not None and y is not None for p, q in zip(b1, b2) for x, y in zip(p, q)): raise Refused(f'{n}: bytes joined over each other')
+            return (a1 or a2, tuple(tuple(y if x is None else x for x, y in zip(p, q)) for p, q in zip(b1, b2)))
+        raise Refused(f'{n}: an operand of unknown origin ({self.defs.get(n, "")[:60]})')
+
+    def tile(self, n):
+        """→ (array, halves a row, the tile's first half in each SIMD-group): lane (g, t) of group sg reads the halves b[sg] + row g + 2 t and the next one"""
+        arr, by = self.name(n)
+        h = []
+        for i in range(THREADS):
+            b = [by[x][i] for x in range(4)]
+            if b[0] is None or b[0] % 2 or b != [b[0], b[0] + 1, b[0] + 2, b[0] + 3]: raise Refused(f'{n}: an operand that is not two halves of memory in a row')
+            h.append(b[0] // 2)
+        row, base = h[4] - h[0], tuple(h[32 * s] for s in range(GROUPS))
+        if row < 8 or any(h[i] != base[i // 32] + row * (i % 32 >> 2) + 2 * (i % 4) for i in range(THREADS)): raise Refused(f'{n}: memory words that are not an 8x8 tile of the lanes')
+        return arr, row, base
+
+
 def analyse(msl, local):
     """None when the kernel calls no HMMA; raises Refused with the reason"""
     k = KERNEL.search(msl)
@@ -332,12 +373,11 @@ def analyse(msl, local):
     calls = [i for i, ln in enumerate(lines) if CALL.match(ln)]
     if not calls: return None
     if list(local or ()) != [THREADS, 1, 1]: raise Refused(f'local size {local}, not {THREADS}x1x1')
-    if len(calls) != CALLS: raise Refused(f'{len(calls)} HMMA calls, not {CALLS}')
-    if sum('dmsh_hmma16816_f16(' in ln for ln in lines) != CALLS: raise Refused('an HMMA call that is not a statement of its own')
+    if sum('dmsh_hmma16816_f16(' in ln for ln in lines) != len(calls): raise Refused('an HMMA call that is not a statement of its own')
     core0 = next((i for i, ln in enumerate(lines) if ln == BARRIER), None)
     if core0 is None or core0 > calls[0]: raise Refused('no threadgroup barrier before the first HMMA call')
     core1 = calls[-1]
-    defs, types, writes = {}, {}, {}
+    defs, types, writes, line_of = {}, {}, {}, {}
     for i, ln in enumerate(lines):
         for m in ASSIGN.finditer(ln): writes[m.group(1)] = writes.get(m.group(1), 0) + 1
         if i > core1: continue
@@ -345,15 +385,12 @@ def analyse(msl, local):
         if m and m.group(3) is not None:
             defs[m.group(2)] = m.group(3)
             types[m.group(2)] = m.group(1)
+            line_of[m.group(2)] = i
         elif m: types[m.group(2)] = m.group(1)
-    for i in range(core0 + 1, core1 + 1):   # straight-line declarations, barriers and the calls, nothing that writes memory
-        ln = lines[i]
-        if i in calls or ln == BARRIER: continue
-        m = DECL.match(ln)
-        if not m or '{' in ln or '}' in ln: raise Refused('a statement in the core the pass does not read: ' + ln.strip()[:80])
-        if m.group(3) and re.search(r'\b(?:atomic_\w+|write|dmsh_\w+|simdgroup_\w+|threadgroup_barrier)\s*\(', m.group(3)): raise Refused('a call with effects in the core: ' + ln.strip()[:80])
-    th = Threads(defs, types)
     once = lambda n: writes.get(n, 0) <= 1   # noqa: E731  (a declaration with its value counts once)
+    th = Threads(defs, types, writes)
+    arrays = {m.group(2): int(m.group(1)) for ln in lines if (m := TG_DECL.match(ln))}
+    by = Bytes(th, defs, types, once, arrays, line_of)
     T = Graph()
     Z = T(('Z',))
     res, outs = {}, {}
@@ -376,14 +413,6 @@ def analyse(msl, local):
         if (x := relu_source(defs, e)) is not None: return T(('R', word(x, depth + 1)))
         if e[0] == 'call' and e[1] == 'as_type' and e[2] in ('int', 'uint', 'float') and len(e[3]) == 1:
             x = e[3][0]
-            if x[0] == 'index' and x[1][0] == 'name':   # the window
-                arr = x[1][1]
-                if not re.search(r'^    threadgroup spvUnsafeArray<uint, \d+> %s;$' % re.escape(arr), msl[k.end():body_end], re.M): raise Refused(f'{n}: a read of {arr}, not a threadgroup array')
-                window.add(arr)
-                ix = th.ev(x[2])[1]
-                off = {4 * ix[i] - window_base(i) for i in range(THREADS)}
-                if len(off) != 1: raise Refused(f'{n}: a window word at no fixed offset from the lane\'s base')
-                return T(('S', off.pop()))
             if x[0] == 'member' and x[1][0] == 'name' and x[2] in 'xyzw' and x[1][1] in defs and (wl := WLOAD.match(defs[x[1][1]])):
                 weight_buf.add(wl.group(2))
                 comp = 'xyzw'.index(x[2])
@@ -397,9 +426,13 @@ def analyse(msl, local):
                     jw.add((j, r // 4) if 0 <= r < 16 and r % 4 == 0 else None)
                 if len(jw) != 1 or None in jw: raise Refused(f'{n}: a weight word not in the PTX fragment order')
                 return T(('W',) + jw.pop())
-            return term(x, n, depth + 1)
-        if e[0] == 'call' and e[1] in ('int', 'uint') and e[2] is None and len(e[3]) == 1 and e[3][0][0] == 'name' and types.get(e[3][0][1]) in ('int', 'uint'): return word(e[3][0][1], depth + 1)
-        raise Refused(f'{n}: an operand of unknown origin ({defs.get(n, "")[:60]})')
+            if x[0] != 'index': return term(x, n, depth + 1)
+        if e[0] == 'call' and e[1] in ('int', 'uint') and e[2] is None and len(e[3]) == 1 and e[3][0][0] == 'name' and types.get(e[3][0][1]) in ('int', 'uint') and e[3][0][1] not in by.memo:
+            try: return word(e[3][0][1], depth + 1)
+            except Refused: pass   # a cast inside a word joined from bytes
+        arr, row, base = by.tile(n)
+        window.add(arr)
+        return T(('S', row) + base)
 
     def word(n, depth=0):
         if n in words: return words[n]
@@ -421,7 +454,7 @@ def analyse(msl, local):
         f = set(th.var(a['fl'])[1]) if a['fl'] in defs else None
         if not f or len(f) != 1: raise Refused(f'call {j}: flags that are not one constant')
         f = f.pop()
-        if set(th.var(a['lane'])[1]) != set(range(32)) or th.var(a['lane'])[1] != tuple(x % 32 for x in range(THREADS)): raise Refused(f'call {j}: a lane argument that is not the lane')
+        if th.var(a['lane'])[1] != tuple(x % 32 for x in range(THREADS)): raise Refused(f'call {j}: a lane argument that is not the lane')
         if f & 16: raise Refused(f'call {j}: A read from shared memory (FlagADirect)')
         kk = (f >> 8) * 2
         A = prev_a if f & 1 else tuple(word(a[x]) for x in ('a0', 'a1', 'a2', 'a3'))
@@ -438,185 +471,213 @@ def analyse(msl, local):
             acc[kk] = (T(('D', h, 0)), T(('D', h, 1)))
             D_of[j] = (Z, Z)
         else: D_of[j] = (T(('D', h, 0)), T(('D', h, 1)))
+    call_at = set(calls)
     scratch = {dmsh_rewrite.split_params(m.group(2))[len(ARGS)] for m in matches}
-    sdecl = [re.fullmatch(r'    threadgroup spvUnsafeArray<uint, (\d+)> (%s);' % re.escape(x), ln) for x in scratch for ln in lines[:core0]]
-    sdecl = [m for m in sdecl if m]
-    if len(scratch) != 1 or len(sdecl) != 1: raise Refused('the calls\' scratch is not one array of the kernel')
+    if len(scratch) != 1 or (name := scratch.pop()) not in arrays: raise Refused('the calls\' scratch is not one array of the kernel')
     body = '\n'.join(lines)
-    if len(re.findall(r'\b%s\b' % re.escape(sdecl[0].group(2)), body)) != CALLS + 1: raise Refused('the calls\' scratch is used outside them')
+    if len(re.findall(r'\b%s\b' % re.escape(name), body)) != len(calls) + 1: raise Refused('the calls\' scratch is used outside them')
+    scratch = (arrays[name], name)
     mats = [ln.strip() for ln in lines[:core0] if re.fullmatch(r'    simdgroup_half8x8 dm_acc\[16\], dm_am\[4\], dm_bm\[\d+\];', ln)]
     if len(mats) != 1: raise Refused('no matrices of hmma_msl in the kernel')
-    if len(weight_buf) != 1: raise Refused(f'weights from {len(weight_buf)} buffers')
-    if len(window) != 1: raise Refused(f'the window in {len(window)} arrays')
-    # what the epilogue reads of the core: the 8 final words, and values that do not depend on a call (kept)
-    tainted = set(res) | set(outs)
+    # What stays of the core after the network, in its order: every statement but the calls, and of the declarations that depend on a call's result those that
+    # something kept reads. A call's result that is read is a tap
+    results = set(res) | set(outs)
+    uses, tainted, roots = {}, set(results), set()
     for i in range(core0 + 1, core1 + 1):
-        m = DECL.match(lines[i])
-        if m and (m.group(2) in tainted or (m.group(3) and set(NAME.findall(m.group(3))) & tainted)): tainted.add(m.group(2))
-    later = set(NAME.findall('\n'.join(lines[core1 + 1:])))
-    want = {x: p for p, x in enumerate(expected(T))}
-    finals = {}
-    for n in sorted(tainted & later):
-        t = word(n)
-        if t not in want: raise Refused(f'the epilogue reads {n}, which is not a final word of the network ({T.show(t)})')
-        finals[n] = want[t]
-    if sorted(set(finals.values())) != list(range(FINAL_WORDS)): raise Refused(f'the epilogue reads final words of patches {sorted(set(finals.values()))}')
-    arr = window.pop()
-    pro = lines[:core0]
-    for ln in pro:   # gathers and window stores, nothing else that writes memory (pass 1 drops the stores)
-        if re.search(r'\]\s*=(?!=)', ln) and not re.match(r'^\s+%s\[[^\n]*\] = [^;]+;$' % re.escape(arr), ln): raise Refused('a store in the prologue other than the window\'s: ' + ln.strip()[:80])
-        if re.search(r'\b(?:atomic_\w+|write)\s*\(', ln): raise Refused('a store in the prologue: ' + ln.strip()[:80])
-    return {'lines': lines, 'start': k.end(), 'end': body_end, 'core0': core0, 'core1': core1, 'tainted': tainted, 'finals': finals, 'types': types,
-            'window': arr, 'weights': weight_buf.pop(), 'params': k.group(1), 'sig': (k.start(), k.end(1)), 'graph': T, 'scratch': (int(sdecl[0].group(1)), sdecl[0].group(2)), 'matrices': mats[0]}
+        ln = lines[i]
+        if i in call_at: continue
+        m = DECL.match(ln)
+        if m and m.group(2) in results:
+            if m.group(3) is not None: raise Refused(f'{m.group(2)}: a call\'s result with a value of its own')
+            continue
+        if m and m.group(3) is not None:
+            used = set(NAME.findall(m.group(3)))
+            if used & tainted:
+                if re.search(r'\b(?:atomic_\w+|write|dmsh_\w+|simdgroup_\w+|threadgroup_barrier)\s*\(', m.group(3)): raise Refused('a call with effects on the network\'s values: ' + ln.strip()[:80])
+                tainted.add(m.group(2))
+            uses[m.group(2)] = (i, used)
+            continue
+        roots |= set(NAME.findall(ln))
+    declared = {m.group(2) for i in range(core0 + 1, core1 + 1) if (m := DECL.match(lines[i]))}
+    if results - declared: raise Refused(f'{sorted(results - declared)[0]}: a call\'s result declared outside the core')
+    roots |= set(NAME.findall('\n'.join(lines[core1 + 1:])))
+    live, stack = set(), sorted(roots)
+    while stack:
+        n = stack.pop()
+        if n in live: continue
+        live.add(n)
+        if n in uses: stack += uses[n][1]
+    taps = [(n, word(n)) for n in sorted(live & results, key=lambda n: (res.get(n, outs.get(n)), n in outs))]   # term Z: a call that keeps its D in an accumulator slot
+    if not taps: raise Refused('nothing after the calls reads them')
+    if len(weight_buf) > 1: raise Refused(f'weights from {len(weight_buf)} buffers')
+    if len(window) > 1: raise Refused(f'the window in {len(window)} arrays')
+    arr = window.pop() if window else None
+    # The tiles are loaded where the network starts: no store into the window between the barrier there and the calls' last read of it
+    reads = by.reads.get(arr, set())
+    if arr and min(reads) < core0: raise Refused('the window is read before the barrier that follows its fill')
+    for i in range(core0, max(reads, default=core0) + 1):
+        if i not in call_at and arr and re.search(r'\b%s\b' % re.escape(arr), lines[i]) and i not in reads: raise Refused('the window is used between the calls\' reads of it: ' + lines[i].strip()[:80])
+    dropped = {i for n, (i, _) in uses.items() if n in tainted and n not in live}
+    return {'lines': lines, 'start': k.end(), 'end': body_end, 'core0': core0, 'core1': core1, 'calls': call_at, 'results': results, 'dropped': dropped, 'taps': taps, 'types': types, 'window': arr, 'weights': weight_buf.pop() if weight_buf else None, 'params': k.group(1),
+            'sig': (k.start(), k.end(1)), 'graph': T, 'scratch': scratch, 'matrices': mats[0], 'arrays': arrays}
 
 
-SPLIT_FC = abi.SPLIT_FC
-SPLIT_SLOT = abi.SPLIT_SLOT
-HELPERS = '''
-// agl's NDSR network on simdgroup matrices (dm/gfx/tools/dmsh_ndsr.py). One 8-row half of an HMMA.16816 as dmsh_hmma16816_f16 computes it: C + a0 . b0 (k 0-7) in f32,
-// rounded to f16 (RNE), then + a1 . b1 (k 8-15), rounded
+def plan(T, taps):
+    """The network as tile operations in an order that keeps few tiles alive. A tile is a word term; (tile, 0) is it as the lanes hold it, (tile, 1) its transpose.
+    → (ops, where): ops ('mma', (tile, o), C, L0, L1, R0, R1) for rnd(rnd(L0 . R0 + C) + L1 . R1) and ('relu', (tile, o), x); where[tile] the (tile, o) a tap reads.
+    A D word i of a call is rnd(rnd(a_i . b0^T + c_i) + a_(2+i) . b1^T); its transpose rnd(rnd(b0 . a_i^T + c_i^T) + b1 . a_(2+i)^T), the same products added in the same order"""
+    terms = T.terms
+
+    def deps(node):
+        t, o = node
+        x = terms[t]
+        if x[0] == 'R': return [(x[1], o)]
+        if x[0] != 'D': return []
+        h, i = terms[x[1]], x[2]
+        c, l, r = h[7 + i], (h[1 + i], h[3 + i]), (h[5], h[6])
+        return [(c, o), (l[0], 0), (l[1], 0), (r[0], 1), (r[1], 1)] if not o else [(c, 1), (r[0], 0), (r[1], 0), (l[0], 1), (l[1], 1)]
+
+    tiles, stack = set(), [t for t in taps]
+    while stack:
+        t = stack.pop()
+        if t in tiles: continue
+        tiles.add(t)
+        stack += [d for d, _ in deps((t, 0))]
+    used = {d for t in tiles for d, _ in deps((t, 0))}
+    want, stack = set(), [(t, 0) for t in taps if t not in used]
+    while stack:
+        n = stack.pop()
+        if n in want: continue
+        want.add(n)
+        stack += deps(n)
+    consumers = {}
+    for n in want:
+        for d in deps(n): consumers.setdefault(d, []).append(n)
+    for v in consumers.values(): v.sort()
+    leaf = lambda n: terms[n[0]][0] not in ('D', 'R')   # noqa: E731
+    ops, done = [], set()
+    where = {t: (t, 0) if (t, 0) in want else (t, 1) for t in set(taps)}
+    stack = [where[t] for t in sorted(where)]
+    # Depth first from the last word read. Once a tile is made, a tile its operands feed goes next if it can be made and is the last to read one of its own
+    # operands, which ends there: few tiles live at once (8 for the game's networks, where each patch then runs block by block and group by group)
+    while stack:
+        n = stack[-1]
+        if n in done or leaf(n):
+            stack.pop()
+            continue
+        ds = deps(n)
+        todo = [d for d in ds if d not in done and not leaf(d)]
+        if todo:
+            stack += reversed(todo)
+            continue
+        stack.pop()
+        done.add(n)
+        ops.append((('relu', n) + tuple(ds)) if terms[n[0]][0] == 'R' else (('mma', n) + tuple(ds)))
+        ready = {c for d in ds if not leaf(d) for c in consumers[d] if c not in done and all(x in done or leaf(x) for x in deps(c))}
+        stack += sorted((c for c in ready if any(not leaf(x) and all(o in done or o == c for o in consumers[x]) for x in deps(c))), reverse=True)
+    return ops, where
+
+
+HELPERS = """
+// A kernel's HMMA.16816 network on simdgroup matrices (dm/gfx/tools/dmsh_ndsr.py). rnd(rnd(a0 . b0 + c) + a1 . b1) as dmsh_hmma16816_f16 computes a D tile: each 8 products
+// added in f32 and rounded once to f16 (RNE)
 static inline __attribute__((always_inline)) simdgroup_half8x8 dm_ndsr_round(simdgroup_float8x8 f) { simdgroup_half8x8 h; h.thread_elements()[0] = half(f.thread_elements()[0]); h.thread_elements()[1] = half(f.thread_elements()[1]); return h; }
 static inline __attribute__((always_inline)) simdgroup_half8x8 dm_ndsr_mma(simdgroup_half8x8 c, simdgroup_half8x8 a0, simdgroup_half8x8 a1, simdgroup_half8x8 b0, simdgroup_half8x8 b1) {
     simdgroup_float8x8 f; simdgroup_multiply_accumulate(f, a0, b0, c); const simdgroup_half8x8 r = dm_ndsr_round(f); simdgroup_multiply_accumulate(f, a1, b1, r); return dm_ndsr_round(f); }
 // the translated ReLU of a half: +-0 -> +0, else precise::max(v, 0)
 static inline __attribute__((always_inline)) half dm_ndsr_relu1(half h) { const float v = float(h); return half((as_type<int>(v) << 1) == 0 ? 0.0 : precise::max(v, 0.0)); }
 static inline __attribute__((always_inline)) simdgroup_half8x8 dm_ndsr_relu(simdgroup_half8x8 a) { simdgroup_half8x8 r; r.thread_elements()[0] = dm_ndsr_relu1(a.thread_elements()[0]); r.thread_elements()[1] = dm_ndsr_relu1(a.thread_elements()[1]); return r; }
-// The split (DMSH_SPLIT_FC): undefined, one pass; false, pass 0 (prologue and network: each thread's 8 final words to buffer DMSH_SPLIT_SLOT); true, pass 1 (the epilogue from them)
-constant bool dm_ndsr_p1 [[function_constant(%(fc)d)]];
-constant bool dm_ndsr_split = is_function_constant_defined(dm_ndsr_p1);
-constant bool dm_ndsr_net = !dm_ndsr_split || !dm_ndsr_p1;
-'''
+static inline __attribute__((always_inline)) simdgroup_half8x8 dm_ndsr_ld(threadgroup half *p, ulong row, ulong2 at, bool transposed) { simdgroup_half8x8 m; simdgroup_load(m, p, row, at, transposed); return m; }
+// A lane's word of a tile: the lane that holds row r, columns c and c + 1 (c even) is (r >> 2) << 4 | (c >> 2) << 3 | (r & 3) << 1 | (c >> 1 & 1). Lane (g, t)'s word is
+// row g, columns 2t and 2t + 1; of a transposed tile, column g of rows 2t and 2t + 1
+static inline __attribute__((always_inline)) uint dm_ndsr_pk(simdgroup_half8x8 m) { return as_type<uint>(half2(m.thread_elements()[0], m.thread_elements()[1])); }
+static inline __attribute__((always_inline)) uint dm_ndsr_w0(simdgroup_half8x8 m, uint g, uint t) { return simd_shuffle(dm_ndsr_pk(m), ushort((g >> 2) << 4 | (t >> 1) << 3 | (g & 3u) << 1 | (t & 1u))); }
+static inline __attribute__((always_inline)) uint dm_ndsr_w1(simdgroup_half8x8 m, uint g, uint t) {
+    const uint lo = simd_shuffle(dm_ndsr_pk(m), ushort((t >> 1) << 4 | (g >> 2) << 3 | (t & 1u) << 2 | (g >> 1 & 1u)));
+    const uint hi = simd_shuffle(dm_ndsr_pk(m), ushort((t >> 1) << 4 | (g >> 2) << 3 | (t & 1u) << 2 | 2u | (g >> 1 & 1u)));
+    const uint s = 16u * (g & 1u);
+    return (lo >> s & 0xffffu) | (hi >> s & 0xffffu) << 16; }
+"""
+PARAM = re.compile(r'\buint3 (\w+) \[\[thread_position_in_threadgroup\]\]|\buint (\w+) \[\[thread_index_in_simdgroup\]\]')
 
-CORE = '''    // ---- agl's NDSR network on simdgroup matrices (dmsh_ndsr.py): the HMMA calls above computed this, in this order of products and roundings ----
-    threadgroup half dm_ndsr_wa[6][256];      // the A matrices (weights 0, 2, .., 10): 16x16 row-major
-    threadgroup half dm_ndsr_wb[6][2][128];   // the B matrices (weights 1, 3, .., 11): per n half (words x, y / z, w) 16x8 (k x n) row-major
-    int dm_ndsr_fin[8];
-    const uint dm_ndsr_t = ((%(wg)s.z * %(ng)s.y + %(wg)s.y) * %(ng)s.x + %(wg)s.x) * %(threads)du + %(lid)s.x;
-    if (dm_ndsr_net)
-    {
-        const uint L = %(lane)s, g = L >> 2, t = L & 3, sg = %(lid)s.x >> 5;
-        for (uint jj = 0; jj < 3; jj++)   // constant bounds, every loop of the network: nothing to contain (compute_loops)
-        {
-            const uint j = sg + 4 * jj;
-            const packed_uint4 w = *(const device packed_uint4*)&%(weights)s._m0[(j * %(matrix)du + L * 16u) >> 2];
-            const uint ws[4] = {w.x, w.y, w.z, w.w};
-            for (uint q = 0; q < 4; q++) for (uint e = 0; e < 2; e++)
-            {
-                const half v = as_type<half>(ushort(ws[q] >> (16u * e)));
-                if ((j & 1u) == 0u) dm_ndsr_wa[j >> 1][(g + 8u * (q & 1u)) * 16u + 2u * t + 8u * (q >> 1) + e] = v;
-                else dm_ndsr_wb[j >> 1][q >> 1][(2u * t + 8u * (q & 1u) + e) * 8u + g] = v;
-            }
-        }
-    }
-    if (dm_ndsr_net) threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (dm_ndsr_net)
-    {
-        const uint L = %(lane)s, g = L >> 2, t = L & 3, sg = %(lid)s.x >> 5;
-        threadgroup half *win = (threadgroup half *)&%(window)s[0];
-        const simdgroup_half8x8 z = make_filled_simdgroup_matrix<half, 8, 8>(0.0h);
-        for (uint bx = 0; bx < 8; bx++)
-        {
-            simdgroup_half8x8 X[2][2], Y[2][2];
-            for (uint kb = 0; kb < 2; kb++) for (uint nb = 0; nb < 2; nb++)
-                simdgroup_load(X[kb][nb], win + (%(sgrows)du * sg + %(nbrows)du * nb) * %(row)du + %(px)du * bx + 8u * kb, %(row)d, ulong2(0, 0), true);
-            // block 0: per group H = W1 . X, then at once Y += H . W2 (the calls' order: group 0, then 1)
-            Y[0][0] = z; Y[0][1] = z; Y[1][0] = z; Y[1][1] = z;
-            for (uint gr = 0; gr < 2; gr++)
-            {
-                simdgroup_half8x8 H[2][2];
-                {   threadgroup half *A = dm_ndsr_wa[gr]; simdgroup_half8x8 a00, a01, a10, a11;
-                    simdgroup_load(a00, A, 16, ulong2(0, 0)); simdgroup_load(a01, A, 16, ulong2(8, 0)); simdgroup_load(a10, A, 16, ulong2(0, 8)); simdgroup_load(a11, A, 16, ulong2(8, 8));
-                    for (uint nb = 0; nb < 2; nb++) { H[nb][0] = dm_ndsr_mma(z, a00, a01, X[0][nb], X[1][nb]); H[nb][1] = dm_ndsr_mma(z, a10, a11, X[0][nb], X[1][nb]); } }
-                for (uint nh = 0; nh < 2; nh++)
-                {
-                    threadgroup half *Bm = dm_ndsr_wb[gr][nh]; simdgroup_half8x8 b0, b1; simdgroup_load(b0, Bm, 8, ulong2(0, 0)); simdgroup_load(b1, Bm, 8, ulong2(0, 8));
-                    Y[nh][0] = dm_ndsr_mma(Y[nh][0], H[0][0], H[1][0], b0, b1); Y[nh][1] = dm_ndsr_mma(Y[nh][1], H[0][1], H[1][1], b0, b1);
-                }
-            }
-            // block 1 transposed (the same products in the same k order for each element): R = relu(Y) as A; per group H^T = R . W1^T, then Y^T += W2^T . H^T
-            simdgroup_half8x8 R[2][2];
-            for (uint a = 0; a < 2; a++) for (uint b = 0; b < 2; b++) R[a][b] = dm_ndsr_relu(Y[b][a]);
-            simdgroup_half8x8 YT[2][2]; YT[0][0] = z; YT[0][1] = z; YT[1][0] = z; YT[1][1] = z;
-            for (uint gr = 0; gr < 2; gr++)
-            {
-                simdgroup_half8x8 HT[2][2];
-                {   threadgroup half *A = dm_ndsr_wa[2 + gr]; simdgroup_half8x8 t00, t01, t10, t11;
-                    simdgroup_load(t00, A, 16, ulong2(0, 0), true); simdgroup_load(t01, A, 16, ulong2(0, 8), true); simdgroup_load(t10, A, 16, ulong2(8, 0), true); simdgroup_load(t11, A, 16, ulong2(8, 8), true);
-                    for (uint p = 0; p < 2; p++) { HT[p][0] = dm_ndsr_mma(z, R[p][0], R[p][1], t00, t10); HT[p][1] = dm_ndsr_mma(z, R[p][0], R[p][1], t01, t11); } }
-                for (uint nh = 0; nh < 2; nh++)
-                {
-                    threadgroup half *Bm = dm_ndsr_wb[2 + gr][nh]; simdgroup_half8x8 u0, u1;
-                    simdgroup_load(u0, Bm, 8, ulong2(0, 0), true); simdgroup_load(u1, Bm, 8, ulong2(0, 8), true);
-                    YT[nh][0] = dm_ndsr_mma(YT[nh][0], u0, u1, HT[0][0], HT[1][0]); YT[nh][1] = dm_ndsr_mma(YT[nh][1], u0, u1, HT[0][1], HT[1][1]);
-                }
-            }
-            // block 2: X = relu(Y), n 0-7 only
-            for (uint kb = 0; kb < 2; kb++) for (uint nb = 0; nb < 2; nb++) X[kb][nb] = dm_ndsr_relu(YT[kb][nb]);
-            simdgroup_half8x8 c = z;
-            for (uint gr = 0; gr < 2; gr++)
-            {
-                simdgroup_half8x8 H0, H1;
-                {   threadgroup half *A = dm_ndsr_wa[4 + gr]; simdgroup_half8x8 a00, a01;
-                    simdgroup_load(a00, A, 16, ulong2(0, 0)); simdgroup_load(a01, A, 16, ulong2(8, 0));
-                    H0 = dm_ndsr_mma(z, a00, a01, X[0][0], X[1][0]); H1 = dm_ndsr_mma(z, a00, a01, X[0][1], X[1][1]); }
-                threadgroup half *Bm = dm_ndsr_wb[4 + gr][0]; simdgroup_half8x8 b0, b1; simdgroup_load(b0, Bm, 8, ulong2(0, 0)); simdgroup_load(b1, Bm, 8, ulong2(0, 8));
-                c = dm_ndsr_mma(c, H0, H1, b0, b1);
-            }
-            // the last D's word d0 (rows 0-7, columns 2t, 2t+1 of lane (g, t)) from the lane that holds those elements of c
-            {   const uint r = g, cc = 2u * t, src = ((r >> 2) & 1u) << 4 | ((cc >> 2) & 1u) << 3 | (r & 3u) << 1 | ((cc >> 1) & 1u);
-                dm_ndsr_fin[bx] = as_type<int>(simd_shuffle(as_type<uint>(half2(c.thread_elements()[0], c.thread_elements()[1])), ushort(src))); }
-        }
-    }
-    else
-    {
-        const uint4 w0 = dm_ndsr_words[2 * dm_ndsr_t], w1 = dm_ndsr_words[2 * dm_ndsr_t + 1];
-        for (uint i = 0; i < 4; i++) { dm_ndsr_fin[i] = as_type<int>(w0[i]); dm_ndsr_fin[4 + i] = as_type<int>(w1[i]); }
-    }
-    if (dm_ndsr_split && !dm_ndsr_p1)
-    {
-        dm_ndsr_words[2 * dm_ndsr_t] = uint4(as_type<uint>(dm_ndsr_fin[0]), as_type<uint>(dm_ndsr_fin[1]), as_type<uint>(dm_ndsr_fin[2]), as_type<uint>(dm_ndsr_fin[3]));
-        dm_ndsr_words[2 * dm_ndsr_t + 1] = uint4(as_type<uint>(dm_ndsr_fin[4]), as_type<uint>(dm_ndsr_fin[5]), as_type<uint>(dm_ndsr_fin[6]), as_type<uint>(dm_ndsr_fin[7]));
-        return;
-    }
-'''
-PARAM = re.compile(r'\buint3 (\w+) \[\[(thread_position_in_threadgroup|threadgroup_position_in_grid|threadgroups_per_grid)\]\]|\buint (\w+) \[\[thread_index_in_simdgroup\]\]')
+
+def core(a, lid, lane, ops, where):
+    """The network's MSL: the weight matrices staged once a threadgroup as the lanes' tiles (word w of matrix j: rows 8 (w & 1), columns 8 (w >> 1)), then the plan's
+    tiles in straight-line code (one body looped over the patches takes fewer registers, 1,024 threads a threadgroup for 384, and is no faster on an M2 Pro)"""
+    terms, taps = a['graph'].terms, a['taps']
+    mats = sorted({terms[n[0]][1] for op in ops for n in op[2:] if terms[n[0]][0] == 'W'})
+    slot = {j: s for s, j in enumerate(mats)}
+    tg = 4 * sum(n for name, n in a['arrays'].items() if name != a['scratch'][1]) + MATRIX * len(mats)
+    if tg > TG_MAX: raise Refused(f'{tg} bytes of threadgroup memory with the weights staged')
+    tap_of = {n: t for t, n in where.items() if terms[t][0] != 'Z'}
+    index = {t: i for i, t in enumerate(sorted(tap_of.values()))}
+    var = {op[1]: f'm{i}' for i, op in enumerate(ops)}
+
+    def operand(n):
+        if n in var: return var[n]
+        x, tr = terms[n[0]], 'true' if n[1] else 'false'
+        if x[0] == 'Z': return 'z'
+        if x[0] == 'W': return f'dm_ndsr_ld(dm_ndsr_w[{slot[x[1]]}], 16, ulong2({8 * (x[2] >> 1)}, {8 * (x[2] & 1)}), {tr})'
+        b, q = x[2], x[3] - x[2]
+        at = f'{b}u + {q}u * sg' if q >= 0 and all(x[2 + i] == b + q * i for i in range(GROUPS)) else f'dm_ndsr_sb{n[0]}[sg]'
+        return f'dm_ndsr_ld(win + {at}, {x[1]}, ulong2(0, 0), {tr})'
+
+    head = f'        const uint L = {lane}, g = L >> 2, t = L & 3, sg = {lid}.x >> 5;'
+    out = ['    // ---- the HMMA calls\' network on simdgroup matrices (dmsh_ndsr.py): the same products, added and rounded in the same order ----',
+           f'    uint dm_ndsr_fin[{len(index)}];']
+    if mats:
+        dense = mats == list(range(len(mats)))
+        out += [f'    threadgroup half dm_ndsr_w[{len(mats)}][256];', '    {', head]
+        if not dense: out.append(f'        const uint mj[{len(mats)}] = {{{", ".join(str(j) + "u" for j in mats)}}};')
+        out += [f'        for (uint s = sg; s < {len(mats)}u; s += {GROUPS}u)   // constant bounds: nothing to contain (compute_loops)',
+                '        {',
+                '            const packed_uint4 w = *(const device packed_uint4*)&%s._m0[(%s * %du + L * 16u) >> 2];' % (a['weights'], 's' if dense else 'mj[s]', MATRIX),
+                '            const uint ws[4] = {w.x, w.y, w.z, w.w};',
+                '            for (uint q = 0; q < 4; q++) for (uint e = 0; e < 2; e++)',
+                '                dm_ndsr_w[s][(g + 8u * (q & 1u)) * 16u + 2u * t + 8u * (q >> 1) + e] = as_type<half>(ushort(ws[q] >> (16u * e)));',
+                '        }',
+                '    }',
+                BARRIER]
+    out += ['    {', head, '        const simdgroup_half8x8 z = make_filled_simdgroup_matrix<half, 8, 8>(0.0h);']
+    if a['window']: out.append(f'        threadgroup half *win = (threadgroup half *)&{a["window"]}[0];')
+    for t in sorted({n[0] for op in ops for n in op[2:] if terms[n[0]][0] == 'S'}):
+        if 'dm_ndsr_sb' in operand((t, 0)): out.append(f'        const uint dm_ndsr_sb{t}[{GROUPS}] = {{{", ".join(str(v) + "u" for v in terms[t][2:])}}};')
+    for op in ops:
+        out.append(f'        const simdgroup_half8x8 {var[op[1]]} = dm_ndsr_{op[0]}({", ".join(operand(n) for n in op[2:])});')
+        if op[1] in tap_of: out.append(f'        dm_ndsr_fin[{index[tap_of[op[1]]]}] = dm_ndsr_w{op[1][1]}({var[op[1]]}, g, t);')
+    out.append('    }')
+    for n, t in taps:
+        ty = a['types'][n]
+        out.append(f'    {ty} {n} = 0;' if terms[t][0] == 'Z' else f'    {ty} {n} = as_type<{ty}>(dm_ndsr_fin[{index[t]}]);')
+    return out, len(index)
 
 
 def rewrite(msl, a):
-    names = {}
-    for m in PARAM.finditer(a['params']): names[m.group(2) or 'lane'] = m.group(1) or m.group(3)
-    if 'thread_position_in_threadgroup' not in names or 'lane' not in names or 'threadgroup_position_in_grid' not in names: raise Refused('the kernel lacks its local id, lane or workgroup parameter')
+    """→ (msl, the words a thread takes from the network, its tiles)"""
+    names = {'lid' if m.group(1) else 'lane': m.group(1) or m.group(2) for m in PARAM.finditer(a['params'])}
+    if len(names) != 2: raise Refused('the kernel lacks its local id or lane parameter')
     if 'dm_ndsr' in msl: raise Refused('rewritten already')
-    extra = ''
-    if 'threadgroups_per_grid' not in names:
-        names['threadgroups_per_grid'] = 'dm_ndsr_ng'
-        extra += ', uint3 dm_ndsr_ng [[threadgroups_per_grid]]'
-    extra += f', device uint4* dm_ndsr_words [[buffer({SPLIT_SLOT}), function_constant(dm_ndsr_split)]]'
-    if re.search(r'\[\[buffer\(%d\)' % SPLIT_SLOT, a['params']): raise Refused(f'buffer {SPLIT_SLOT} is the kernel\'s already')
-    lines, core0, core1, arr = a['lines'], a['core0'], a['core1'], a['window']
-    store = re.compile(r'^(\s+)(%s\[[^\n]*\] = [^;]+;)$' % re.escape(arr))
+    ops, where = plan(a['graph'], [t for _, t in a['taps']])
+    net, words = core(a, names['lid'], names['lane'], ops, where)
+    if not words: raise Refused('the calls\' results that are read are all zero')
+    lines, core0, core1 = a['lines'], a['core0'], a['core1']
     gone = {'    ' + a['matrices'], '    threadgroup spvUnsafeArray<uint, %d> %s;' % a['scratch']}
-    out = [store.sub(r'\1if (dm_ndsr_net) \2', ln) for ln in lines[:core0] if ln not in gone]   # pass 1 fills no window
-    out.append('    if (dm_ndsr_net) threadgroup_barrier(mem_flags::mem_threadgroup);')
-    out += (CORE % {'wg': names['threadgroup_position_in_grid'], 'ng': names['threadgroups_per_grid'], 'lid': names['thread_position_in_threadgroup'], 'lane': names['lane'],
-                    'threads': THREADS, 'weights': a['weights'], 'matrix': MATRIX, 'window': arr, 'row': WIN_ROW // 2, 'sgrows': 6, 'nbrows': 1152 // WIN_ROW, 'px': 12 // 2}).rstrip('\n').split('\n')
-    out += [ln for i, ln in enumerate(lines[core0 + 1:core1 + 1], core0 + 1)
-            if not ((m := DECL.match(ln)) and m.group(2) in a['tainted']) and 'dmsh_hmma16816_f16(' not in ln]
-    for n, p in sorted(a['finals'].items(), key=lambda x: x[1]):
-        ty = a['types'][n]
-        out.append(f'    {ty} {n} = as_type<{ty}>(dm_ndsr_fin[{p}]);')
+    out = [ln for ln in lines[:core0 + 1] if ln not in gone] + net
+    for i in range(core0 + 1, core1 + 1):
+        m = DECL.match(lines[i])
+        if not (i in a['calls'] or (m and m.group(2) in a['results']) or i in a['dropped']): out.append(lines[i])
     out += lines[core1 + 1:]
-    k0, k1 = a['sig']
-    head = msl[:k0] + '\n' + HELPERS.strip('\n') % {'fc': SPLIT_FC} + '\n'
-    return head + msl[k0:k1] + extra + msl[k1:a['start']] + '\n'.join(out) + msl[a['end']:]
+    k0 = a['sig'][0]
+    return msl[:k0] + '\n' + HELPERS.strip('\n') + '\n' + msl[k0:a['start']] + '\n'.join(out) + msl[a['end']:], words, len(ops)
 
 
 def network(msl, local, spill=0):
-    """-> (msl, info): None without HMMA calls, {'refused': reason}, or {'split': {fc, buffer, words}}"""
+    """-> (msl, info): None without HMMA calls, {'refused': reason}, or {'network': {calls, tiles, words}} when the calls are rewritten"""
     try:
         a = analyse(msl, local)
         if a is None: return msl, None
         if spill: raise Refused('threadgroup memory in a device buffer (tg_spill)')
-        return rewrite(msl, a), {'split': {'fc': SPLIT_FC, 'buffer': SPLIT_SLOT, 'words': FINAL_WORDS}}
+        out, words, tiles = rewrite(msl, a)
+        return out, {'network': {'calls': len(a['calls']), 'tiles': tiles, 'words': words}}
     except Refused as e:
         return msl, {'refused': str(e)}

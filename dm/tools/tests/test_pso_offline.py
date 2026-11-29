@@ -33,7 +33,7 @@ def metallib(funcs):
     pm = b''
     for _, const in funcs:
         names = const if isinstance(const, tuple) else ('spvLinearTextureAlignmentOverride',) if const else ()
-        cnst = struct.pack('<H', len(names)) + b''.join(n.encode() + b'\0\x35' + struct.pack('<H', {'dm_border_off': 216, 'dm_ndsr_p1': 218}.get(n, 0xffff)) + b'\0' for n in names)
+        cnst = struct.pack('<H', len(names)) + b''.join(n.encode() + b'\0\x35' + struct.pack('<H', {'dm_border_off': 216}.get(n, 0xffff)) + b'\0' for n in names)
         body = (tag(b'CNST', cnst) if names else b'') + b'ENDT'
         pm += struct.pack('<I', len(body)) + body
     fo = 0x58; po_ = fo + len(fl)
@@ -124,7 +124,7 @@ class Plan(unittest.TestCase):
     def test_fragment_early_depth_keeps_both_pipeline_bases(self):
         self.shader('vs', {}, {'_b': [('main0', False)]})
         self.shader('fs', {'entry_early': 'main0_early'}, {'_b': [('main0', False), ('main0_early', False)]})
-        self.shader('fsc', {'entry_early': 'main0_early'}, {'_b': [('main0', False), ('main0_early', ('dm_ndsr_p1',))]})   # a constant the host does not set: main0 alone
+        self.shader('fsc', {'entry_early': 'main0_early'}, {'_b': [('main0', False), ('main0_early', ('dm_other',))]})   # a constant the host does not set: main0 alone
         bases, rest, _ = po.plan(self.d, CHAIN, [('vs', 'fs'), ('vs', 'fsc')], False)
         self.assertEqual(bases, [('vs_b', 'main0', 'fs_b', 'main0'), ('vs_b', 'main0', 'fs_b', 'main0_early'), ('vs_b', 'main0', 'fsc_b', 'main0')])
         self.assertEqual(rest, [])
@@ -263,20 +263,6 @@ class Compute(unittest.TestCase):
                          [{'compute_function_descriptor': 'fnd:kb_b.main0.host'}, {'compute_function_descriptor': 'fnd:km_b.main0.host'}, {'compute_function_descriptor': 'fnd:kbm_b.main0.host'}])
         specs = {x['label']: [(c['id']['data'], c['value']['data']) for c in x['constant_values']] for x in j['function_descriptors']['specialized_function_descriptors']}
         self.assertEqual(specs, {'kb_b.main0.host': [(216, True)], 'km_b.main0.host': [(220, False)], 'kbm_b.main0.host': [(216, True), (220, False)]})
-
-    def test_a_kernel_in_two_passes_gets_both(self):   # dmsh_ndsr.py's split: passes 0 and 1 as split_pipes looks them up (FN_SPLIT0 / FN_SPLIT1)
-        split = {'fc': po.abi.SPLIT_FC, 'buffer': po.abi.SPLIT_SLOT, 'words': 8}
-        self.shader('ks', {'stage': 'cs', 'split': split}, {'_b': [('main0', ('dm_border_off', 'dm_ndsr_p1'))]})
-        self.shader('kn', {'stage': 'cs'}, {'_b': [('main0', ('dm_border_off', 'dm_ndsr_p1'))]})
-        pipes, left = po.plan_compute(self.d, CHAIN, ['ks_b', 'kn_b'])
-        self.assertEqual(pipes, [('ks_b', 'main0'), ('ks_b', 'main0', 'split0'), ('ks_b', 'main0', 'split1')]); self.assertEqual(left['constants'], 1)
-        j = po.script(self.d, [], pipes)
-        self.assertEqual([x['compute_function_descriptor'] for x in j['pipeline_descriptors']['compute_pipeline_descriptors']],
-                         ['fnd:ks_b.main0.host', 'fnd:ks_b.main0.host.split0', 'fnd:ks_b.main0.host.split1'])
-        specs = {x['label']: [(c['id']['data'], c['value']['data']) for c in x['constant_values']] for x in j['function_descriptors']['specialized_function_descriptors']}
-        self.assertEqual(specs, {'ks_b.main0.host': [(216, True)], 'ks_b.main0.host.split0': [(216, True), (po.abi.SPLIT_FC, False)],
-                                 'ks_b.main0.host.split1': [(216, True), (po.abi.SPLIT_FC, True)]})
-        self.assertEqual(po.library_digest(self.d, [], pipes), po.library_digest(self.d, [], pipes[:1]))
 
     def test_pipelines_from_a_library_image(self):   # one-file libraries (b-<chain>.img): read in place
         self.shader('c1', {'stage': 'cs'}, {'_b': [('main0', False)]})
