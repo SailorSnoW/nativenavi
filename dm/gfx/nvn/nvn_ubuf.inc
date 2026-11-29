@@ -64,7 +64,7 @@ static inline int ubd_pf_hit(uint64_t lo, uint64_t hi) {
     if (hi <= g_ubd_env_lo || lo >= g_ubd_env_hi) return 0;
     if (g_ubd_wide || ((hi - 1) >> 12) - (lo >> 12) > 16) return 1;
     if (ubd_bm_in(lo, hi)) {
-        for (uint64_t pg = (lo - UBD_BM_BASE) >> 12; pg <= (hi - 1 - UBD_BM_BASE) >> 12; pg++) if (g_ubd_bm[pg >> 6] >> (pg & 63) & 1) return 1;
+        for (uint64_t pg = (lo - UBD_BM_BASE) >> 12; pg <= (hi - 1 - UBD_BM_BASE) >> 12 && pg < (1u << UBD_BM_SHIFT); pg++) if (g_ubd_bm[pg >> 6] >> (pg & 63) & 1) return 1;
         return 0;
     }
     for (uint64_t pg = lo >> 12; pg <= (hi - 1) >> 12; pg++) {
