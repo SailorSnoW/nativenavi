@@ -320,7 +320,7 @@ With **Discord status** on ([settings](../../../docs/settings.md#discord-status)
     | 400 (vi's peak fixed at 400 nits in a test build) | 1.9704 | 221 | 226 | 158 | 55 | 25 | 3.0 | 0.001 % |
 
   - From a macOS HDR window capture in a canyon scene (a window capture, not a panel measurement), linear luminance relative to SDR white: peak 1.85, 99.9 % 1.13, 99 % 1.06.
-- **Colours:** the PQ window holds BT.2020 values; decoded as BT.2020 the Load menu's static UI matches the SDR window's bytes within 0.3 codes (as BT.709, 4 to 11 codes off), and no pixel of a menu or a gameplay frame lies outside BT.709, so the present's conversion to BT.709 loses nothing (nxnative).
+- **Colours:** the PQ window holds BT.2020 values; decoded as BT.2020 the Load menu's static UI matches the SDR window's bytes within 0.3 codes (as BT.709, 4 to 11 codes off), and no pixel of a menu or a gameplay frame lies outside BT.709 (nxnative). The present writes linear BT.709 into the HDR layer's `kCGColorSpaceExtendedLinearSRGB`, so Game's HDR has the colours of the SDR layer's `kCGColorSpaceSRGB` ([HDR colours more saturated than Off, and Off after HDR](../../../docs/reference/rendering.md#hdr-colours-more-saturated-than-off-and-off-after-hdr)).
 - **Open:** a run here with HDR on (the picture, the Window › HDR menu, the headroom following the brightness slider); brighter outdoor scenes, where more of the picture should pass paper white; an external HDR screen; frame time, GPU and panel power with HDR on (`powermetrics` needs root); whether 1.0.0 asks every frame and recreates its window as 1.1.1 does.
 
 ## Offline pipeline bundle
@@ -433,6 +433,7 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 ## Found on this game
 
 - [A scene that fits 30 fps but not 60 kept at 20 fps](../../../docs/reference/frame-rate.md#a-scene-that-fits-30-fps-but-not-60-kept-at-20-fps): found upstream on an M1 Pro, 20 fps for minutes in a place that holds 30; the frame step now probes hold 2 from hold 3. Resolved there in two hours of play; not run here.
+- [HDR colours more saturated than Off, and Off after HDR](../../../docs/reference/rendering.md#hdr-colours-more-saturated-than-off-and-off-after-hdr): found upstream on Mario Kart World and Donkey Kong Bananza; this game draws no colour outside BT.709, and its Game's HDR takes the sRGB and extended linear sRGB layers from the start here ([HDR](#hdr)).
 - [HDR output](../../../docs/reference/rendering.md#hdr-output) and [vi HDR status](../../../docs/reference/services.md#vi-hdr-status): found upstream on 1.1.1, the game rendering HDR once vi reports it ([HDR](#hdr)); its Game's HDR ported without upstream's inverse tone map. Not run here yet.
 - [A coverage build counted calls inside naked functions](../../../docs/reference/services.md#a-coverage-build-counted-calls-inside-naked-functions): the game aborted at its 26th frame under a host built for coverage, its telemetry send's result never written. Resolved.
 - [A query of a free alias page read the whole bitmap](../../../docs/reference/memory.md#a-query-of-a-free-alias-page-read-the-whole-bitmap): found by timing the host tests, where `t_svc_memory` took 89 s over its five builds; the game's own gain is not measured. Resolved.

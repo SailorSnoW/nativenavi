@@ -1,7 +1,7 @@
 // The present: the frame drawn into the drawable, cropped. One fragment function per route (nvn_present.inc present_route), from the window's format and the drawable's:
 //   fs             an 8-bit window into an 8-bit drawable: the stored bytes (the SDR present)
 //   fs_srgb_linear an 8-bit window into the RGBA16Float HDR drawable: sRGB decoded, SDR white at 1.0 (the SDR picture as it is)
-//   fs_pq_linear   a PQ (BT.2100) window into the HDR drawable: PQ decoded, / the paper white vi reports (1.0), BT.2020 to BT.709
+//   fs_pq_linear   a PQ (BT.2100) window into the HDR drawable: PQ decoded, / the paper white vi reports (1.0), BT.2020 to BT.709 (extended: not clipped)
 //   fs_pq_to_sdr   a PQ window into an 8-bit drawable or capture: the same, clipped to 1 and sRGB encoded
 #include <metal_stdlib>
 using namespace metal;
@@ -76,9 +76,9 @@ static float3 pq_linear(V in, texture2d<float> t, sampler s, constant Crop& c) {
 fragment float4 fs_srgb_linear(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
     return float4(srgb_eotf(saturate(src_sample(in, t, s, c).rgb)), 1);
 }
-// A colour outside BT.709 is clipped at 0
+// A colour outside BT.709 keeps its negative values, which the HDR layer's extended linear sRGB shows as the colour the game drew
 fragment float4 fs_pq_linear(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
-    return float4(max(pq_linear(in, t, s, c), 0.0f), 1);
+    return float4(pq_linear(in, t, s, c), 1);
 }
 fragment float4 fs_pq_to_sdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
     return float4(srgb_oetf(saturate(pq_linear(in, t, s, c))), 1);

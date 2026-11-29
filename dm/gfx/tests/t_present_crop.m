@@ -40,7 +40,8 @@ static int check_present_resize(id<MTLTexture> src, int w, int h) {
 
 // ---------- HDR output (DM_HDR=2): the present's routes, its pipelines, the headroom vi takes, the layer it asks for ----------
 // Reference values: sRGB code 118 decodes to 0.181164; PQ code 594/1023 is 202.9 nits, / 203 = 0.99958 (sRGB code 254.95). BT.709 linear (0.5, 0.25, 0.125) is BT.2020
-// (0.40144, 0.26585, 0.14215), PQ codes at 203 nits a unit (499, 458, 398), which decode to sRGB codes (187.6, 137.1, 98.9); BT.2020 red at paper white is BT.709 (1.6605, -0.1246, -0.0182)
+// (0.40144, 0.26585, 0.14215), PQ codes at 203 nits a unit (499, 458, 398), which decode to sRGB codes (187.6, 137.1, 98.9); BT.2020 red at paper white is BT.709 (1.6605, -0.1246, -0.0182),
+// which the HDR layer's extended linear sRGB shows as that red
 #define EXPECTF(n, w, v, tol) do { double a_=(w),b_=(v); int ok_=fabs(a_-b_)<=(tol); cases++; printf("%s expected %.5f → got %.5f %s\n",n,a_,b_,ok_?"✓":"✗");failed+=!ok_; } while(0)
 static id<MTLTexture> hdr_src(MTLPixelFormat pf, int w, int h, const void *texel, size_t bpp) {   // a window texture of one value
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead;
@@ -107,7 +108,8 @@ static void hdr_checks(void) {
     }
     uint32_t red=rgb10a2(594,0,0);id<MTLTexture> rw=hdr_src(MTLPixelFormatRGB10A2Unorm,4,4,&red,4);
     hdr_present(rw,MTLPixelFormatBGRA8Unorm,4,v);EXPECT("BT.2020 red outside BT.709 on the SDR route: clipped to red",1,v[0]>=254&&v[1]<=1&&v[2]<=1);
-    hdr_present(rw,MTLPixelFormatRGBA16Float,4,v);EXPECTF("  on the linear route: BT.709 red 1.66, above SDR white",1.6598,v[0],0.006);EXPECT("  green and blue clipped at 0",1,v[1]==0&&v[2]==0);
+    hdr_present(rw,MTLPixelFormatRGBA16Float,4,v);EXPECTF("  on the linear route: BT.709 red 1.66, above SDR white",1.6598,v[0],0.006);
+    EXPECTF("  green kept below 0 (outside BT.709; the extended layer shows it)",-0.1245,v[1],0.003);EXPECTF("  blue kept below 0",-0.0181,v[2],0.002);
     // An 8-bit window in the HDR layer is the SDR picture as it is: each code sRGB-decoded, white at 1.0 (the screen's SDR white)
     const struct { uint8_t code; double lin; } srgb[]={{0,0},{10,0.0030353},{64,0.0512695},{118,0.181164},{200,0.577580},{255,1}};
     for(unsigned i=0;i<sizeof srgb/sizeof *srgb;i++){uint8_t px[4]={srgb[i].code,srgb[i].code,srgb[i].code,255};id<MTLTexture> t=hdr_src(MTLPixelFormatRGBA8Unorm,4,4,px,4);char n[96];

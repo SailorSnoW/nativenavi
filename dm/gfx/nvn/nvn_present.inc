@@ -670,7 +670,7 @@ static void hdr_layer_update(MTLPixelFormat src) {
     if (route != route_was && route >= 0) MLOG("HDR: the window (format %lu) takes %s", (unsigned long)src, route == ROUTE_PQ_LINEAR ? "the PQ route (PQ decoded, BT.2020 to BT.709)" : "the SDR route (sRGB decoded)");
     route_was = route;
     if (want == asked || !again) return;
-    MLOG("HDR: the layer %s (window format %lu)", want == HDR_LAYER_HDR ? "RGBA16Float, extended range" : "BGRA8, SDR", (unsigned long)src);
+    MLOG("HDR: the layer %s (window format %lu)", want == HDR_LAYER_HDR ? "RGBA16Float, extended range, extended linear sRGB" : "BGRA8, SDR", (unsigned long)src);
     asked = want;
     front_layer_hdr(want);
 }

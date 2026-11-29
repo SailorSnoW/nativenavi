@@ -7,6 +7,7 @@
 #include "dm.h"
 #include "front_role.h"
 #include "front_mac_present.h"
+#import "front_hdr_apple.h"
 #include "dm_input.h"
 #include "front.h"
 #include "hle.h"
@@ -1208,34 +1209,22 @@ static DmAmiiboMenuDelegate *g_amiibo_menu;
 - (void)resetGame:(NSMenuItem *)it { (void)it; dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dm_reset_request("Reset Game (⌘R)"); }); }
 @end
 static DmResetTarget *g_reset_target;
-// HDR output (front.h; docs/reference/rendering.md#hdr-output): the layer the present asks for, set on the main thread, and the screen's EDR headroom to the present
-// (maximumPotentialExtendedDynamicRangeColorComponentValue, what the screen can show; maximumExtendedDynamicRangeColorComponentValue, what it shows now, above 1 only once a
-// layer wants extended range content). The HDR layer is in the screen's own colour space, extended and linear (Display P3 when the screen has none).
+// HDR output (front.h; docs/reference/rendering.md#hdr-output): the layer the present asks for, set on the main thread (front_hdr_apple.h: SDR in kCGColorSpaceSRGB, HDR in
+// kCGColorSpaceExtendedLinearSRGB), and the screen's EDR headroom to the present (maximumPotentialExtendedDynamicRangeColorComponentValue, what the screen can show;
+// maximumExtendedDynamicRangeColorComponentValue, what it shows now, above 1 only once a layer wants extended range content)
 static _Atomic int g_hdr_want;   // what the present asked for: 0 SDR, 1 HDR
 static int g_hdr_mode;   // main thread: what the layer has
-static CGColorSpaceRef hdr_space(NSScreen *screen) {   // +1
-    CGColorSpaceRef sc = screen.colorSpace.CGColorSpace, cs = sc ? CGColorSpaceCreateExtendedLinearized(sc) : NULL;
-    return cs ? cs : CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
-}
 static void hdr_screen(NSScreen *screen) {   // main thread
-    if (!screen) return;
-    mtl_present_edr((float)screen.maximumPotentialExtendedDynamicRangeColorComponentValue, (float)screen.maximumExtendedDynamicRangeColorComponentValue);
-    if (!g_hdr_mode || !g_layer) return;
-    CGColorSpaceRef cs = hdr_space(screen);
-    if (!g_layer.colorspace || !CFEqual(g_layer.colorspace, cs)) { g_layer.colorspace = cs; LOG("front end: HDR layer in %s", screen.colorSpace.localizedName.UTF8String ?: "Display P3"); }
-    CGColorSpaceRelease(cs);
+    if (screen) mtl_present_edr((float)screen.maximumPotentialExtendedDynamicRangeColorComponentValue, (float)screen.maximumExtendedDynamicRangeColorComponentValue);
 }
 static void hdr_menu_log(const char *why);
 static void hdr_apply(void) {   // main thread
     int m = g_hdr_want;
     if (m == g_hdr_mode || !g_layer) return;
     g_hdr_mode = m;
-    g_layer.wantsExtendedDynamicRangeContent = m != 0;
-    g_layer.pixelFormat = m ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    CGColorSpaceRef cs = m ? hdr_space(g_win.screen) : NULL;   // never an RGBA16Float layer without one: its linear values would reach the panel as they are
-    g_layer.colorspace = cs;
-    CGColorSpaceRelease(cs);
-    LOG("front end: %s", m ? "HDR layer (RGBA16Float, extended range, the screen's colour space linear)" : "SDR layer (BGRA8Unorm)");
+    front_hdr_layer_apply(g_layer, m);
+    char b[96];
+    LOG("front end: %s, in %s", m ? "HDR layer (RGBA16Float, extended range, linear)" : "SDR layer (BGRA8Unorm)", front_hdr_space_name(g_layer.colorspace, b, sizeof b));
     hdr_screen(g_win.screen);   // the live headroom changes once the layer wants extended range content
     hdr_menu_log("layer");
 }
@@ -1320,7 +1309,7 @@ void front_run(void (*guest)(void)) {
         v.wantsLayer = YES;
         g_layer = [CAMetalLayer layer];
         g_layer.device = MTLCreateSystemDefaultDevice();
-        g_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        front_hdr_layer_apply(g_layer, 0);   // the game's sRGB bytes, labelled as such rather than by the format's default
         g_layer.contentsScale = win.backingScaleFactor;
         const char *fs = getenv("DM_FULLSCREEN");   // any value but 0: start in fullscreen
         int want_fs = fs && strcmp(fs, "0");
