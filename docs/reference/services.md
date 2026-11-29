@@ -81,10 +81,10 @@ Most service calls can be found before they crash, before the first boot or the 
 
 ### Paths with `.` and `..` components
 
-- **Symptom:** an Atk task aborts in a `switch` default (`UnexpectedDefaultImpl`, then `AbortImpl`) while a stream sound loads.
+- **Symptom:** an Atk task aborts in a `switch` default (`UnexpectedDefaultImpl`, then `AbortImpl`) while a stream sound loads. Or, with mods on (a RomFS overlay), a folder opened by a path with `..` lists nothing.
 - **Cause:** the stream path was `rom:/system/snd/../../sounds/streams/…`, and the host answered "not found" for any `..` component. Horizon's path normalizer resolves `.` and `..` lexically and fails only above the mount root.
-- **Fix:** `host_path_ex` now does the same (`norm_rest` in `hle_fs.c`).
-- **Found on:** Metroid Dread (`main+0x1225a8c`).
+- **Fix:** `host_path_ex` and `img_path` now do the same (`norm_rest`, through `normalize_rest`, in `hle_fs.c`), and so does a listing over an overlay: `OpenDirectory` gave `dir_snapshot` the path as written, which named no folder of the overlay or the base (`dm/host/tests/t_fs_directory.c`).
+- **Found on:** Metroid Dread (`main+0x1225a8c`); the listing upstream (upstream nxnative `54463ed8`), no game seen to fail.
 
 ### RomFS lookups on large directories
 

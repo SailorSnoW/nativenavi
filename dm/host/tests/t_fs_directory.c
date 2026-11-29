@@ -164,6 +164,23 @@ int main(void) {
     CHECK(h_fs_OpenDirectory(&dh, "ov:/", DIRMODE_FILE) == RES_OK && h_fs_ReadDirectory(&count, ents, dh, 8) == RES_OK && count == 4, "then the overlay lists its three files and the base's one");
     if (dh) h_fs_CloseDirectory(dh);
 
+    // An overlay folder opened by a path with ".." (and "\\"): the same listing as by the plain path, the base's name and the overlay's
+    {
+        char bd[1200], od[1200]; snprintf(bd, sizeof bd, "%s/d", root); snprintf(od, sizeof od, "%s/d", ov); mkdir(bd, 0755); mkdir(od, 0755);
+        snprintf(q, sizeof q, "%s/x", bd); fclose(fopen(q, "w")); snprintf(q, sizeof q, "%s/y", od); fclose(fopen(q, "w"));
+        drop_indexes();   // the base is read-only: its index predates d
+        const char *paths[] = {"ov:/d", "ov:/d/../d", "ov:\\d\\..\\d\\."};
+        for (int i = 0; i < 3; i++) {
+            dh = 0; count = 0; int x = 0, y = 0;
+            int listed = h_fs_OpenDirectory(&dh, paths[i], DIRMODE_FILE) == RES_OK && h_fs_ReadDirectory(&count, ents, dh, 8) == RES_OK;
+            for (int64_t j = 0; listed && j < count; j++) { x += !strcmp(ents[j].name, "x"); y += !strcmp(ents[j].name, "y"); }
+            CHECK(listed && count == 2 && x == 1 && y == 1, i ? "an overlay folder by a path with \"..\" lists the base's file and the overlay's" : "an overlay folder lists the base's file and the overlay's");
+            if (dh) h_fs_CloseDirectory(dh);
+        }
+        snprintf(q, sizeof q, "%s/x", bd); unlink(q); snprintf(q, sizeof q, "%s/y", od); unlink(q); rmdir(bd); rmdir(od);
+        drop_indexes();
+    }
+
     // A name in several layers is listed once, as the first layer has it, and names that differ only in case are one, spelled as the game's own folder has it (mods made for
     // emulators name the game's files in any case); the layers come in their order (the last overlay folder first)
     char ov2[1100]; snprintf(ov2, sizeof ov2, "%s.ov2", root); mkdir(ov2, 0755);
