@@ -116,13 +116,14 @@ static int fb_image_view(int tid, const nvn_rbind *b, id<MTLTexture> t) {
 }
 static uint64_t g_args_reg_seen, g_args_dirty_seen, g_args_ser_seen;
 // A reused block holds resource IDs: stale after a registration change, a guest write, or a serial's Metal object replaced (g_ser_gen).
-static inline void args_sync_dirty(void) {
-    uint64_t reg = g_reg_gen, dirty = nvn_dirty_now(), ser = g_ser_gen;
-    if (reg != g_args_reg_seen || dirty != g_args_dirty_seen || ser != g_args_ser_seen) {
+static inline __attribute__((always_inline)) void args_sync_dirty(void) {
+    uint64_t reg = atomic_load_explicit(&g_reg_gen, memory_order_relaxed), dirty = nvn_dirty_now(), ser = atomic_load_explicit(&g_ser_gen, memory_order_relaxed);
+    if (__builtin_expect(reg != g_args_reg_seen || dirty != g_args_dirty_seen || ser != g_args_ser_seen, 0)) {
+        atomic_thread_fence(memory_order_acquire);
         g_args_reg_seen = reg; g_args_dirty_seen = dirty; g_args_ser_seen = ser; args_dirty_all();
     }
 }
-static void bind_args(id<MTL4CommandEncoder> en, int nvn_stage, int metal_vertex, uint64_t gpu, NSUInteger ai) {
+static inline __attribute__((always_inline)) void bind_args(id<MTL4CommandEncoder> en, int nvn_stage, int metal_vertex, uint64_t gpu, NSUInteger ai) {
     if (nvn_stage == 3) {
         za_check(gpu, "object table slot", (long)ai);
         if (rec_on()) rec_table_op(RO_T_ADDR, g_ot, gpu, ai); else [g_ot setAddress:gpu atIndex:ai];
@@ -367,10 +368,54 @@ static int bind_sid(int nvn_stage, const nvn_rbind *b) {
 }
 // A sampler with a twin (border_emu, nvn_border.h) keeps the pipeline's corrections (pso_key.border), else it is specialized without them; read from the registered parameters,
 // as the pipeline is chosen before encode_args makes the samplers. DM_NVN_BORDER_KEEP=1 keeps them always (diagnostic).
-static int border_need(NvShader *sh, int nvn_stage) {
-    static int keep = -1; if (keep < 0) keep = sw_mode("DM_NVN_BORDER_KEEP", 0);
-    if (sh && sh->rf.border && sw_on(keep)) return 1;
+// g_bdc: the replay thread's last answer per stage. A shader that reads no sampler from a uniform buffer keeps it while the stage's bindings (g_args_gen, which pool
+// bases move too), the registrations (g_reg_gen) and g_fbc_gen stay; one that does compares its samplers' IDs, read again, under the same registrations
+static struct { const void *sh; uint64_t agen, fgen, rgen; int need, nsid; int sids[8]; } g_bdc[NVN_RESOURCE_STAGES];
+static int g_border_keep = -1;
+static inline int border_keep_on(void) {
+    if (__builtin_expect(g_border_keep < 0, 0)) g_border_keep = sw_mode("DM_NVN_BORDER_KEEP", 0);
+    return __builtin_expect(g_border_keep != 0, 0) ? sw_on(g_border_keep) : 0;
+}
+static int border_need(__unsafe_unretained NvShader *sh, int nvn_stage) {
+    if (sh && sh->rf.border && border_keep_on()) return 1;
     if (!sh || !sh->rf.border || !atomic_load_explicit(&g_border_any, memory_order_relaxed)) return 0;
+    int can_memo = (unsigned)nvn_stage < NVN_RESOURCE_STAGES && pc_tp() == g_pc_rep_tp;
+    if (can_memo && !sh->bd_sampu) {
+        int has = 0;
+        for (int i = 0; i < sh->rf.nb && !has; i++) has = sh->rf.b[i].bw && sh->rf.b[i].kind == NVN_RB_SAMPU;
+        sh->bd_sampu = has ? 2 : 1;
+    }
+    int memo = can_memo && sh->bd_sampu == 1;
+    uint64_t rgen = can_memo ? atomic_load_explicit(&g_reg_gen, memory_order_acquire) : 0, fgen = can_memo ? fbc_gen_load() : 0;   // before the tables are read
+    const void *shp = (__bridge const void *)sh;
+    if (memo && g_bdc[nvn_stage].sh == shp && g_bdc[nvn_stage].agen == g_args_gen[nvn_stage] && g_bdc[nvn_stage].fgen == fgen && g_bdc[nvn_stage].rgen == rgen)
+        return g_bdc[nvn_stage].need;
+    if (can_memo && sh->bd_sampu == 2) {
+        int sids[8], ns = 0, ok = 1;
+        for (int i = 0; i < sh->rf.nb; i++) {
+            const nvn_rbind *b = &sh->rf.b[i];
+            if (!b->bw || (b->kind != NVN_RB_SAMP && b->kind != NVN_RB_SAMPT && b->kind != NVN_RB_SAMPU && b->kind != NVN_RB_SAMPI)) continue;
+            if (ns == 8) { ok = 0; break; }
+            sids[ns++] = bind_sid(nvn_stage, b);
+        }
+        if (ok) {
+            if (g_bdc[nvn_stage].sh == shp && g_bdc[nvn_stage].rgen == rgen && g_bdc[nvn_stage].nsid == ns && (!ns || !memcmp(g_bdc[nvn_stage].sids, sids, (size_t)ns * sizeof *sids)))
+                return g_bdc[nvn_stage].need;
+            int need = 0;
+            os_unfair_lock_lock(&g_rmu);
+            for (int k_ = 0; k_ < ns && !need; k_++) {
+                int sid = sids[k_];
+                if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
+                    const samp_par *p = &g_sreg[sid]; int bn, bw; float k[4]; const uint8_t wrap[3] = {p->ws, p->wt, p->wr};
+                    need = nvn_border(p->border, wrap, p->reduction, &bn, &bw, k);
+                }
+            }
+            os_unfair_lock_unlock(&g_rmu);
+            g_bdc[nvn_stage].sh = shp; g_bdc[nvn_stage].agen = 0; g_bdc[nvn_stage].fgen = 0; g_bdc[nvn_stage].rgen = rgen; g_bdc[nvn_stage].need = need; g_bdc[nvn_stage].nsid = ns;
+            if (ns) memcpy(g_bdc[nvn_stage].sids, sids, (size_t)ns * sizeof *sids);
+            return need;
+        }
+    }
     int need = 0;
     os_unfair_lock_lock(&g_rmu);
     for (int i = 0; i < sh->rf.nb && !need; i++) {
@@ -383,9 +428,14 @@ static int border_need(NvShader *sh, int nvn_stage) {
         }
     }
     os_unfair_lock_unlock(&g_rmu);
+    if (memo) { g_bdc[nvn_stage].sh = shp; g_bdc[nvn_stage].agen = g_args_gen[nvn_stage]; g_bdc[nvn_stage].fgen = fgen; g_bdc[nvn_stage].rgen = rgen; g_bdc[nvn_stage].need = need; g_bdc[nvn_stage].nsid = -1; }
     return need;
 }
-static int prog_border(NvProg *pr) { __unsafe_unretained NvShader *vs = pr->sh[0], *fs = pr->sh[1]; return (vs && border_need(vs, vs->stage)) || border_need(fs, 1); }
+static inline int prog_border(NvProg *pr) {
+    if (__builtin_expect(!atomic_load_explicit(&g_border_any, memory_order_relaxed) && !border_keep_on(), 1)) return 0;
+    __unsafe_unretained NvShader *vs = pr->sh[0], *fs = pr->sh[1];
+    return (vs && border_need(vs, vs->stage)) || border_need(fs, 1);
+}
 // A table of handles in a game uniform buffer that a shader indexes (element k at off + 8k): as long as the last handle the buffer holds, and only its textures are made.
 // Rebuilt into a new buffer when the handles or IDs change (encoded commands hold the old one). Caller holds g_rmu.
 #define HTAB_SNAPS 64
@@ -525,8 +575,7 @@ static pthread_mutex_t g_cbs_mu = PTHREAD_MUTEX_INITIALIZER;
 static cbs_tally_ent *g_cbs_tally;
 static uint32_t g_cbs_tally_n, g_cbs_tally_cap;
 static uint64_t g_cbs_failures;
-static inline void cbs_note(NvShader *sh) {
-    if (sh->cbs_seen == g_cbs_serial) return;
+static __attribute__((noinline, cold)) void cbs_note_slow(__unsafe_unretained NvShader *sh) {
     sh->cbs_seen = g_cbs_serial; sh->cbs_runs++;
     if (g_cbs_n == g_cbs_cap) {
         g_cbs_cap = g_cbs_cap ? g_cbs_cap * 2 : 256;
@@ -534,6 +583,7 @@ static inline void cbs_note(NvShader *sh) {
     }
     cbs_ent *e = &g_cbs[g_cbs_n++]; memcpy(e->key, sh->key, CBS_KEY); e->runs = sh->cbs_runs;
 }
+static inline __attribute__((always_inline)) void cbs_note(__unsafe_unretained NvShader *sh) { if (__builtin_expect(sh->cbs_seen != g_cbs_serial, 0)) cbs_note_slow(sh); }
 static cbs_list *cbs_take(void) {
     cbs_list *l = malloc(sizeof *l + g_cbs_n * sizeof *g_cbs);
     if (l) {
@@ -618,6 +668,36 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
     }
     return gpu;
 }
+static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use);
+// The replay thread's last pool range per uniform slot (pc_get's entry, valid at its pool generation): another address in the same pool takes no lookup
+static struct { uint64_t addr, len, gen, gpu; void *mb; pc_ent pc; } g_cbm[NVN_RESOURCE_STAGES][16];
+static __attribute__((noinline)) int cb_gpu_addr_miss(int st, int reg, uint64_t addr, uint64_t len, uint64_t gen, int memo, void **mb, uint64_t *gpu) {
+    uint64_t mo;
+    if (!memo) return mtl_gpu_addr(addr, len, mb, &mo, gpu);
+    __typeof__(g_cbm[0][0]) *m = &g_cbm[st][reg];
+    if (!mtl_gpu_addr(addr, len, mb, &mo, gpu)) { m->addr = 0; m->pc.hi = 0; return 0; }
+    m->addr = addr; m->len = len; m->gen = gen; m->mb = *mb; m->gpu = *gpu;
+    const pc_ent *c = pc_get(addr, len); if (c && c->buf == (__bridge id<MTLBuffer>)*mb) m->pc = *c; else m->pc.hi = 0;
+    return 1;
+}
+static inline __attribute__((always_inline)) int cb_gpu_addr(int st, int reg, uint64_t addr, uint64_t len, uint64_t gen, void **mb, uint64_t *gpu) {
+    if (__builtin_expect((unsigned)st >= NVN_RESOURCE_STAGES || pc_tp() != g_pc_rep_tp, 0)) return cb_gpu_addr_miss(st, reg, addr, len, gen, 0, mb, gpu);
+    __typeof__(g_cbm[0][0]) *m = &g_cbm[st][reg];
+    if (m->addr == addr && m->len == len && m->gen == gen) { *mb = m->mb; *gpu = m->gpu; return 1; }
+    if (m->gen == gen && pc_ent_holds(&m->pc, addr, len)) {
+        *mb = (__bridge void *)m->pc.buf; *gpu = m->pc.gpu + (addr - m->pc.base);
+        m->addr = addr; m->len = len; m->mb = *mb; m->gpu = *gpu; return 1;
+    }
+    return cb_gpu_addr_miss(st, reg, addr, len, gen, 1, mb, gpu);
+}
+// cbuf_slot's answer for a slot bound at least as long as the shader reads it at fixed offsets, in a pool, with no deferred update over it; cbuf_slot's otherwise. pgen: pool_gen_cur()
+static __attribute__((noinline)) uint64_t cbuf_slot_u_slow(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) { return cbuf_slot(sh, nvn_stage, b, use); }
+static inline __attribute__((always_inline)) uint64_t cbuf_slot_u(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, uint64_t pgen, __unsafe_unretained id<MTLBuffer> *use) {
+    int reg = b->reg; const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL; void *mb; uint64_t gpu;
+    if (u && u->addr && __builtin_expect(ub_bound(u->size) >= 4u * b->fixw, 1) && cb_gpu_addr(nvn_stage, reg, u->addr, u->size ? u->size : 1, pgen, &mb, &gpu)
+        && (!g_nubd || !ubd_hits(u->addr, u->addr + cb_len(sh, reg, u->size)))) { *use = (__bridge id<MTLBuffer>)mb; return gpu; }
+    return cbuf_slot_u_slow(sh, nvn_stage, b, use);
+}
 static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) {   // *use is not retained: a pool's buffer, the zero bank or an arena block, each held by its table
     int reg = b->reg; const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL;
     void *mb; uint64_t mo, gpu;
@@ -650,15 +730,29 @@ static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const
     }
     return gpu;
 }
-// DMSH_CBSIZE_BANK: a computed-offset read past its slot's size rounded to 256 gives 0, as on Maxwell; 0 for an unbound slot
-static uint64_t cbsize_table_u(int nvn_stage, __unsafe_unretained id<MTLBuffer> *use) {
-    arena_at at = arena_take_u(16 * ((DMSH_CBSIZE_SLOTS + 3) / 4), use); uint32_t *d = (uint32_t *)(void *)at.cpu;
-    memset(d, 0, 16 * ((DMSH_CBSIZE_SLOTS + 3) / 4));
-    for (int r = 0; r < DMSH_CBSIZE_SLOTS; r++) {
+// DMSH_CBSIZE_BANK: a computed-offset read past its slot's size rounded to 256 gives 0, as on Maxwell; 0 for an unbound slot. A stage's last table (g_cbsc) serves
+// while its sizes stay (g_cbsize_gen) in the same arena (g_arena_epoch), or while its contents match
+enum { CBSIZE_WORDS = 4 * ((DMSH_CBSIZE_SLOTS + 3) / 4) };
+static struct { uint32_t d[CBSIZE_WORDS]; uint64_t gpu, epoch, sgen; __unsafe_unretained id<MTLBuffer> buf; } g_cbsc[NVN_RESOURCE_STAGES];
+static __attribute__((noinline)) uint64_t cbsize_table_slow(int nvn_stage, __unsafe_unretained id<MTLBuffer> *use) {
+    uint32_t d[CBSIZE_WORDS]; memset(d, 0, sizeof d);
+    int valid = (unsigned)nvn_stage < NVN_RESOURCE_STAGES;
+    if (valid) for (int r = 0; r < DMSH_CBSIZE_SLOTS; r++) {
         const p_bind_buf *u = &S.ubo[nvn_stage][r];
         if (u->addr) d[r] = u->size < 65536 ? (uint32_t)ub_bound(u->size) : 65536;
     }
+    if (valid && g_cbsc[nvn_stage].epoch == g_arena_epoch && g_cbsc[nvn_stage].gpu && !memcmp(g_cbsc[nvn_stage].d, d, sizeof d)) {
+        g_cbsc[nvn_stage].sgen = g_cbsize_gen[nvn_stage]; *use = g_cbsc[nvn_stage].buf; return g_cbsc[nvn_stage].gpu;
+    }
+    arena_at at = arena_take_u(sizeof d, use); memcpy(at.cpu, d, sizeof d);
+    if (valid) { memcpy(g_cbsc[nvn_stage].d, d, sizeof d); g_cbsc[nvn_stage].gpu = at.gpu; g_cbsc[nvn_stage].buf = *use; g_cbsc[nvn_stage].epoch = g_arena_epoch; g_cbsc[nvn_stage].sgen = g_cbsize_gen[nvn_stage]; }
     return at.gpu;
+}
+static inline __attribute__((always_inline)) uint64_t cbsize_table_u(int nvn_stage, __unsafe_unretained id<MTLBuffer> *use) {
+    if (__builtin_expect((unsigned)nvn_stage < NVN_RESOURCE_STAGES && g_cbsc[nvn_stage].epoch == g_arena_epoch && g_cbsc[nvn_stage].sgen == g_cbsize_gen[nvn_stage] && g_cbsc[nvn_stage].gpu, 1)) {
+        *use = g_cbsc[nvn_stage].buf; return g_cbsc[nvn_stage].gpu;
+    }
+    return cbsize_table_slow(nvn_stage, use);
 }
 // A storage buffer by address (SBUFU / SBUFQ) has no size: on the console reads past it reach mapped pages or 0. The translator bounds each access (MetalStorageBounds,
 // DMSH_SBLEN_BANK): out of it a load gives 0 and a store or atomic is dropped. buf nil: a dummy.
@@ -733,11 +827,101 @@ static void args_check_addresses(const nvn_refl *rf, const uint64_t *slots, size
         }
     }
 }
-static int encode_args(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_unretained NvShader *sh, int nvn_stage, int metal_vertex) {
+static __attribute__((noinline)) void ab_ix_build(__unsafe_unretained NvShader *sh) {
+    int n = 0, direct = 1, cbs_n = 0; uint16_t cb_mask = 0; uint8_t has_cbs = 0, cb_other = 0;
+    memset(sh->ab_cb_bix, 0xff, sizeof sh->ab_cb_bix); sh->ab_cbs_aid = 0xff;
+    for (int i = 0; i < sh->rf.nb && n <= (int)sizeof sh->ab_ix; i++) {
+        int k = sh->rf.b[i].kind;
+        if (k != NVN_RB_CBUF && k != NVN_RB_CBSIZE) continue;
+        if (n < (int)sizeof sh->ab_ix) sh->ab_ix[n] = (uint8_t)i;
+        n++;
+        if (k == NVN_RB_CBUF) {
+            int reg = sh->rf.b[i].reg;
+            if (reg >= 16) { cb_other = 1; direct = 0; continue; }
+            cb_mask |= (uint16_t)(1u << reg);
+            if (sh->ab_cb_bix[reg] == 0xff) sh->ab_cb_bix[reg] = (uint8_t)i; else direct = 0;
+        } else {
+            has_cbs = 1;
+            if (!cbs_n++ && sh->rf.b[i].aid < 255) sh->ab_cbs_aid = (uint8_t)sh->rf.b[i].aid; else direct = 0;
+        }
+    }
+    if (n > (int)sizeof sh->ab_ix) direct = 0;
+    sh->ab_cb_mask = cb_mask; sh->ab_has_cbsize = has_cbs; sh->ab_cb_other = cb_other; sh->ab_cb_direct = (uint8_t)direct;
+    sh->ab_np = n > (int)sizeof sh->ab_ix ? 0xff : (uint8_t)(n + 1);
+}
+// A current block (encode_args) whose uniform bindings changed: only the CBUF slots changed since it was written (g_ubo_sgen past ab_ugen: a bind, or a deferred update
+// over it) and the CBSIZE table when the sizes or the arena moved are written again, into a copy; with none of those, the block itself is bound again
+static __attribute__((noinline)) int encode_args_patch_cb(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_unretained NvShader *sh, int nvn_stage, int metal_vertex) {
+    uint64_t kept_ugen = sh->ab_ugen;
+    if (__builtin_expect(!sh->ab_np, 0)) ab_ix_build(sh);
+    int ix_ok = sh->ab_np != 0xff;
+    int cbs_dirty = !ix_ok || (sh->ab_has_cbsize && (sh->ab_cbs_gen != g_cbsize_gen[nvn_stage] || sh->ab_cbs_epoch != g_arena_epoch));
+    unsigned dirty_cb = ~0u;
+    if (__builtin_expect(ix_ok && !sh->ab_cb_other, 1)) {
+        dirty_cb = 0;
+        for (unsigned m = sh->ab_cb_mask; m; m &= m - 1) { int r = __builtin_ctz(m); if (g_ubo_sgen[nvn_stage][r] > kept_ugen) dirty_cb |= 1u << r; }
+        if (!dirty_cb && !cbs_dirty) {
+            bind_args(en, nvn_stage, metal_vertex, sh->ab_gpu, sh->rf.abi);
+            sh->ab_ugen = g_args_ugen[nvn_stage];
+            g_stat_args_reuse++;
+            return 1;
+        }
+    }
+    NSUInteger arg_len = sh->arg_len ? sh->arg_len : sh->ae.encodedLength;
+    __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(arg_len, &ab); size_t off = at.off;
+    uint64_t ab_gpu = at.gpu;   // cbuf_slot_u / cbsize_table_u below may take arena blocks too
+    uint64_t *p = (uint64_t *)(void *)at.cpu, pgen = pool_gen_cur();
+    memcpy(p, sh->ab_cpu, arg_len);
+    if (__builtin_expect(ix_ok && sh->ab_cb_direct, 1)) {
+        for (unsigned m = dirty_cb; m; m &= m - 1) {
+            const nvn_rbind *b = &sh->rf.b[sh->ab_cb_bix[__builtin_ctz(m)]];
+            __unsafe_unretained id<MTLBuffer> use;
+            p[b->aid] = cbuf_slot_u(sh, nvn_stage, b, pgen, &use);
+            za_check(p[b->aid], "argument block address slot", b->aid);
+        }
+        if (cbs_dirty && sh->ab_has_cbsize) {
+            __unsafe_unretained id<MTLBuffer> use;
+            p[sh->ab_cbs_aid] = cbsize_table_u(nvn_stage, &use);
+            za_check(p[sh->ab_cbs_aid], "argument block address slot", sh->ab_cbs_aid);
+        }
+    } else {
+        int cnt = ix_ok ? sh->ab_np - 1 : sh->rf.nb;
+        for (int j = 0; j < cnt; j++) {
+            const nvn_rbind *b = &sh->rf.b[ix_ok ? sh->ab_ix[j] : j];
+            __unsafe_unretained id<MTLBuffer> use;
+            if (b->kind == NVN_RB_CBUF) {
+                if (b->reg < 16 && (dirty_cb != ~0u ? !(dirty_cb >> b->reg & 1u) : g_ubo_sgen[nvn_stage][b->reg] <= kept_ugen)) continue;
+                p[b->aid] = cbuf_slot_u(sh, nvn_stage, b, pgen, &use);
+            } else if (b->kind == NVN_RB_CBSIZE && cbs_dirty) p[b->aid] = cbsize_table_u(nvn_stage, &use);
+            else continue;
+            za_check(p[b->aid], "argument block address slot", b->aid);
+        }
+    }
+    bind_args(en, nvn_stage, metal_vertex, ab_gpu, sh->rf.abi);
+    // the pass, base instance, pool and binding generations stay the copied block's
+    sh->ab_buf = ab; sh->ab_cpu = at.cpu; sh->ab_gpu = ab_gpu; sh->ab_off = off; sh->ab_ugen = g_args_ugen[nvn_stage];
+    sh->ab_cbs_gen = g_cbsize_gen[nvn_stage]; sh->ab_cbs_epoch = g_arena_epoch; g_args_wrote[nvn_stage] = g_args_seq;
+    g_stat_args_patch++;
+    return 1;
+}
+// The reuse checks inline (a draw binds each stage's arguments; most find their block current), the encode apart. Compute (stage 5) and a shader with fixed pointers
+// (gmem_discover) always take encode_args_, as does the pass dump
+static inline __attribute__((always_inline)) int encode_args(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_unretained NvShader *sh, int nvn_stage, int metal_vertex) {
     cbs_note(sh);
     za_shader((__bridge const void *)sh, sh->key[0] ? sh->key : "?");
     AP_B;
-    int r = encode_args_(en, sh, nvn_stage, metal_vertex);
+    int r;
+    if (__builtin_expect((unsigned)nvn_stage < NVN_RESOURCE_STAGES && nvn_stage != 5 && !sh->rf.ngptr && !passdump(), 1)) {
+        if (__builtin_expect(!sh->ae, 0)) { r = 1; goto out; }
+        args_sync_dirty();
+        if (__builtin_expect(sh->ab_gen == g_args_gen[nvn_stage] && sh->ab_pass == g_pass.serial && sh->ab_buf
+            && !(sh->rf.drv_read[0] && sh->ab_binst != g_draw_binst) && !((sh->rf.pool || sh->rf.htab) && sh->ab_pgen != g_psnap_gen), 1)) {
+            if (sh->ab_ugen == g_args_ugen[nvn_stage]) { bind_args(en, nvn_stage, metal_vertex, sh->ab_gpu, sh->rf.abi); g_stat_args_reuse++; r = 1; goto out; }
+            if (args_cbuf_only(sh)) { r = encode_args_patch_cb(en, sh, nvn_stage, metal_vertex); goto out; }
+        }
+    }
+    r = encode_args_(en, sh, nvn_stage, metal_vertex);
+out:
     AP_E(3);
     return r;
 }
@@ -753,25 +937,8 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
         g_stat_args_reuse++;
         return 1;
     }
+    if (reusable && args_cbuf_only(sh)) return encode_args_patch_cb(en, sh, nvn_stage, metal_vertex);
     NSUInteger arg_len = sh->arg_len ? sh->arg_len : sh->ae.encodedLength;
-    if (reusable && args_cbuf_only(sh)) {
-        __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(arg_len, &ab); size_t off = at.off;
-        uint64_t ab_gpu = at.gpu;
-        uint64_t *p = (uint64_t *)(void *)at.cpu;
-        memcpy(p, sh->ab_cpu, arg_len);
-        for (int i = 0; i < sh->rf.nb; i++) {
-            const nvn_rbind *b = &sh->rf.b[i];
-            __unsafe_unretained id<MTLBuffer> use;
-            if (b->kind == NVN_RB_CBUF) p[b->aid] = cbuf_slot(sh, nvn_stage, b, &use);
-            else if (b->kind == NVN_RB_CBSIZE) p[b->aid] = cbsize_table_u(nvn_stage, &use);
-            else continue;
-            za_check(p[b->aid], "argument block address slot", b->aid);
-        }
-        bind_args(en, nvn_stage, metal_vertex, ab_gpu, sh->rf.abi);
-        sh->ab_buf = ab; sh->ab_cpu = at.cpu; sh->ab_gpu = ab_gpu; sh->ab_off = off; sh->ab_ugen = g_args_ugen[nvn_stage]; g_args_wrote[nvn_stage] = g_args_seq;
-        g_stat_args_patch++;
-        return 1;
-    }
     int gmem_aid = -1; id<MTLBuffer> raw_map = nil; int gml_taken = 0;
     uint64_t slots[NVN_REFL_MAXARG]; memset(slots, 0, arg_len < sizeof slots ? arg_len : sizeof slots);
     #define USE(r, u) do { (void)(u); if (__builtin_expect(g_res_check_on, 0)) res_check((r), sh->key, reg); } while (0)
@@ -795,13 +962,14 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
         sblen = (uint32_t *)(void *)at.cpu; sblen_gpu = at.gpu;
         memset(sblen, 0, DMSH_SBLEN_SLOTS * 8u);
     }
+    uint64_t pgen = pool_gen_cur();
     os_unfair_lock_lock(&g_rmu);   // the game thread grows and rewrites the registration tables
     for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i];
         int reg = b->reg, aid = b->aid;
         if (b->kind == NVN_RB_CBUF) {
             const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL;
-            __unsafe_unretained id<MTLBuffer> use; slots[aid] = cbuf_slot(sh, nvn_stage, b, &use);
+            __unsafe_unretained id<MTLBuffer> use; slots[aid] = cbuf_slot_u(sh, nvn_stage, b, pgen, &use);
             USE(use, MTLResourceUsageRead);
             void *mb; uint64_t mo, g_;
             if (bl && u && u->addr && mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &g_)) {
@@ -1151,7 +1319,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
     if (gmem_aid >= 0) gmem_slot_note((uint64_t *)(void *)at.cpu + gmem_aid, gml_taken ? (__bridge void *)g_gml_last : NULL);
     bind_args(en, nvn_stage, metal_vertex, at.gpu, sh->rf.abi);
     sh->ab_buf = ab; sh->ab_cpu = at.cpu; sh->ab_gpu = at.gpu; sh->ab_off = off; sh->ab_pass = g_pass.serial; sh->ab_binst = g_draw_binst; sh->ab_pgen = g_psnap_gen;
-    sh->ab_gen = g_args_gen[nvn_stage]; sh->ab_ugen = g_args_ugen[nvn_stage]; g_args_wrote[nvn_stage] = g_args_seq;
+    sh->ab_gen = g_args_gen[nvn_stage]; sh->ab_ugen = g_args_ugen[nvn_stage]; sh->ab_cbs_gen = g_cbsize_gen[nvn_stage]; sh->ab_cbs_epoch = g_arena_epoch; g_args_wrote[nvn_stage] = g_args_seq;
     g_stat_args_enc++;
     return 1;
 }

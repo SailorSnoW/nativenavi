@@ -46,6 +46,12 @@ static uint64_t g_args_ubd_ugen[NVN_RESOURCE_STAGES], g_ubo_sgen[NVN_RESOURCE_ST
 static inline void args_dirty(int st) { g_args_gen[st] = ++g_args_seq; }
 static inline void args_dirty_ubo_reg(int st, int reg) { uint64_t seq = ++g_args_seq; g_args_ugen[st] = seq; g_ubo_sgen[st][reg] = seq; }
 static inline void args_dirty_all(void) { for (int st = 0; st < NVN_RESOURCE_STAGES; st++) { args_dirty(st); g_args_ubd_ugen[st] = g_args_seq; } }
+// g_cbsize_gen: moves when a stage's uniform slot changes its bound size or is bound or unbound (cbsize_table_u); g_vattr_gen / g_vstream_gen: S.attr / S.stream changed.
+// g_vbuf_unaligned_mask: bit s, stream s has bytes at an address not 4-byte aligned; bit 16, not known (vbuf_prepare scans again)
+static uint64_t g_cbsize_gen[NVN_RESOURCE_STAGES] = {1, 2, 3, 4, 5, 6};
+static uint64_t g_vattr_gen = 1, g_vstream_gen = 1;
+static uint32_t g_vbuf_unaligned_mask = 0x10000u;
+static inline void cbsize_dirty_all(void) { for (int st = 0; st < NVN_RESOURCE_STAGES; st++) g_cbsize_gen[st]++; }
 static inline int args_changed(int st) { return g_args_gen[st] > g_args_wrote[st] || g_args_ugen[st] > g_args_wrote[st]; }
 // The uniform slots a deferred update overlaps read a shadow from now on: their stages' blocks are patched (encode_args_), and the slots marked for ubd_conflict_ubo
 static void ubd_dirty(uint64_t lo, uint64_t hi) {
@@ -134,37 +140,78 @@ static int vstream_last(int st, const p_draw *dw, const p_draw_idx *di, uint64_t
     *last = (uint64_t)dw->first + (uint64_t)dw->count - 1;
     return 1;
 }
-static void vbuf_need(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {
-    memset(g_vbuf_need, 0, sizeof g_vbuf_need);
+// The streams g_vbuf_need holds a size for (only those are cleared at the next draw); → the streams the inputs read, as vs_streams
+static unsigned g_vbuf_need_mask;
+static unsigned vbuf_need(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {
+    for (unsigned m = g_vbuf_need_mask; m; m &= m - 1) g_vbuf_need[__builtin_ctz(m)] = 0;
+    g_vbuf_need_mask = 0; unsigned used = 0;
     for (int v = 0; rf && v < rf->nv; v++) {
         int a = rf->v[v].nvn;
         if (a >= 32 || a >= S.nattr || !S.attr[a].fmt) continue;
         int st = S.attr[a].stream, eb = vattr_bytes(S.attr[a].fmt); uint64_t last;
+        if (st < 16) used |= 1u << st;
         if (st >= 16 || !eb || !S.vbuf[st].address || !vstream_last(st, dw, di, &last)) continue;
         uint64_t end = last * S.stream[st].stride + S.attr[a].offset + (uint64_t)eb;
-        if (end > S.vbuf[st].size && end > g_vbuf_need[st]) g_vbuf_need[st] = end;
+        if (end > S.vbuf[st].size && end > g_vbuf_need[st]) { g_vbuf_need[st] = end; g_vbuf_need_mask |= 1u << st; }
     }
+    return used;
 }
-static void vbuf_prepare(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {   // NULL dw / di: no bounds
-    static uint64_t sub, gen, sparse;
-    uint64_t pool_gen = pool_gen_cur(), sparse_gen = nvn_sparse_gen();
-    if (sub != g_sub_serial || gen != pool_gen || sparse != sparse_gen) nvn_hm_clear(&g_vbuf_unaligned, free);
-    vbuf_need(rf, dw, di);
-    for (int s = 0; s < 16; s++) {
-        if (!((S.vbuf[s].address & 3) && S.vbuf[s].size) && !g_vbuf_need[s]) continue;
-        static int once;
-        if (g_vbuf_need[s] && !once++) MLOG("a draw reads %llu bytes of vertex stream %d, bound with %llu: bound as a copy with zeros past the bound range, as Maxwell's fetch reads them", (unsigned long long)g_vbuf_need[s], s, (unsigned long long)S.vbuf[s].size);
-        vbuf_unaligned(S.vbuf[s].address, S.vbuf[s].size, g_vbuf_need[s], 1);
-    }
-    sub = g_sub_serial; gen = pool_gen; sparse = sparse_gen;
-}
-static unsigned vs_streams(const nvn_refl *rf) {
+// The replay thread's last answer, for a shader's inputs at a vertex attribute state (g_vattr_gen); an NvShader lives as long as the shader cache
+static const nvn_refl *g_vss_rf; static uint64_t g_vss_vgen; static unsigned g_vss_m;
+static __attribute__((noinline)) unsigned vs_streams_slow(const nvn_refl *rf) {
     unsigned m = 0;
     for (int v = 0; rf && v < rf->nv; v++) {
         int a = rf->v[v].nvn;
         if (a < 32 && a < S.nattr && S.attr[a].fmt && S.attr[a].stream < 16) m |= 1u << S.attr[a].stream;
     }
+    if (pc_tp() == g_pc_rep_tp) { g_vss_rf = rf; g_vss_vgen = g_vattr_gen; g_vss_m = m; }
     return m;
+}
+static inline unsigned vs_streams(const nvn_refl *rf) {
+    if (__builtin_expect(pc_tp() == g_pc_rep_tp && rf == g_vss_rf && g_vattr_gen == g_vss_vgen, 1)) return g_vss_m;
+    return vs_streams_slow(rf);
+}
+// streams whose last element an indexed draw tells (vstream_last: stride 0 or per instance)
+static inline unsigned vstream_cd_mask(void) {
+    static uint64_t last_gen; static unsigned last_m;
+    if (__builtin_expect(g_vstream_gen == last_gen, 1)) return last_m;
+    unsigned m = 0;
+    for (int st = 0; st < 16; st++) if (!S.stream[st].stride || S.stream[st].divisor) m |= 1u << st;
+    last_gen = g_vstream_gen; last_m = m;
+    return m;
+}
+static __attribute__((noinline)) void vbuf_prepare_slow(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {
+    static uint64_t sub, gen, sparse;
+    int memo = pc_tp() == g_pc_rep_tp;
+    if (memo && (g_vbuf_unaligned_mask & 0x10000u)) {
+        uint32_t um = 0;
+        for (int s = 0; s < 16; s++) if ((S.vbuf[s].address & 3) && S.vbuf[s].size) um |= 1u << s;
+        g_vbuf_unaligned_mask = um;
+    }
+    uint64_t pool_gen = pool_gen_cur(), sparse_gen = nvn_sparse_gen();
+    if (g_vbuf_unaligned.n && (sub != g_sub_serial || gen != pool_gen || sparse != sparse_gen)) nvn_hm_clear(&g_vbuf_unaligned, free);
+    sub = g_sub_serial; gen = pool_gen; sparse = sparse_gen;
+    unsigned used;
+    if (memo && di && !dw && !g_vbuf_need_mask) {
+        used = vs_streams(rf);
+        if (used & vstream_cd_mask()) used = vbuf_need(rf, dw, di);
+    } else used = vbuf_need(rf, dw, di);
+    unsigned look = (rf ? used : 0xffffu) | g_vbuf_need_mask;   // a stream no input reads is not bound (bind_vbufs): its alignment does not matter
+    for (unsigned m = look; m; m &= m - 1) {
+        int s = __builtin_ctz(m);
+        if (!((S.vbuf[s].address & 3) && S.vbuf[s].size) && !g_vbuf_need[s]) continue;
+        static int once;
+        if (g_vbuf_need[s] && !once++) MLOG("a draw reads %llu bytes of vertex stream %d, bound with %llu: bound as a copy with zeros past the bound range, as Maxwell's fetch reads them", (unsigned long long)g_vbuf_need[s], s, (unsigned long long)S.vbuf[s].size);
+        vbuf_unaligned(S.vbuf[s].address, S.vbuf[s].size, g_vbuf_need[s], 1);
+    }
+}
+// NULL dw / di: no bounds. An indexed draw reading no stream it can bound, all of them aligned, has nothing to prepare
+static inline __attribute__((always_inline)) void vbuf_prepare(const nvn_refl *rf, const p_draw *dw, const p_draw_idx *di) {
+    if (__builtin_expect(pc_tp() == g_pc_rep_tp && !g_vbuf_unaligned.n && !g_vbuf_need_mask && !(g_vbuf_unaligned_mask & 0x10000u) && di && !dw, 1)) {
+        unsigned used = vs_streams(rf), look = rf ? used : 0xffffu;
+        if (__builtin_expect(!(used & vstream_cd_mask()) && !(g_vbuf_unaligned_mask & look), 1)) return;
+    }
+    vbuf_prepare_slow(rf, dw, di);
 }
 // Slot 30: zeros at offset 0, and at 16 an absent attribute's (0, 0, 0, 1.0) in register bits, as NVN gives it (ZERO_ATTR)
 static id<MTLBuffer> vertex_constants(void) {
@@ -172,40 +219,95 @@ static id<MTLBuffer> vertex_constants(void) {
     if (!b) { b = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared]; res_add(b); ((uint32_t *)b.contents)[7] = 0x3f800000; }
     return b;
 }
+// The replay thread's pool ranges (pc_get's entries, valid at their pool generation): per vertex stream with its last address (bind_vbufs, pull_layout_fill), the last
+// ranges vertex streams were found in, and the index buffers' (draw_). A stream or buffer elsewhere in a pool already found takes no lookup
+static struct { uint64_t addr, size, gpu, gen; pc_ent pc; } g_vbm[16];
+enum { VBP_N = 8, IBM_N = 8 };
+static struct { uint64_t gen; pc_ent pc; } g_vbp[VBP_N], g_ibm[IBM_N];
+static inline int pc_ent_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return addr >= c->lo && addr < c->hi && len <= UINT64_MAX - addr && pc_holds(c, addr, len); }
+static inline int vbp_lookup(uint64_t gen, uint64_t addr, uint64_t size, pc_ent *out, uint64_t *gpu) {
+    for (int i = 0; i < VBP_N; i++) {
+        if (g_vbp[i].gen != gen || !pc_ent_holds(&g_vbp[i].pc, addr, size)) continue;
+        *out = g_vbp[i].pc; *gpu = g_vbp[i].pc.gpu + (addr - g_vbp[i].pc.base);
+        if (i > 0) { __typeof__(g_vbp[0]) t = g_vbp[i]; memmove(&g_vbp[1], &g_vbp[0], (size_t)i * sizeof g_vbp[0]); g_vbp[0] = t; }
+        return 1;
+    }
+    return 0;
+}
+static inline void vbp_insert(uint64_t gen, const pc_ent *c) {
+    int i = 0;
+    while (i < VBP_N - 1 && !(g_vbp[i].gen == gen && g_vbp[i].pc.lo == c->lo && g_vbp[i].pc.hi == c->hi)) i++;
+    memmove(&g_vbp[1], &g_vbp[0], (size_t)i * sizeof g_vbp[0]);
+    g_vbp[0].gen = gen; g_vbp[0].pc = *c;
+}
+static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t len, uint64_t gen, int memo, uint64_t *gpu, uint64_t *rem) {
+    void *mb; uint64_t mo, blen = 0;
+    if (!mtl_gpu_addr_len(addr, len, &mb, &mo, gpu, &blen)) return 0;
+    if (memo) {
+        const pc_ent *c = pc_get(addr, len);
+        if (c && c->buf == (__bridge id<MTLBuffer>)mb) { memmove(&g_ibm[1], &g_ibm[0], (IBM_N - 1) * sizeof g_ibm[0]); g_ibm[0].gen = gen; g_ibm[0].pc = *c; }
+    }
+    if (rem) *rem = blen - mo;
+    return 1;
+}
+// an index buffer's GPU address and the bytes its buffer holds from there (mtl_gpu_addr_len)
+static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
+    if (__builtin_expect(pc_tp() != g_pc_rep_tp, 0)) return ib_gpu_addr_miss(addr, len, 0, 0, gpu, rem);
+    uint64_t gen = pool_gen_cur();
+    for (int i = 0; i < IBM_N; i++) {
+        if (g_ibm[i].gen != gen || !pc_ent_holds(&g_ibm[i].pc, addr, len)) continue;
+        uint64_t mo = addr - g_ibm[i].pc.base; *gpu = g_ibm[i].pc.gpu + mo; if (rem) *rem = g_ibm[i].pc.blen - mo;
+        if (i > 0) { __typeof__(g_ibm[0]) t = g_ibm[i]; memmove(&g_ibm[1], &g_ibm[0], (size_t)i * sizeof g_ibm[0]); g_ibm[0] = t; }
+        return 1;
+    }
+    return ib_gpu_addr_miss(addr, len, gen, 1, gpu, rem);
+}
+// a vertex stream's GPU address through g_vbm / g_vbp before a lookup; 0 when the address is in no pool. rng: on the replay thread, with the table cache on;
+// st: bind_vbufs, which counts its lookups
+static inline int vbm_gpu(int s, uint64_t addr, uint64_t size, uint64_t gen, int rng, int st, uint64_t *gpu) {
+    __typeof__(g_vbm[0]) *m = &g_vbm[s];
+    if (g_vbuf_cache && m->addr == addr && m->size == size && m->gen == gen) { *gpu = m->gpu; g_vbuf_reuse += st; return 1; }
+    if (rng && m->gen == gen && pc_ent_holds(&m->pc, addr, size)) { *gpu = m->pc.gpu + (addr - m->pc.base); m->addr = addr; m->size = size; m->gpu = *gpu; g_vbuf_reuse += st; return 1; }
+    if (rng && vbp_lookup(gen, addr, size, &m->pc, gpu)) { m->addr = addr; m->size = size; m->gpu = *gpu; m->gen = gen; g_vbuf_reuse += st; return 1; }
+    void *mb; uint64_t mo; g_vbuf_resolve += st;
+    if (!mtl_gpu_addr(addr, size, &mb, &mo, gpu)) { m->addr = 0; m->pc.hi = 0; return 0; }
+    m->addr = addr; m->size = size; m->gpu = *gpu; m->gen = gen;
+    if (rng) { const pc_ent *c = pc_get(addr, size); if (c && c->buf == (__bridge id<MTLBuffer>)mb) { m->pc = *c; vbp_insert(gen, c); } else m->pc.hi = 0; }
+    return 1;
+}
 // A slot with an address in no pool would keep an earlier draw's buffer, so the caller skips the draw; address 0 reads the zero buffer (ZERO_ATTR).
+static uint64_t g_vbuf_clean_pgen;
 static int bind_vbufs(id<MTL4RenderCommandEncoder> en, const nvn_refl *rf) {
-    // apart from the table cache, which vconv_bind may overwrite
-    static struct { uint64_t addr, gpu, gen; } cache[16];
+    static uint64_t zero_gpu;
     uint64_t gen = pool_gen_cur();
     unsigned used = vs_streams(rf); int bad = -1;
     // only the streams the shader's inputs read, which the pipeline's vertex descriptor names (pso_desc); every bound one with no shader
     unsigned want = rf ? used : 0xffffu;
-    for (int s = 0; s < 16; s++) {
+    int rng = g_vbuf_cache && pc_tp() == g_pc_rep_tp;
+    if (__builtin_expect(gen != g_vbuf_clean_pgen, 0)) { g_vbuf_dirty = 0xffffu; g_vbuf_clean_pgen = gen; }
+    // a stream bound at its address whose slot nothing wrote since is bound already, unless a stream takes a copy (vbuf_unaligned)
+    unsigned wm = rng && !g_vbuf_need_mask && !(g_vbuf_unaligned_mask & (0x10000u | want)) ? want & g_vbuf_dirty : want;
+    for (; wm; wm &= wm - 1) {
+        int s = __builtin_ctz(wm);
         uint64_t addr = S.vbuf[s].address, gpu;
-        if (!addr || !(want >> s & 1)) continue;
+        if (!addr) { if (rng) g_vbuf_dirty &= ~(1u << s); continue; }
         if (((addr & 3) && S.vbuf[s].size) || g_vbuf_need[s]) {
             uint64_t c = vbuf_unaligned(addr, S.vbuf[s].size, g_vbuf_need[s], 0);
-            if (c) {
-                cache[s].addr = 0;
-                enc_r_vbuf(en, VB_SLOT(s), c);
+            if (c) {   // per submission: the slot stays dirty
+                g_vbm[s].addr = 0;
+                enc_r_vbuf_vb(en, VB_SLOT(s), c);
                 continue;
             }
         }
-        if (g_vbuf_cache && cache[s].addr == addr && cache[s].gen == gen) { gpu = cache[s].gpu; g_vbuf_reuse++; }
-        else {
-            void *mb; uint64_t mo; g_vbuf_resolve++;
-            if (!mtl_gpu_addr(addr, S.vbuf[s].size ? S.vbuf[s].size : 1, &mb, &mo, &gpu)) {
-                cache[s].addr = 0;
-                if (bad < 0 && used >> s & 1) bad = s;
-                continue;
-            }
-            cache[s].addr = addr; cache[s].gpu = gpu; cache[s].gen = gen;
+        if (!vbm_gpu(s, addr, S.vbuf[s].size ? S.vbuf[s].size : 1, gen, rng, 1, &gpu)) {
+            if (bad < 0 && used >> s & 1) bad = s;
+            continue;
         }
-        enc_r_vbuf(en, VB_SLOT(s), gpu);
+        enc_r_vbuf_vb(en, VB_SLOT(s), gpu);
+        if (rng) g_vbuf_dirty &= ~(1u << s);
     }
-    static uint64_t zero_gpu;
     if (!zero_gpu) zero_gpu = vertex_constants().gpuAddress;
-    enc_r_vbuf(en, 30, zero_gpu);
+    enc_r_vbuf_vb(en, 30, zero_gpu);
     return bad;
 }
 enum { PULL_SLOT = 16 };   // = dmsh_pull.py SLOT
@@ -213,35 +315,43 @@ typedef struct { uint64_t base; uint32_t stride, divisor; } pull_stream;
 typedef struct { pull_stream s[16]; uint32_t attr[32]; } pull_layout;
 _Static_assert(sizeof(pull_layout) == 384, "dmsh_pull.metal dm_vlayout");
 static void pull_layout_fill(pull_layout *Lp, const nvn_refl *rf) {
-    pull_layout L;
-    memset(&L, 0, sizeof L);
+    memset(Lp->s, 0, sizeof Lp->s);
     uint32_t lo[16] = {0};
+    uint64_t gen = pool_gen_cur();
+    int rng = g_vbuf_cache && pc_tp() == g_pc_rep_tp;
     unsigned want = rf ? vs_streams(rf) : 0xffffu;   // as bind_vbufs
-    for (int st = 0; st < 16; st++) {
-        uint64_t addr = S.vbuf[st].address, gpu; void *mb; uint64_t mo;
-        if (!addr || !(want >> st & 1)) continue;
+    uint32_t nz = 0, any_lo = 0, bad = 0;
+    for (unsigned wm = want; wm; wm &= wm - 1) {
+        int st = __builtin_ctz(wm);
+        uint64_t addr = S.vbuf[st].address, gpu;
+        if (!addr) continue;
         if (!g_vbuf_need[st] || !(gpu = vbuf_unaligned(addr, S.vbuf[st].size, g_vbuf_need[st], 0)))
-            if (!mtl_gpu_addr(addr, S.vbuf[st].size ? S.vbuf[st].size : 1, &mb, &mo, &gpu)) continue;
-        L.s[st].base = gpu & ~3ull; lo[st] = (uint32_t)(gpu & 3);
-        L.s[st].stride = S.stream[st].stride; L.s[st].divisor = S.stream[st].divisor;
+            if (!vbm_gpu(st, addr, S.vbuf[st].size ? S.vbuf[st].size : 1, gen, rng, 0, &gpu)) { bad |= 1u << st; continue; }
+        Lp->s[st].base = gpu & ~3ull; lo[st] = (uint32_t)(gpu & 3); any_lo |= lo[st]; nz |= 1u << st;
+        Lp->s[st].stride = S.stream[st].stride; Lp->s[st].divisor = S.stream[st].divisor;
     }
+    // the attribute words follow the attribute state, the streams found and those read, when no stream sits off a word
+    static struct { uint64_t vgen; uint32_t nz, want, attr[32]; } ac[4]; static unsigned ac_next;
+    int can_cache = !any_lo && !bad && pc_tp() == g_pc_rep_tp;
+    if (__builtin_expect(can_cache, 1))
+        for (int i = 0; i < 4; i++) if (ac[i].vgen == g_vattr_gen && ac[i].nz == nz && ac[i].want == want) { memcpy(Lp->attr, ac[i].attr, sizeof Lp->attr); return; }
+    memset(Lp->attr, 0, sizeof Lp->attr);
     for (int a = 0; a < 32 && a < S.nattr; a++) {
         va_st v = S.attr[a];
         if (!v.fmt) continue;   // absent: dm_fetch gives (0, 0, 0, 1.0); a stream without a buffer keeps its word and reads zeros
         if (v.stream < 16) {
             if (!(want >> v.stream & 1)) continue;
-            if (!L.s[v.stream].base && S.vbuf[v.stream].address) RED_ONCE(159, "vertex stream %d's buffer %#llx is in no memory pool; its attributes read zeros", v.stream, (unsigned long long)S.vbuf[v.stream].address);
+            if (!(nz >> v.stream & 1) && S.vbuf[v.stream].address) RED_ONCE(159, "vertex stream %d's buffer %#llx is in no memory pool; its attributes read zeros", v.stream, (unsigned long long)S.vbuf[v.stream].address);
             v.offset += lo[v.stream];
         }
-        memcpy(&L.attr[a], &v, 4);
+        memcpy(&Lp->attr[a], &v, 4);
     }
-    *Lp = L;
+    if (can_cache) { unsigned i = ac_next++ & 3u; ac[i].vgen = g_vattr_gen; ac[i].nz = nz; ac[i].want = want; memcpy(ac[i].attr, Lp->attr, sizeof Lp->attr); }
 }
 static void pull_bind(id<MTL4RenderCommandEncoder> en, const nvn_refl *rf) {
-    pull_layout L; pull_layout_fill(&L, rf);
-    id<MTLBuffer> ab; size_t off = arena_alloc(sizeof L, &ab);
-    memcpy((uint8_t *)ab.contents + off, &L, sizeof L);
-    enc_r_vbuf(en, PULL_SLOT, ab.gpuAddress + off);
+    __unsafe_unretained id<MTLBuffer> ab; arena_at at = arena_take_u(sizeof(pull_layout), &ab); (void)ab;
+    pull_layout_fill((pull_layout *)(void *)at.cpu, rf);
+    enc_r_vbuf(en, PULL_SLOT, at.gpu);
 }
 static void bare_dims(NSUInteger *w, NSUInteger *h) {
     double x1 = S.has_vp ? MAX(S.vp[0][0], S.vp[0][0] + S.vp[0][2]) : R.has_sc ? (double)R.sc.x + R.sc.w : 1;
@@ -301,24 +411,31 @@ static void swrite_note(NvProg *pr) {
     if (g_pass_swrite) { g_vbuf_write_epoch++; return; }
     if (prog_swrites(pr)) { g_pass_swrite = 1; g_vbuf_write_epoch++; }
 }
-static void udc_note_draw(NvProg *pr, uint32_t raster_mask) {
+static __attribute__((noinline)) void udc_note_draw_slow(NvProg *pr, uint32_t raster_mask, int pd) {
     int image_write = pr && pr->c_iw ? pr->c_iw - 1 : 0;
-    __unsafe_unretained NvShader *fs = pr ? pr->sh[1] : nil;
-    uint32_t shader_color_mask = fs ? (fs->rf.color_known ? fs->rf.color_mask : UINT32_MAX) : 0;
     // bindless shaders need not use the bound slots: any writable image or storage pointer may alias an attachment
-    if (pr && !pr->c_iw) for (int st = 0; st < 6; st++) {
-        __unsafe_unretained NvShader *sh = pr->sh[st];
-        if (!sh) continue;
-        for (int i = 0; i < sh->rf.nb; i++) {
-            const nvn_rbind *b = &sh->rf.b[i];
-            if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM)) { image_write = 1; break; }
+    if (pr && !pr->c_iw) {
+        for (int st = 0; st < 6 && !image_write; st++) {
+            __unsafe_unretained NvShader *sh = pr->sh[st];
+            if (!sh) continue;
+            for (int i = 0; i < sh->rf.nb; i++) {
+                const nvn_rbind *b = &sh->rf.b[i];
+                if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM)) { image_write = 1; break; }
+            }
         }
-        if (image_write) break;
+        pr->c_iw = (int8_t)(image_write + 1);
     }
-    if (pr && !pr->c_iw) pr->c_iw = (int8_t)(image_write + 1);
-    if (R.has_rt) for (int i = 1; i < R.rt.n && i < 8; i++)   // a slot attached twice (left unattached) really written: the writes are lost
-        if ((shader_color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf) && rt_dup_slot(&R.rt, i))
-            RED_ONCE(79, "color slot %d holds the same texture as an earlier slot (ser=%llu) and this draw writes it (mask %#x): these writes are lost", i, (unsigned long long)R.rt.color[i]->serial, (S.chmask.mask >> (4 * i)) & 0xf);
+    if (R.has_rt && g_sd_dup_mask) {   // a slot attached twice (left unattached) really written: the writes are lost
+        __unsafe_unretained NvShader *fs = pr ? pr->sh[1] : nil;
+        uint32_t shader_color_mask = fs ? (fs->rf.color_known ? fs->rf.color_mask : UINT32_MAX) : 0;
+        for (int i = 1; i < R.rt.n && i < 8; i++)
+            if ((shader_color_mask >> i & 1) && ((S.chmask.mask >> (4 * i)) & 0xf) && rt_dup_slot(&R.rt, i))
+                RED_ONCE(79, "color slot %d holds the same texture as an earlier slot (ser=%llu) and this draw writes it (mask %#x): these writes are lost", i, (unsigned long long)R.rt.color[i]->serial, (S.chmask.mask >> (4 * i)) & 0xf);
+    }
+    // the stores and the pass dump's reasons (wwhy) change only where something is pending
+    uint32_t want = (raster_mask & 0xffu) | (image_write ? 1u << 10 : 0) | (S.ds.dw ? 1u << 8 : 0) | (S.ds.st ? 1u << 9 : 0);
+    if (!pd && !(want & g_sd_pend)) return;
+    uint32_t pend = 0;
     for (int i = 0; i < g_nsd; i++) {
         sd_att *t = &g_sd[i];
         int color_write = t->depth == 0 && t->idx >= 0 && (raster_mask >> t->idx & 1);
@@ -330,7 +447,19 @@ static void udc_note_draw(NvProg *pr, uint32_t raster_mask) {
         else if (t->depth == 2 && S.ds.st && (S.st_wmask[0] || S.st_wmask[1])
                 && (S.ds.fail_f != NVN_STENCIL_OP_KEEP || S.ds.zfail_f != NVN_STENCIL_OP_KEEP || S.ds.zpass_f != NVN_STENCIL_OP_KEEP
                     || S.ds.fail_b != NVN_STENCIL_OP_KEEP || S.ds.zfail_b != NVN_STENCIL_OP_KEEP || S.ds.zpass_b != NVN_STENCIL_OP_KEEP)) { t->wrote = 1; t->wwhy = 5; }
+        if (t->depth == 0 && t->idx >= 0 && (!t->wrote || !t->rast)) pend |= 1u << t->idx;
+        else if (t->depth == 1 && !t->wrote) pend |= 1u << 8;
+        else if (t->depth == 2 && !t->wrote) pend |= 1u << 9;
+        if (!t->img || !t->wrote) pend |= 1u << 10;
     }
+    g_sd_pend = pend;
+}
+static inline __attribute__((always_inline)) void udc_note_draw(NvProg *pr, uint32_t raster_mask) {
+    if (__builtin_expect(!g_sd_dup_mask && pr && pr->c_iw == 1, 1)) {
+        uint32_t want = (raster_mask & 0xffu) | (S.ds.dw ? 1u << 8 : 0) | (S.ds.st ? 1u << 9 : 0);
+        if (__builtin_expect(!(want & g_sd_pend), 1) && !passdump()) return;
+    }
+    udc_note_draw_slow(pr, raster_mask, passdump());
 }
 // NVN's BindProgram binds per stage: the other stages stay. Mixed stages make a composite prog_t carrying only a serial; task / mesh bits 0x40, 0x80 are stages 3 and 4.
 static inline int gfx_stage_bits(int stages) { return (stages & 0x1f) | (stages & 0x40 ? 8 : 0) | (stages & 0x80 ? 16 : 0); }
@@ -375,16 +504,25 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
 static void prog_resolve(void) {
     const prog_t *np = bind_stages(NULL, 0);
     if (np == S.prog) return;
-    S.prog = np; g_pso_dirty = 1;
+    S.prog = np; PSO_DIRTY_PROG();
     static unsigned n;
     if (!n++ || !(n & (n - 1))) MLOG("combined program taken again after a state restore: its ring slot had been reused (%u times so far)", n);
+}
+// Every write of S or R but a state op's (a restore, a reset, a queue's state taken) leaves no memo of the draws' standing: their generations all move, their masks
+// say unknown
+static inline void state_restore_caches(void) {
+    args_dirty_all(); cbsize_dirty_all(); fbc_gen_bump();
+    g_ed_dirty = ED_ALL_DYN;
+    g_vattr_gen++; g_vstream_gen++;
+    g_vbuf_unaligned_mask = 0x10000u; g_vbuf_dirty = 0xffffu; g_vbuf_ubd_clean = 0;
+    g_pso_st_sgen++; g_mpso_sgen++;
 }
 static int g_state_inited;
 static void state_reset(void) {
     g_rc_skip=0;
     g_state_inited = 1;
     memset(&S, 0, sizeof S);
-    g_pso_dirty = g_dss_dirty = 1; fbc_gen_bump(); g_vbuf_ubd_clean = 0;
+    g_pso_dirty = g_dss_dirty = 1; state_restore_caches();
     for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
     S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
     S.poly = (poly_st){NVN_FACE_NONE, NVN_FRONT_FACE_CCW, NVN_POLYGON_MODE_FILL, 0};
@@ -470,7 +608,7 @@ void mtl_queue_activate(uint64_t serial) {   // caller holds the submission lock
         q->serial = serial; q->next = g_queue_states; g_queue_states = q;
         state_reset(); memset(&R, 0, sizeof R);
     }
-    g_active_queue = q; g_pso_dirty = g_dss_dirty = 1; args_dirty_all(); fbc_gen_bump(); g_vbuf_ubd_clean = 0;
+    g_active_queue = q; g_pso_dirty = g_dss_dirty = 1; state_restore_caches();
 }
 void mtl_queue_forget(uint64_t serial) {   // caller holds the submission lock
     queue_state **p = &g_queue_states;
@@ -480,7 +618,6 @@ void mtl_queue_forget(uint64_t serial) {   // caller holds the submission lock
     if (g_active_queue == q) {
         g_active_queue = NULL;
         state_reset(); memset(&R, 0, sizeof R);
-        args_dirty_all(); fbc_gen_bump(); g_vbuf_ubd_clean = 0;
     }
     for(int i=0;i<6;i++) if(q->programs[i].serial) mtl_prog_unpin(&q->programs[i]);
     for(int i=0;i<9;i++) mtl_tex_unpin(q->rt_pins[i]);
@@ -498,7 +635,7 @@ void mtl_prog_forget(const prog_t *p) {   // caller holds the submission lock
     const prog_t *prog = S.prog, *cprog = S.cprog;
     int active = prog_unbind(&S, p) > 0, inactive = 0;
     if (active) S.prog = bind_stages(NULL, 0);
-    if (S.prog != prog || S.cprog != cprog) { g_pso_dirty = 1; args_dirty_all(); }
+    if (S.prog != prog || S.cprog != cprog) { PSO_DIRTY(); args_dirty_all(); }
     for (queue_state *q = g_queue_states; q; q = q->next) if (q != g_active_queue && prog_unbind(&q->s, p)) inactive++;
     if (active || inactive) {
         static unsigned n;

@@ -68,7 +68,7 @@ static inline void fbc_gen_bump(void) { atomic_fetch_add_explicit(&g_fbc_gen, 1,
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; static uint64_t *g_srid; static int g_nsreg;
 static void **g_sview_w; static uint64_t *g_srid_w; static float (*g_sbk)[4];   // a sampler's twin for a border colour Metal lacks (retained, NULL = none) and its factors k (nvn_border.h)
 static _Atomic int g_border_any;   // sticky; set before the lazy Metal creation, so the first draw keeps the corrections
-static int border_need(NvShader *sh, int nvn_stage);
+static int border_need(__unsafe_unretained NvShader *sh, int nvn_stage);
 // Pool Finalize: drop the IDs' cached textures, or a linear texture built on the pool keeps the whole pool buffer alive.
 static void treg_drop_im(treg_t *r) {
     if (!r->im) return;
@@ -838,13 +838,17 @@ static unsigned arena_trim(uint64_t idle) {
     }
     return n;
 }
+// moves at each submission's start and commit: what a memo holds of the arena (cbsize_table_u, a block's CBSIZE slot) is never read once its block may be reclaimed
+static uint64_t g_arena_epoch = 1;
 void arena_begin(void) {
+    g_arena_epoch++;
     if (!g_arenas) { g_arenas = [NSMutableArray array]; g_sub_arenas = [NSMutableArray array]; }
     g_cur_arena = nil;
     arena_trim(ARENA_IDLE);
     if (g_arena_next) { NvArena *a = g_arena_next; g_arena_next = nil; [g_arenas removeObjectIdenticalTo:a]; [g_sub_arenas addObject:a]; g_cur_arena = a; }
 }
 void arena_commit(uint64_t fence) {
+    g_arena_epoch++;
     for (NvArena *a in g_sub_arenas) { a->fence = fence; [g_arenas addObject:a]; }
     [g_sub_arenas removeAllObjects];
     g_arena_next = arena_share_on() && g_cur_arena && g_cur_arena->len <= ARENA_KEEP && g_cur_arena->used + 256 <= g_cur_arena->len ? g_cur_arena : nil;

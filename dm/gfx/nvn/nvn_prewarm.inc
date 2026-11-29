@@ -277,6 +277,7 @@ static void pso_prebuild_bg(void) {
     pso_prebuild(pc > 4 ? pc / 2 : 2, 0, QOS_CLASS_UTILITY);
 }
 static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused);
+static int ms_on(void);
 static id<MTLFunction> ms_fs_override(NvShader *fs);
 static int pf_int_kind(MTLPixelFormat f);
 // A refused pipeline whose integer attachment meets a float-translated output: print the facts row for shader_facts_manual.tsv until fs_uint knows that shape.
@@ -317,9 +318,9 @@ static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused) {
     pso_key k; pso_key_fill(&k, vs, fs, g_pass.cfmt, g_pass.dfmt, g_pass.sfmt, g_pass.samples, g_pso_lmap != NULL);
     if (S.rast_discard) {
         k.fsfn = DISCARD_MARK;
-        __unsafe_unretained id<MTLRenderPipelineState> cached = hm_get_id(&g_pso, &k);
-        if (cached) return (__bridge void *)cached;
-        if (hm_get_id(&g_pso_fail, &k)) return NULL;
+        void *cached = nvn_hm_get(&g_pso, &k);
+        if (cached) return cached;
+        if (nvn_hm_get(&g_pso_fail, &k)) return NULL;
         NSError *error = nil;
         id<MTLRenderPipelineState> ps = pso_build(pso_desc(&k, vs, nil, nil, 0), pso_off(&k, nil, 0), &error);
         if (ps) hm_put_id(&g_pso, &k, ps);
@@ -327,7 +328,7 @@ static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused) {
         return (__bridge void *)ps;
     }
     if (g_pso_lmap) { memcpy(k.lmap, g_pso_lmap, 8); k.fsfn = (__bridge void *)g_pso_fsfn; }
-    id<MTLFunction> ms_fn = ms_fs_override(fs); if (ms_fn) k.fsfn = (__bridge void *)ms_fn;
+    id<MTLFunction> ms_fn = __builtin_expect(ms_on(), 0) ? ms_fs_override(fs) : nil; if (ms_fn) k.fsfn = (__bridge void *)ms_fn;
     if (g_pso_amp) { if (k.fsfn || g_pso_lmap) return NULL; k.fsfn = AMP_MARK; return (__bridge void *)sm_amp_get(&k, vs, fs); }
     // A layout Metal's vertex fetch cannot read draws with the pulling pipeline. DM_PSO_PULL_ALL=1 (diagnostic): every draw with one ready uses it.
     { static int all = -1; if (all < 0) { const char *ev = getenv("DM_PSO_PULL_ALL"); all = ev && !strcmp(ev, "1"); if (all) MLOG("DM_PSO_PULL_ALL=1: every draw with a pulling pipeline draws with it (diagnostic)"); }
@@ -335,11 +336,11 @@ static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused) {
           __unsafe_unretained id<MTLRenderPipelineState> h = pull_conversion(vs, &k) ? pull_pso(&k, vs, fs) : all && hybrid_on() ? hybrid_get(&k, vs, fs) : nil;
           if (h) { g_pso_pull = 1; return (__bridge void *)h; }
       } }
-    __unsafe_unretained id<MTLRenderPipelineState> cached = hm_get_id(&g_pso, &k);
+    void *cached = nvn_hm_get(&g_pso, &k);
     PD("J pipeline source=draw pass=%llu key=%016llx cache=%d vs=%s fs=%s depth=%u stencil=%u samples=%u", g_pass.serial,
-       (unsigned long long)nvn_hm_hash(&k, sizeof k), cached != nil, vs->key, fs ? fs->key : "-", k.dfmt, k.sfmt, k.samples);
-    if (cached) return (__bridge void *)cached;
-    if (hm_get_id(&g_pso_fail, &k)) return NULL;
+       (unsigned long long)nvn_hm_hash(&k, sizeof k), cached != NULL, vs->key, fs ? fs->key : "-", k.dfmt, k.sfmt, k.samples);
+    if (cached) return cached;
+    if (nvn_hm_get(&g_pso_fail, &k)) return NULL;
     id<MTLRenderPipelineState> ps = nil; int took = 0;
     NSError *e = nil; uint64_t bt = bp_now(), pred0 = g_pt_pred_ns;
     g_pso_pull = 0; int why = g_pso_lmap ? 1 : ms_fn ? 2 : 0;

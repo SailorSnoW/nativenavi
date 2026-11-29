@@ -155,8 +155,9 @@ static id<MTL4ArgumentTable> g_vt, g_ft, g_ct, g_up_ct, g_ot;   // g_ot: a task 
 static int g_vbuf_cache = 1;
 static uint64_t g_vt_addr[31];
 static uint32_t g_vt_valid;
-static uint64_t g_ft_addr[31];   // as last set: a waiting run of mesh draws is drawn before one changes
+static uint64_t g_ft_addr[31];   // as last set (enc_r_args)
 static uint32_t g_ft_valid;
+static unsigned g_vbuf_dirty = 0xffffu;   // vertex streams whose table slot (VB_SLOT) may not hold what bind_vbufs bound there last
 static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip, g_vbuf_copies, g_vbuf_copy_bytes;
 static id<MTL4ArgumentTable> g_present_args;
 enum { PRESENT_UNIFORMS = 12 };   // floats of the present pass's constants (present.metal Crop, present_uniforms)

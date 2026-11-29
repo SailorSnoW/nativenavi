@@ -516,13 +516,20 @@ static void vconv_note(int f, int ct) {
 // a mesh is often drawn several times a frame
 static struct { uint64_t addr, size, serial, v0, nv, nt; uint32_t fmt, off, stride; uint64_t gpu; } g_vconv[64];
 static int g_vconv_next;
-static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+// vs->vc_*: on the replay thread, the attribute state (g_vattr_gen) at which none of the shader's inputs wanted a conversion; which inputs do follows S.attr, the shader
+// and plain alone (vconv_wanted, vin_on)
+static uint64_t g_vconv_sub;
+static __attribute__((noinline)) void vconv_bind_slow(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+    if (g_vconv_sub != g_sub_serial) { g_vconv_sub = g_sub_serial; vc_stat(); vk_sweep(); }
+    uint8_t pl = plain != 0;
+    int rep = pc_tp() == g_pc_rep_tp;
+    if (rep && vs->vc_vgen == g_vattr_gen && vs->vc_plain == pl && !vs->vc_any) return;
     const nvn_refl *rf = &vs->rf;
-    int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, plain);   // rk: -1 = not looked up yet
+    int slot = VCONV_SLOT0, vc = vc_on(), rk = -1, on = vin_on(vs, NULL, plain), any = 0;   // rk: -1 = not looked up yet
     int64_t rlo = 0, rhi = 0;
-    vc_stat(); vk_sweep();
     for (int v = 0; v < rf->nv && slot < VCONV_SLOT0 + VCONV_MAX; v++) {
         if (!vconv_wanted(rf, v, NULL, on) || rf->v[v].nvn >= 32 || rf->v[v].nvn >= S.nattr) continue;   // S.attr holds 32
+        any = 1;
         int a = rf->v[v].nvn, st = S.attr[a].stream, f = S.attr[a].fmt;
         uint32_t off = S.attr[a].offset, stride = st < 16 ? S.stream[st].stride : 0;
         uint64_t addr = st < 16 ? S.vbuf[st].address : 0, size = st < 16 ? S.vbuf[st].size : 0, gpu = 0;
@@ -560,6 +567,11 @@ static void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain,
         if (gpu) enc_r_vbuf(en, (NSUInteger)slot, gpu - v0 * 16);   // vertex id v0 reads the first converted element
         slot++;
     }
+    if (rep) { vs->vc_vgen = g_vattr_gen; vs->vc_plain = pl; vs->vc_any = (uint8_t)any; }
+}
+static inline __attribute__((always_inline)) void vconv_bind(id<MTL4RenderCommandEncoder> en, NvShader *vs, int plain, const p_draw *dw, const p_draw_idx *di) {
+    if (__builtin_expect(g_vconv_sub == g_sub_serial && pc_tp() == g_pc_rep_tp && vs->vc_vgen == g_vattr_gen && vs->vc_plain == (uint8_t)(plain != 0) && !vs->vc_any, 1)) return;
+    vconv_bind_slow(en, vs, plain, dw, di);
 }
 static MTLVertexFormat vfmt(int f) {
     switch (f) {

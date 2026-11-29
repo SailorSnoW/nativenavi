@@ -145,6 +145,12 @@ static void shmap_read(void) {
     uint64_t fb_c_pass, fb_c_setrt, fb_c_agen, fb_c_fgen, fb_c_spass; uint8_t fb_c_cmask, fb_c_has_depth;
     uint64_t cbs_seen; uint32_t cbs_runs;
     uint8_t ab_cbuf_only;   // 1: its only uniform-buffer reads are plain CBUF slots, so a block can be patched; 0 not decided, 2 not
+    // encode_args_patch_cb: rf.b's CBUF / CBSIZE bindings (ab_np: 0 not listed, n + 1, 0xff too many), each CBUF slot's binding (ab_cb_bix, 0xff none) when every one
+    // has a binding of its own (ab_cb_direct), and the uniform sizes (g_cbsize_gen) and arena (g_arena_epoch) the block's CBSIZE table was written at
+    uint8_t ab_np, ab_ix[23]; uint16_t ab_cb_mask; uint8_t ab_has_cbsize, ab_cb_other, ab_cb_direct, ab_cbs_aid, ab_cb_bix[16];
+    uint64_t ab_cbs_gen, ab_cbs_epoch;
+    uint8_t bd_sampu;   // border_need: 0 not looked at, 1 no SAMPU binding, 2 one (its sampler is read from a uniform buffer)
+    uint8_t vc_plain, vc_any; uint64_t vc_vgen;   // vconv_bind's last look
     // Borrowed from its arena (a strong reference would pin retired arenas) and reused only within render pass ab_pass: another pass's arena may have been reclaimed.
     __unsafe_unretained id<MTLBuffer> ab_buf; uint8_t *ab_cpu; uint64_t ab_gpu; size_t ab_off; uint64_t ab_pass; uint32_t ab_binst; uint64_t ab_pgen, ab_gen, ab_ugen;
     id<MTLLibrary> bflib; int bflib_state; NSMutableArray *bffn;   // bflib: the readable-tile version <key>_bf
@@ -164,7 +170,8 @@ typedef struct { int8_t fx[32]; uint8_t fbmask, lmap[8]; } bf_key;
 @implementation NvBfFn @end
 #include "nvn_pso_skey.h"
 // sh: by host stage (0 vertex, 1 pixel, 3 task, 4 mesh, 5 compute; 2 stays empty). c_*: + 1 once known (the shaders are fixed once made)
-@interface NvProg : NSObject { @public NvShader *sh[6]; NvProg *mesh_raster; int8_t c_sw, c_iw, c_img; } @end
+// pso_c_*: the last render pipeline draw_ took for it, while g_pso_st_sgen, the pass and the draw's border / early flags stay (pso_c_flags)
+@interface NvProg : NSObject { @public NvShader *sh[6]; NvProg *mesh_raster; int8_t c_sw, c_iw, c_img; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end
 @implementation NvProg @end
 // pso's are raw pointers, and the background's dictionary goes with its task
 @interface WarmItem : NSObject { @public

@@ -403,29 +403,30 @@ void mtl_exec(const uint8_t *p) {
     static int dump_all = -1;
     if (dump_all < 0) dump_all = getenv("DM_NVN_PASSDUMP_ALL") != NULL;
     int trace = dump_all && passdump();
+    int ap = allocprof_level();   // DM_NVN_ALLOCPROF=1: GPU allocation growth charged to the previous operation's type (rough)
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         g_exec_cur = p;
-        if (trace) PD("o cmd=%p pass=%llu op=%u size=%u", p, g_stat_pass, (unsigned)h.op, (unsigned)h.size);
-        // DM_NVN_ALLOCPROF=1: GPU allocation growth charged to the previous operation's type (rough)
-        allocprof_level();
-        if (g_allocprof == 2) {
-            static int prev = -1;
-            uint64_t now = g_alloc4[g_alloc_cur].allocatedSize;
-            if (prev >= 0 && prev < 64 && now > g_cm_last) g_cm_op[prev] += now - g_cm_last;
-            g_cm_last = now; prev = (int)h.op;
-            if (h.op < 64) g_cm_opn[h.op]++;
-        }
-        if (g_allocprof) {
+        if (__builtin_expect(trace, 0)) PD("o cmd=%p pass=%llu op=%u size=%u", p, g_stat_pass, (unsigned)h.op, (unsigned)h.size);
+        if (__builtin_expect(ap, 0)) {
+            if (ap == 2) {
+                static int prev = -1;
+                uint64_t now = g_alloc4[g_alloc_cur].allocatedSize;
+                if (prev >= 0 && prev < 64 && now > g_cm_last) g_cm_op[prev] += now - g_cm_last;
+                g_cm_last = now; prev = (int)h.op;
+                if (h.op < 64) g_cm_opn[h.op]++;
+            }
             static uint64_t last; static int prev = -1;
             uint64_t now = g_dev.currentAllocatedSize;
             if (prev >= 0 && prev < 64 && now > last) g_ap_bytes[prev] += now - last;
             last = now; prev = h.op;
         }
         const void *a = p + 8;
-        if (g_unb && !unb_keeps(h.op) && !(h.op == OP_END && g_ret_n)) { PD("M %llu unbound targets land before op %u", g_stat_pass, (unsigned)h.op); rp_flush(); }
-        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land();
-        if (g_b2b_n && h.op != OP_COPY_B2B && !(h.op == OP_END && g_ret_n)) b2b_flush(h.op != OP_END || g_nrest);
+        if (__builtin_expect((g_unb | g_nlc | g_b2b_n) != 0, 0)) {
+            if (g_unb && !unb_keeps(h.op) && !(h.op == OP_END && g_ret_n)) { PD("M %llu unbound targets land before op %u", g_stat_pass, (unsigned)h.op); rp_flush(); }
+            if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && g_ret_n)) lc_land();
+            if (g_b2b_n && h.op != OP_COPY_B2B && !(h.op == OP_END && g_ret_n)) b2b_flush(h.op != OP_END || g_nrest);
+        }
         switch (h.op) {
             case OP_END: g_exec_cur = NULL;
                 return;   // a pass ended outside a list must not scan expired command memory: a null start stores everything
@@ -556,17 +557,26 @@ void mtl_exec(const uint8_t *p) {
                 g_mdx_epoch++;
                 break;
             case OP_DRAW: { if (g_rc_skip) break; if (g_fsm_ntaken && fsm_take(p)) { PD("L %llu face-split draw already drawn in an earlier pass (DM_NVN_FACE_MERGE)", g_stat_pass); break; }
-                p_draw t; g_exec_cur = p; g_exec_next = p + h.size; draw(draw_rec(a, h.size, &t), NULL); g_exec_next = NULL; break; }
+                p_draw t; g_exec_cur = p; g_exec_next = p + h.size; const p_draw *dw = draw_rec(a, h.size, &t);
+                cp_stamp cs = cp_begin(); if (__builtin_expect(dw->prim == DM_PRIM_MESH_TASKS, 0)) mesh_tasks_draw(dw); else draw_(dw, NULL); cp_end(5, cs);   // as draw()
+                g_exec_next = NULL; break; }
             case OP_DRAW_IDX: { if (g_rc_skip) break; if (g_fsm_ntaken && fsm_take(p)) { PD("L %llu face-split draw already drawn in an earlier pass (DM_NVN_FACE_MERGE)", g_stat_pass); break; }
-                p_draw_idx t; g_exec_cur = p; g_exec_next = p + h.size; draw(NULL, draw_idx_rec(a, h.size, &t)); g_exec_next = NULL; break; }
-            // state_op marks state dirty only on change: the game re-sends the same program / state before each draw
-            case OP_BIND_PROGRAM: { const p_bind_program *b = a; state_op(h.op,a);
-                if (passdump()) { NvProg *pr = S.prog ? prog_get(S.prog) : nil;
+                p_draw_idx t; g_exec_cur = p; g_exec_next = p + h.size; cp_stamp cs = cp_begin(); draw_(NULL, draw_idx_rec(a, h.size, &t)); cp_end(5, cs); g_exec_next = NULL; break; }
+            // the state ops mark state dirty only on change: the game re-sends the same program / state before each draw
+            case OP_BIND_PROGRAM: { state_bind_program(a);
+                if (__builtin_expect(passdump(), 0)) { const p_bind_program *b = a; NvProg *pr = S.prog ? prog_get(S.prog) : nil;
                     PD("Y bind_program cmd=%p program=%p stages=%#x vs=%s fs=%s",p,(void *)b->prog,b->stages,
                        pr && pr->sh[0] ? pr->sh[0]->key : "-", pr && pr->sh[1] ? pr->sh[1]->key : "-"); }
                 break; }
-            case OP_SCISSOR: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1:
-            case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
+            case OP_SCISSOR: state_scissor(a); break;
+            case OP_BIND_STATE: state_bind_state(a); break;
+            case OP_BIND_VATTR: state_bind_vattr(a); break;
+            case OP_BIND_VSTREAM: state_bind_vstream(a); break;
+            case OP_BIND_VBUF: case OP_BIND_VBUF1: state_bind_vbuf(h.op, a); break;
+            case OP_BIND_UBO: case OP_BIND_UBO_SMALL: state_bind_ubo(h.op, a); break;
+            case OP_BIND_SSBO: state_bind_ssbo(a); break;
+            case OP_BIND_TEX1: state_bind_tex1(a); break;
+            case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
             case OP_POLY_OFFSET: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_LINE_WIDTH: case OP_VP_SWIZZLE: case OP_BLEND_COLOR: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE:
                 state_op(h.op, a); break;
             // not in state_op: look-ahead scans replay it

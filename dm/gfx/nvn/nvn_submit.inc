@@ -402,8 +402,9 @@ static inline void at_addr(id t, uint64_t gpu, NSUInteger i, const char *where, 
     if (__builtin_expect(gpu < ZA_LOW, 0)) za_note_(where, (long)i, gpu, aside);
     [(id<MTL4ArgumentTable>)t setAddress:gpu atIndex:i];
 }
-// The vertex table persists across encoders and submissions: every write to it is tracked.
-static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
+// The vertex table persists across encoders and submissions: every write to it is tracked. Streams 0..13 sit at slots 16..29 and 14..15 at 14..15 (VB_SLOT): any
+// other write there (PULL_SLOT, a wide line's block) leaves the stream's slot stale for bind_vbufs (g_vbuf_dirty), which writes its own with enc_r_vbuf_vb.
+static inline void enc_r_vbuf_vb(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
     (void)e;
     uint32_t bit = 1u << i;
     za_check(gpu, "vertex table slot", (long)i);
@@ -411,12 +412,16 @@ static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint
     if (rec_on()) rec_table_op(RO_T_ADDR, g_vt, gpu, i); else [g_vt setAddress:gpu atIndex:i];
     g_vt_addr[i] = gpu; g_vt_valid |= bit; g_vbuf_set++;
 }
+static inline void enc_r_vbuf(id<MTL4RenderCommandEncoder> e, NSUInteger i, uint64_t gpu) {
+    if (i >= 14 && i <= 29) g_vbuf_dirty |= 1u << (i < 16 ? i : i - 16);
+    enc_r_vbuf_vb(e, i, gpu);
+}
 static inline void enc_r_args(id<MTL4RenderCommandEncoder> e, MTLRenderStages s, uint64_t gpu, NSUInteger i) {
     if (s == MTLRenderStageVertex) { enc_r_vbuf(e, i, gpu); return; }
-    // a run of mesh draws is drawn before the table changes, with the addresses its draws had
     za_check(gpu, "fragment table slot", (long)i);
-    uint32_t bit = 1u << i;
-    if (!(g_ft_valid & bit) || g_ft_addr[i] != gpu) { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
+    uint32_t bit = 1u << i;   // the fragment table persists as the vertex table does, and only this writes it
+    if ((g_ft_valid & bit) && g_ft_addr[i] == gpu) { if (g_vbuf_cache) return; }
+    else { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ft, gpu, i); else [g_ft setAddress:gpu atIndex:i];
 }
 static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n]; }

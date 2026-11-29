@@ -72,80 +72,95 @@ static void sd_finish(void) {
         PD("Z %llu %s ser=%llu lv%u sl%u %s why=%d by=%s slot=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, dead ? "dontcare" : "store", dead ? 0 : t->why, t->why == 1 && t->wkey ? t->wkey : "-", t->wslot);
         if (udc_on()) PD("U %llu %s ser=%llu lv%u sl%u runtime=%s reason=%s state=%d load=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, t->wrote ? "written" : "unwritten", t->wwhy == 1 ? "image_write" : t->wwhy == 2 ? "color_write_mask" : t->wwhy == 4 ? "depth_write" : t->wwhy == 5 ? "stencil_write" : "none", t->state, t->load);
     }
-    g_nsd = 0;
+    g_nsd = 0; g_sd_pend = 0; g_sd_dup_mask = 0;
 }
 int nvn_dpool_base(const void *pool, int tex);
+// The state ops a draw's binding sends most, which mtl_exec calls directly. Each marks what it changes for the draws' memos: g_ed_dirty (the encoder's dynamic state),
+// the pipeline generations (PSO_DIRTY), g_vattr_gen / g_vstream_gen, g_vbuf_dirty and g_vbuf_unaligned_mask, g_cbsize_gen, and the argument generations
+static inline void state_scissor(const void *a) { R.sc = *(const p_scissor *)a; R.has_sc = 1; g_ed_dirty |= ED_SC; }
+// docs/reference/rendering.md#compute-programs-bound-apart-from-graphics-programs
+static inline void state_bind_program(const void *a) {
+    const p_bind_program *bp_ = a;
+    if ((bp_->stages & 0x20) && bp_->prog != S.cprog) { S.cprog = bp_->prog; args_dirty_all(); }
+    int gbits = gfx_stage_bits(bp_->stages);
+    if (gbits) {
+        const prog_t *np = bind_stages(bp_->prog, gbits);
+        if (np != S.prog) { S.prog = np; PSO_DIRTY_PROG(); args_dirty_all(); }
+    }
+}
+static inline void state_bind_state(const void *a) {
+    const p_bind_state *b = a;
+    switch (b->kind) {
+        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }
+        case 1: if (memcmp(&S.color, b->bytes, sizeof S.color)) { memcpy(&S.color, b->bytes, sizeof S.color); PSO_DIRTY(); } break;
+        case 2: if (memcmp(&S.chmask, b->bytes, sizeof S.chmask)) { memcpy(&S.chmask, b->bytes, sizeof S.chmask); PSO_DIRTY(); } break;
+        case 3: if (memcmp(&S.ms, b->bytes, sizeof S.ms)) { memcpy(&S.ms, b->bytes, sizeof S.ms); PSO_DIRTY(); } break;
+        case 4: if (memcmp(&S.poly, b->bytes, sizeof S.poly)) { memcpy(&S.poly, b->bytes, sizeof S.poly); PSO_DIRTY(); g_ed_dirty |= ED_CULL | ED_WIND | ED_FILL | ED_BIAS | ED_CLIP; } break;
+        case 5: if (memcmp(&S.ds, b->bytes, sizeof S.ds)) { memcpy(&S.ds, b->bytes, sizeof S.ds); g_dss_dirty = 1; } break;   // pso_early, which reads it, is compared by the draw
+    }
+}
+static inline void state_bind_vattr(const void *a) {
+    const p_bind_vattr *b = a;
+    if (S.nattr != b->n || memcmp(S.attr, b->st, 4 * (size_t)b->n)) { memcpy(S.attr, b->st, 4 * (size_t)b->n); S.nattr = b->n; g_vattr_gen++; PSO_DIRTY_V(); }
+}
+static inline void state_bind_vstream(const void *a) {
+    const p_bind_vstream *b = a;
+    if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * (size_t)b->n)) { memcpy(S.stream, b->st, 8 * (size_t)b->n); S.nstream = b->n; g_vstream_gen++; PSO_DIRTY_V(); }
+}
+static inline void state_bind_vbuf(uint32_t op, const void *a) {
+    p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp);
+    for (int k = 0; k < b->n; k++) {   // a stream bound again where it was keeps its slot and proofs
+        int s_ = b->first + k;
+        if ((unsigned)s_ >= 16) continue;
+        uint32_t bit = 1u << s_; uint64_t va = b->r[k].address, vsz = b->r[k].size;
+        if (S.vbuf[s_].address == va && S.vbuf[s_].size == vsz) continue;
+        g_vbuf_dirty |= bit;
+        if (g_vbuf_ubd_ver == g_ubd_ver) {   // the slots' proof (ubd_conflict), from the deferred updates' span alone
+            int clean = !va || !vsz || (vsz <= UINT64_MAX - va && (va + vsz <= g_ubd_env_lo || va >= g_ubd_env_hi));
+            if (clean) g_vbuf_ubd_clean |= (uint16_t)bit; else g_vbuf_ubd_clean &= (uint16_t)~bit;
+        }
+        if (!(g_vbuf_unaligned_mask & 0x10000u)) { if ((va & 3) && vsz) g_vbuf_unaligned_mask |= bit; else g_vbuf_unaligned_mask &= ~bit; }
+    }
+    memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n);
+}
+static inline void state_bind_ubo(uint32_t op, const void *a) {   // encode_args_patch_cb patches the slots changed since a block was written
+    p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp);
+    if (!resource_range_fits(b->stage, b->index, 1, 16)) return;
+    S.ubo_set[b->stage] |= (uint16_t)(1u << b->index);
+    p_bind_buf *d = &S.ubo[b->stage][b->index];
+    if (!memcmp(d, b, sizeof *b)) return;
+    if (d->size != b->size || !d->addr != !b->addr) g_cbsize_gen[b->stage]++;
+    *d = *b; args_dirty_ubo_reg(b->stage, b->index);
+    uint64_t sz = b->size ? b->size : 1;
+    if (g_nubd > 0 && b->addr && (sz > UINT64_MAX - b->addr || (b->addr + sz > g_ubd_env_lo && b->addr < g_ubd_env_hi))) g_args_ubd_ugen[b->stage] = g_args_seq;
+}
+static inline void state_bind_ssbo(const void *a) {
+    const p_bind_buf *b = a;
+    if (resource_range_fits(b->stage, b->index, 1, 16) && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; args_dirty(b->stage); }
+}
+static inline void state_bind_tex1(const void *a) {   // OP_BIND_TEX1 as OP_BIND_TEX reads it through bind_rec: one handle, never deferred
+    const p_bind_tex1 *b = a;
+    uint64_t h = (uint32_t)b->h;
+    if (__builtin_expect(passdump(), 0) && (h & 0xfffff)) PD("T %llu bind st%d slot%d tid=%d sid=%d ser=%llu", g_stat_pass + 1, b->stage, b->slot, (int)(h & 0xfffff), (int)(h >> 20), tid_ser((int)(h & 0xfffff)));
+    if (resource_range_fits(b->stage, b->slot, 1, NTEX) && S.tex[b->stage][b->slot] != h) { S.tex[b->stage][b->slot] = h; args_dirty(b->stage); }
+}
 static int state_op(uint32_t op, const void *a) {
     switch (op) {
-        case OP_SCISSOR: R.sc = *(const p_scissor *)a; R.has_sc = 1; break;
+        case OP_SCISSOR: state_scissor(a); break;
         // handles read from a uniform buffer resolve only here, so all handles take this base
         // (docs/reference/shaders.md#handles-from-uniform-buffers-take-the-bound-pools-bases)
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: { int tex = op == OP_SET_TEX_POOL, b = nvn_dpool_base(((const p_set_pool *)a)->pool, tex);
             if (b != (tex ? S.tex_base : S.samp_base)) { if (tex) S.tex_base = b; else S.samp_base = b; args_dirty_all(); }
             break; }
-        // docs/reference/rendering.md#compute-programs-bound-apart-from-graphics-programs
-        case OP_BIND_PROGRAM: { const p_bind_program *bp_ = a;
-            if ((bp_->stages & 0x20) && bp_->prog != S.cprog) { S.cprog = bp_->prog; args_dirty_all(); }
-            if (gfx_stage_bits(bp_->stages)) {
-                const prog_t *np = bind_stages(bp_->prog, gfx_stage_bits(bp_->stages));
-                if (np != S.prog) { S.prog = np; g_pso_dirty = 1; args_dirty_all(); }
-            }
-            break; }
-        case OP_BIND_STATE: {
-            const p_bind_state *b = a; void *dst = NULL; size_t n = 0;
-            blend_st bs;
-            switch (b->kind) {
-                case 0: memcpy(&bs, b->bytes, sizeof bs); dst = &S.blend[bs.target]; n = sizeof bs; break;
-                case 1: dst = &S.color; n = sizeof S.color; break;
-                case 2: dst = &S.chmask; n = sizeof S.chmask; break;
-                case 3: dst = &S.ms; n = sizeof S.ms; break;
-                case 4: dst = &S.poly; n = sizeof S.poly; break;
-                case 5: dst = &S.ds; n = sizeof S.ds; break;
-            }
-            if (dst && memcmp(dst, b->bytes, n)) { memcpy(dst, b->bytes, n); if (b->kind == 5) g_dss_dirty = 1; else g_pso_dirty = 1; }
-            break;
-        }
-        case OP_BIND_VATTR: {
-            const p_bind_vattr *b = a;
-            if (S.nattr != b->n || memcmp(S.attr, b->st, 4 * b->n)) { memcpy(S.attr, b->st, 4 * b->n); S.nattr = b->n; g_pso_dirty = 1; }
-            break;
-        }
-        case OP_BIND_VSTREAM: {
-            const p_bind_vstream *b = a;
-            if (S.nstream != b->n || memcmp(S.stream, b->st, 8 * b->n)) { memcpy(S.stream, b->st, 8 * b->n); S.nstream = b->n; g_pso_dirty = 1; }
-            break;
-        }
-        case OP_BIND_VBUF: case OP_BIND_VBUF1: {
-            p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp);
-            memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n);
-            if (g_vbuf_ubd_ver == g_ubd_ver)   // the slots' proof (ubd_conflict), from the deferred updates' span alone
-                for (int k = 0; k < b->n; k++) {
-                    int s_ = b->first + k;
-                    if ((unsigned)s_ >= 16) continue;
-                    uint64_t va = b->r[k].address, vsz = b->r[k].size;
-                    int clean = !va || !vsz || (vsz <= UINT64_MAX - va && (va + vsz <= g_ubd_env_lo || va >= g_ubd_env_hi));
-                    if (clean) g_vbuf_ubd_clean |= (uint16_t)(1u << s_); else g_vbuf_ubd_clean &= (uint16_t)~(1u << s_);
-                }
-            break;
-        }
-        case OP_BIND_UBO: case OP_BIND_UBO_SMALL: {   // encode_args_ patches a block whose other slots still hold
-            p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp);
-            if (resource_range_fits(b->stage, b->index, 1, 16)) {
-                S.ubo_set[b->stage] |= (uint16_t)(1u << b->index);
-                if (memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) {
-                    S.ubo[b->stage][b->index] = *b; args_dirty_ubo_reg(b->stage, b->index);
-                    uint64_t sz = b->size ? b->size : 1;
-                    if (g_nubd > 0 && b->addr && (sz > UINT64_MAX - b->addr || (b->addr + sz > g_ubd_env_lo && b->addr < g_ubd_env_hi))) g_args_ubd_ugen[b->stage] = g_args_seq;
-                }
-            }
-            break;
-        }
-        case OP_BIND_SSBO: {
-            const p_bind_buf *b = a;
-            if (resource_range_fits(b->stage, b->index, 1, 16) && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; args_dirty(b->stage); }
-            break;
-        }
-        case OP_BIND_TEX: case OP_BIND_TEX1: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
+        case OP_BIND_PROGRAM: state_bind_program(a); break;
+        case OP_BIND_STATE: state_bind_state(a); break;
+        case OP_BIND_VATTR: state_bind_vattr(a); break;
+        case OP_BIND_VSTREAM: state_bind_vstream(a); break;
+        case OP_BIND_VBUF: case OP_BIND_VBUF1: state_bind_vbuf(op, a); break;
+        case OP_BIND_UBO: case OP_BIND_UBO_SMALL: state_bind_ubo(op, a); break;
+        case OP_BIND_SSBO: state_bind_ssbo(a); break;
+        case OP_BIND_TEX1: state_bind_tex1(a); break;
+        case OP_BIND_TEX: { p_bind_handles t1; const p_bind_handles *b = bind_rec(op, a, &t1);
             if (b->n < 0 || b->n > 32) {   // the recorder never writes more than 32: the record was overwritten after it was recorded
                 static int once;
                 if (!once++) {
@@ -175,28 +190,28 @@ static int state_op(uint32_t op, const void *a) {
         }
         case OP_STENCIL: {
             const p_stencil *b = a;
-            if (b->which != 2) g_dss_dirty = 1;
+            if (b->which != 2) g_dss_dirty = 1; else g_ed_dirty |= ED_SREF;
             for (int f = 0; f < 2; f++) {
                 if (!(b->face & (1 << f))) continue;
                 if (b->which == 0) S.st_vmask[f] = b->value_mask; else if (b->which == 1) S.st_wmask[f] = b->mask; else S.st_ref[f] = b->ref;
             }
             break;
         }
-        case OP_POLY_OFFSET: S.po = *(const p_poly_offset *)a; break;
+        case OP_POLY_OFFSET: S.po = *(const p_poly_offset *)a; g_ed_dirty |= ED_BIAS; break;
         case OP_VIEWPORTS: { const p_viewports *b = a;
             for (int i = 0; i < b->n; i++) { memcpy(S.vp[b->first + i], b->v[i], 16); S.vp_origin[b->first + i] = b->origin; }
-            S.has_vp = 1; break; }
-        case OP_DEPTH_RANGE: { const p_depth_range *b = a; S.dr[0] = b->n; S.dr[1] = b->f; break; }
-        case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; break;
+            S.has_vp = 1; g_ed_dirty |= ED_VP | ED_BIAS | ED_CLIP; break; }
+        case OP_DEPTH_RANGE: { const p_depth_range *b = a; S.dr[0] = b->n; S.dr[1] = b->f; g_ed_dirty |= ED_VP | ED_BIAS | ED_CLIP; break; }
+        case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; g_ed_dirty |= ED_CLIP; break;
         case OP_LINE_WIDTH: S.line_width = ((const p_line_width *)a)->w; break;
-        case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; memcpy(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); break; }
-        case OP_BLEND_COLOR: memcpy(S.blend_color, ((const p_blend_color *)a)->rgba, 16); break;
+        case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; memcpy(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); g_ed_dirty |= ED_VP; break; }
+        case OP_BLEND_COLOR: memcpy(S.blend_color, ((const p_blend_color *)a)->rgba, 16); g_ed_dirty |= ED_BLEND; break;
         case OP_ALPHA_REF: S.alpha_ref = ((const p_alpha_ref *)a)->ref; break;
         case OP_PUSH_CONST: { const p_push_const *b = a; memcpy(S.push[b->compute ? 1 : 0] + b->offset, b->data, b->size);
             for (int st = 0; st < 6; st++) if ((st == 5) == (b->compute != 0)) args_dirty(st); break; }
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
         case OP_PRIM_RESTART: S.restart = *(const p_prim_restart *)a; break;
-        case OP_RAST_DISCARD: S.rast_discard = ((const p_rast_discard *)a)->on; g_pso_dirty = 1; break;
+        case OP_RAST_DISCARD: S.rast_discard = ((const p_rast_discard *)a)->on; PSO_DIRTY(); g_ed_dirty |= ED_SC | ED_CULL; break;
         default: return 0;
     }
     return 1;
@@ -377,7 +392,7 @@ static void pso_predict_rest_(void) {
     }
     g_pp_admit += (uint64_t)admitted;
     memcpy(&S, &Ssave, sizeof S); R.sc = sc0; R.has_sc = has_sc0;
-    args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; fbc_gen_bump(); g_vbuf_ubd_clean = 0; prog_resolve();
+    g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; state_restore_caches(); prog_resolve();
     static int logged; if (g_pp_kicked > (uint64_t)kicked0 && logged++ < 20) MLOG("parallel precompile: %d draws left in this submission, %d pipelines handed to the background", draws, (int)g_pp_kicked - kicked0);
 }
 

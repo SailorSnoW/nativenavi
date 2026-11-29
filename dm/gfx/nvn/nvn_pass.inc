@@ -58,11 +58,19 @@ static MTLLogicalToPhysicalColorAttachmentMap *g_fsm_map[FSM_MAX + 1][8];
 static void fsm_attach(MTL4RenderPassDescriptor *pd);
 void mtl_sm_stats(uint64_t *np, uint64_t *nc, uint64_t *nw) { *np = g_sm_npass; *nc = g_sm_ncont; *nw = g_sm_nwait; }
 static __unsafe_unretained id<MTLRenderPipelineState> g_enc_pso; static __unsafe_unretained id<MTLDepthStencilState> g_enc_dss;
-// g_ed.ok: one bit per item, cleared for every new encoder and after a clear triangle (which sets its own)
-static struct { unsigned ok; uint32_t sref, sref_b; MTLViewport vp; MTLScissorRect sc; int cull, wind, fill, clip; float bias[3], blend[4]; } g_ed;
-enum { ED_SREF = 1, ED_VP = 2, ED_SC = 4, ED_CULL = 8, ED_WIND = 16, ED_FILL = 32, ED_BIAS = 64, ED_CLIP = 128, ED_BLEND = 256 };
+// g_ed.ok: one bit per item, cleared for every new encoder and after a clear triangle (which sets its own). g_ed_dirty: the items whose inputs a state op or a restore
+// changed since draw_ last sent them; draw_ looks at no other item. pos_far, vp_oll, q_oll: the inputs that are no state op's, as draw_ last saw them
+static struct { unsigned ok; uint32_t sref, sref_b; MTLViewport vp; MTLScissorRect sc; int cull, wind, fill, clip, pos_far, vp_oll, q_oll; float bias[3], blend[4]; } g_ed;
+enum { ED_SREF = 1, ED_VP = 2, ED_SC = 4, ED_CULL = 8, ED_WIND = 16, ED_FILL = 32, ED_BIAS = 64, ED_CLIP = 128, ED_BLEND = 256, ED_ALL_DYN = 511 };
+static unsigned g_ed_dirty = ED_ALL_DYN;
 static int g_enc_vis, g_enc_has_vis;   // 0 off / slot number + 1
 static int g_pso_dirty = 1, g_dss_dirty = 1;
+// The draws' pipeline memos (NvProg.pso_c_*, bz_bind) hold while these stay: g_pso_st_sgen moves with the pipeline state a program does not fix (the vertex layout
+// included), g_mpso_sgen with the same less the vertex layout. A program change only marks the pipeline dirty: the memo is the program's own
+static uint64_t g_pso_st_sgen = 1, g_mpso_sgen = 1;
+#define PSO_DIRTY() do { g_pso_dirty = 1; g_pso_st_sgen++; g_mpso_sgen++; } while (0)
+#define PSO_DIRTY_V() do { g_pso_dirty = 1; g_pso_st_sgen++; } while (0)
+#define PSO_DIRTY_PROG() do { g_pso_dirty = 1; } while (0)
 static uint64_t g_stat_args_enc, g_stat_args_reuse, g_stat_args_patch;
 static uint64_t g_stat_draw, g_stat_pass, g_bw_load, g_bw_store, g_pass_full_rw, g_udc_saved_bytes;
 static int g_kd_force;
@@ -119,6 +127,9 @@ typedef struct { uint64_t ser, bytes; uint32_t lv, sl; int idx; uint8_t depth, s
 // depth and stencil have independent store decisions
 enum { SD_ATT_MAX = 8 + 2 };
 static sd_att g_sd[SD_ATT_MAX]; static int g_nsd;
+// What a draw can still change in g_sd (udc_note_draw's early exit): bits 0..7 a colour slot not both written and rasterized, 8 depth not written, 9 stencil not
+// written, 10 an attachment not both written and image-written. g_sd_dup_mask: colour slots holding an earlier slot's texture (rt_dup_slot), at the pass's start
+static uint32_t g_sd_pend; static uint8_t g_sd_dup_mask;
 static int g_udc = -1;
 // Attachments this pass did not write store DontCare. DM_NVN_UNWRITTEN_DC=0 keeps the image-only colour store rule in sd_finish.
 static int udc_on(void) {
@@ -751,8 +762,9 @@ static void *rp_begin_ex_(int clear_only) {
                    (unsigned long)stt.width, (unsigned long)stt.height, pd.stencilAttachment.loadAction == MTLLoadActionClear ? "clear" : "load");
     }
     if (natt && nload == natt) g_pass_full_rw++;
-    g_nsd = 0;
+    g_nsd = 0; g_sd_pend = 0; g_sd_dup_mask = 0;
     {
+        for (int i = 1; i < R.rt.n && i < 8; i++) if (rt_dup_slot(&R.rt, i)) g_sd_dup_mask |= (uint8_t)(1u << i);
         // a standalone clear has stored already; only a clear load action here writes this pass's tiles
         for (int i = 0; i < R.rt.n && i < 8; i++) {
             MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i];
@@ -760,6 +772,8 @@ static void *rp_begin_ex_(int clear_only) {
             g_sd[g_nsd++] = (sd_att){.ser = R.rt.color[i]->serial, .bytes = att_bytes(c.texture, c.level), .lv = (uint32_t)c.level,
                                      .sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice), .idx = i,
                                      .load = c.loadAction == MTLLoadActionLoad, .wrote = R.clear_c[i] != 0, .rast = c.loadAction == MTLLoadActionClear};
+            if (!g_sd[g_nsd - 1].wrote || !g_sd[g_nsd - 1].rast) g_sd_pend |= 1u << i;
+            g_sd_pend |= 1u << 10;
             c.storeAction = MTLStoreActionUnknown;
         }
         id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
@@ -772,11 +786,13 @@ static void *rp_begin_ex_(int clear_only) {
         if (dt) {
             g_sd[g_nsd++] = (sd_att){.ser = R.rt.depth->serial, .bytes = db, .lv = (uint32_t)pd.depthAttachment.level, .sl = (uint32_t)pd.depthAttachment.slice, .idx = -1,
                                      .depth = 1, .load = pd.depthAttachment.loadAction == MTLLoadActionLoad, .wrote = R.clear_d != 0};
+            g_sd_pend |= (R.clear_d ? 0 : 1u << 8) | 1u << 10;
             pd.depthAttachment.storeAction = MTLStoreActionUnknown;
         }
         if (stt) {
             g_sd[g_nsd++] = (sd_att){.ser = R.rt.depth->serial, .bytes = sb, .lv = (uint32_t)pd.stencilAttachment.level, .sl = (uint32_t)pd.stencilAttachment.slice, .idx = -1,
                                      .depth = 2, .load = pd.stencilAttachment.loadAction == MTLLoadActionLoad, .wrote = R.clear_s != 0};
+            g_sd_pend |= (R.clear_s ? 0 : 1u << 9) | 1u << 10;
             pd.stencilAttachment.storeAction = MTLStoreActionUnknown;
         }
     }
@@ -794,7 +810,7 @@ static void *rp_begin_ex_(int clear_only) {
            R.rt.has_dview && R.rt.dview.set_format ? R.rt.dview.format : 0, g_pass.dfmt, g_pass.sfmt, g_pass.hd, g_pass.hs, clear_only);
         if (dt || stt) g_pass.samples = (uint32_t)(dt ? dt : stt).sampleCount;
         pass_dims(pd, (NSUInteger)R.rt.n, &g_pass.tw, &g_pass.th);
-        g_enc_pso = nil; g_enc_dss = nil; g_ed.ok = 0;
+        g_enc_pso = nil; g_enc_dss = nil; g_ed.ok = 0; g_ed_dirty = ED_ALL_DYN;
     }
     if (g_vis_on) {
         // only a previous overflow buffer is retired: a ring buffer stays in rotation and in the residency set

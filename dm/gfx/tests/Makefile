@@ -996,6 +996,10 @@ check_t_sparse_copy: RUN_ENV = MTL_DEBUG_LAYER=1
 t_scan_cache: t_scan_cache.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_scan_cache.m $(MTL_T_OBJ) $(FW)
 check_t_scan_cache: RUN_ENV = MTL_DEBUG_LAYER=1
+# The draw replay's per-draw memos (cbsize_table_u, encode_args_patch_cb, g_ed_dirty, the per-program pipeline, g_vbuf_dirty, border_need, vbuf_prepare, vconv_bind, udc_note_draw)
+t_draw_cache: t_draw_cache.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_draw_cache.m $(MTL_T_OBJ) $(FW)
+check_t_draw_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 
 # Line coverage of the whole run, GPU tests included (../../sanitizers/coverage.mk; CI measures the host and texture tests only): every test of the run list built with
 # COV_FLAGS in place of the plain build ($(FLAGS) rebuilds both ways), run with -k so one failing test keeps the others' counts; writes coverage.lcov here
