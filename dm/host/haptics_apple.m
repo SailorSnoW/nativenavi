@@ -793,6 +793,9 @@ static void suspend(unsigned reason, BOOL on) {
     if (dispatch_get_specific(&queue)) stop();
     else dispatch_sync(queue, stop);
 }
+void dm_haptics_apple_active(int on) {
+    if (queue) suspend(DM_HAPTICS_INACTIVE, !on);
+}
 void dm_haptics_apple_shutdown(void) {
     if (queue) suspend(DM_HAPTICS_INACTIVE, YES);
 }
@@ -813,8 +816,6 @@ void dm_haptics_apple_init(void) {
         dm_haptics_init(apply, !e || atoi(e) != 0);
         dispatch_sync(queue, ^{ configure(0, nil); });
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserverForName:NSApplicationWillResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; suspend(DM_HAPTICS_INACTIVE, YES); }];
-        [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; suspend(DM_HAPTICS_INACTIVE, NO); }];
         [nc addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_haptics_apple_shutdown(); }];
         atexit(dm_haptics_apple_shutdown);
     });

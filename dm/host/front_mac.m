@@ -624,6 +624,22 @@ static void input_resume(void) {
     dm_jc1_active(1);
     pads_reread();
 }
+// A fullscreen window nothing covers stays in focus, controllers on, while another window is key (one on another screen):
+// docs/reference/services.md#a-fullscreen-game-paused-while-another-screen-was-used
+static int g_focus_keep;   // DM_FOCUS_KEEP
+static void focus_follow(NSWindow *win) {
+    if (win.miniaturized) return;   // focus 3, set by the miniaturize observers
+    int key = win.isKeyWindow, in_view = key || ((win.styleMask & NSWindowStyleMaskFullScreen) && !g_window_covered);
+    if (!key) {
+        hq_close();
+        kbd_release();   // no key-up reaches a window that is not key
+        [NSCursor setHiddenUntilMouseMoves:NO];
+    }
+    if (in_view && (key || !g_input_on)) input_resume();
+    else if (!in_view && g_input_on) input_release();
+    dm_haptics_apple_active(in_view);
+    dm_focus_set(in_view || g_focus_keep ? 1 : 2);
+}
 // A HID gamepad collection does not prove a controller (keyboard receivers declare one): a raw HID pad joins at its first press
 // (docs/reference/services.md#a-keyboard-receiver-that-declares-a-gamepad-takes-player-1); a twin GameController lists joins at connection.
 static int hidpad_first_press(const hid_pad *d) { return !g_merge && (g_press_to_join || !d->twin); }
@@ -1102,6 +1118,7 @@ static void pads_start(void) {
     hq_log_setting();
     dm_motion_pro_start(pro_devices_changed, pro_gc_sticks, pro_stick_changed);
     dm_jc1_start(g_merge);
+    GCController.shouldMonitorBackgroundEvents = YES;   // a fullscreen game in view keeps its controllers while another app is active (focus_follow)
     hidpad_start();
     gippad_start();
     static const dm_switch2_front s2front = {s2pad_attach, s2pad_detach, s2pad_read, s2pad_player, s2pad_blocked};
@@ -1357,7 +1374,7 @@ void front_run(void (*guest)(void)) {
         // there may send no change.
         void (^occl)(void) = ^{
             static int vis = -1;
-            int v = (win.occlusionState & NSWindowOcclusionStateVisible) != 0;
+            int v = (win.occlusionState & NSWindowOcclusionStateVisible) != 0, first = vis < 0;
             if (v == vis) return;
             vis = v;
             g_window_covered = !v;
@@ -1367,6 +1384,7 @@ void front_run(void (*guest)(void)) {
             } else {
                 LOG("front end: window covered (its display link fires about once a second: presents follow the host's clock until it is visible)");
             }
+            if (!first && !win.isKeyWindow) focus_follow(win);
         };
         [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeOcclusionStateNotification object:win queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; occl(); }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), occl);
@@ -1503,11 +1521,10 @@ void front_run(void (*guest)(void)) {
             dm_fstep_settle();
         }];
         // DM_FOCUS_KEEP=1: the game keeps focus whatever app is active (docs/reference/frame-rate.md#a-regress-run-stops-when-another-app-takes-the-key-window)
-        static int keep = -1;
-        if (keep < 0) keep = getenv("DM_FOCUS_KEEP") && atoi(getenv("DM_FOCUS_KEEP"));
-        [nc addObserverForName:NSWindowDidResignKeyNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; input_release(); if (!win.miniaturized && !keep) dm_focus_set(2); }];
-        [nc addObserverForName:NSWindowDidBecomeKeyNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; input_resume(); dm_focus_set(1); }];
-        [nc addObserverForName:NSWindowDidMiniaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; input_release(); dm_focus_set(3); dm_audio_suspend(1); dm_gfx_suspend(1); }];
+        g_focus_keep = getenv("DM_FOCUS_KEEP") && atoi(getenv("DM_FOCUS_KEEP"));
+        for (NSNotificationName nm in @[NSWindowDidResignKeyNotification, NSWindowDidBecomeKeyNotification, NSWindowDidExitFullScreenNotification])
+            [nc addObserverForName:nm object:win queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { (void)n; focus_follow(win); }];
+        [nc addObserverForName:NSWindowDidMiniaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; input_release(); dm_haptics_apple_active(0); dm_focus_set(3); dm_audio_suspend(1); dm_gfx_suspend(1); }];
         [nc addObserverForName:NSWindowDidDeminiaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_gfx_suspend(0); dm_audio_suspend(0); dm_focus_set(2); }];
         display_awake(win.isKeyWindow);   // the window may have become key before these observers
         static guest_arg ga;

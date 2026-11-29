@@ -763,6 +763,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** Super Mario Galaxy 2 (one of two causes of the freeze; the other is [Guest clock reads wait while the app is in the background](#guest-clock-reads-wait-while-the-app-is-in-the-background)).
 - **Note:** modes seen: 1 Monster Hunter Rise; 2 Wonder, Breath of the Wild, Tears of the Kingdom, Link's Awakening, Cuphead; 3 Galaxy, Galaxy 2, 3D World, Odyssey.
 
+### A fullscreen game paused while another screen was used
+
+- **Symptom:** the game fullscreen on one screen pauses as soon as the player clicks a window on another screen, and goes on only once its window is clicked again; its controllers and rumble stop too.
+- **Cause:** the front end put the game out of focus (state 2) and turned its input off whenever its window stopped being the key window. With "Displays have separate Spaces", a fullscreen window stays in view on its screen while another screen's window is key, and nothing can cover it there. GameController sends a controller's input only to the active app unless `shouldMonitorBackgroundEvents` is set, and the rumble stopped when the app was no longer active.
+- **Fix:** `focus_follow` (`front_mac.m`), on a key, fullscreen exit or occlusion change: a window that is key, or fullscreen and not covered (its occlusion state), keeps focus 1 with controllers and rumble (`dm_haptics_apple_active`); otherwise focus 2 with input off, as before. Not being key always closes the Home quit prompt and releases the keyboard, which gets no key-up. `GCController.shouldMonitorBackgroundEvents` is on; the front end's input gate still drops input while the game is out of focus. A windowed game still leaves focus when another window is key: a window partly covered on the same screen also counts as in view. Switching to another app on the game's screen takes the game's Space away: the window is covered, and the game leaves focus a moment later than before (after the Space animation). `DM_FOCUS_KEEP=1` keeps focus 1 whatever the window, and the input follows the same rule.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), fullscreen on an external display while the player used the Mac's built-in one (2026-11-30).
+
 ## Accounts, network, shop and parental controls
 
 ### A coverage build counted calls inside naked functions
