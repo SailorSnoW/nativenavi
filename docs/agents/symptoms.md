@@ -567,6 +567,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - `newTextureViewWithPixelFormat` under `fb_prepare` in the replay thread's samples, every frame. → [Same-pass feedback views made at every draw](../reference/frame-rate.md#same-pass-feedback-views-made-at-every-draw)
 - the replay thread's samples in `objc_retain` / `objc_release` under `arena_take`, `encode_args` and `draw_`, in `_tlv_get_addr` under `pc_get`, in `-[MTLBuffer length]` under the index and storage-buffer lookups, and in `snprintf` under `mtl_sub_commit` and `za_note_`. → [Retain, release and diagnostic text in every draw's replay](../reference/frame-rate.md#retain-release-and-diagnostic-text-in-every-draws-replay)
 - the game's submitting thread in `nq_flatten` (`nq_record`, `cap_rec_fields`, `rec_expand`, `realloc` / `free`) and in the recording helpers (`cmd_alloc`, `crec`, `bind_handles_ex`), and the encode thread (`DM_NVN_ENC_THREAD=1`) in `objc_retain` / `objc_release` under `rec_obj` and `rec_exec`. → [A submission's flatten copied its records one by one](../reference/frame-rate.md#a-submissions-flatten-copied-its-records-one-by-one)
+- `fb_prepare`, `fb_depth_rule`, `ubd_conflict_textures`, `ubd_conflict_sh` and `ubd_conflict`'s vertex-stream lookups in the replay thread's samples at every draw, though their binding walks are short (Per-draw checks walked every reflected binding). → [Per-draw scans that found nothing, again at every draw](../reference/frame-rate.md#per-draw-scans-that-found-nothing-again-at-every-draw)
 
 ## NVN objects
 

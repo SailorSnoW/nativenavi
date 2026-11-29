@@ -41,16 +41,23 @@ static uint64_t c2_handle(int stage, unsigned b) {
 // Starting numbers differ per stage, so a block is never current on a stage it was not written for.
 static uint64_t g_args_seq = NVN_RESOURCE_STAGES, g_args_gen[NVN_RESOURCE_STAGES] = {1, 2, 3, 4, 5, 6}, g_args_ugen[NVN_RESOURCE_STAGES];
 static uint64_t g_args_wrote[NVN_RESOURCE_STAGES];
+// g_ubo_sgen: when each uniform slot last changed (ubd_conflict_ubo looks only at those); g_args_ubd_ugen: moves only for a change that can reach the deferred updates' span
+static uint64_t g_args_ubd_ugen[NVN_RESOURCE_STAGES], g_ubo_sgen[NVN_RESOURCE_STAGES][16];
 static inline void args_dirty(int st) { g_args_gen[st] = ++g_args_seq; }
-static inline void args_dirty_ubo(int st) { g_args_ugen[st] = ++g_args_seq; }
-static inline void args_dirty_all(void) { for (int st = 0; st < NVN_RESOURCE_STAGES; st++) args_dirty(st); }
+static inline void args_dirty_ubo_reg(int st, int reg) { uint64_t seq = ++g_args_seq; g_args_ugen[st] = seq; g_ubo_sgen[st][reg] = seq; }
+static inline void args_dirty_all(void) { for (int st = 0; st < NVN_RESOURCE_STAGES; st++) { args_dirty(st); g_args_ubd_ugen[st] = g_args_seq; } }
 static inline int args_changed(int st) { return g_args_gen[st] > g_args_wrote[st] || g_args_ugen[st] > g_args_wrote[st]; }
+// The uniform slots a deferred update overlaps read a shadow from now on: their stages' blocks are patched (encode_args_), and the slots marked for ubd_conflict_ubo
 static void ubd_dirty(uint64_t lo, uint64_t hi) {
     for (int st = 0; st < NVN_RESOURCE_STAGES; st++) {
-        if (args_changed(st)) continue;
+        uint64_t seq = 0;
         for (int r = 0; r < 16; r++) {
             const p_bind_buf *u = &S.ubo[st][r];
-            if (u->addr && lo < u->addr + u->size && u->addr < hi) { args_dirty_ubo(st); break; }
+            uint64_t sz = u->size ? u->size : 1;
+            if (u->addr && (sz > UINT64_MAX - u->addr || (lo < u->addr + sz && u->addr < hi))) {
+                if (!seq) { seq = ++g_args_seq; g_args_ugen[st] = seq; g_args_ubd_ugen[st] = seq; }
+                g_ubo_sgen[st][r] = seq;
+            }
         }
     }
 }
@@ -377,7 +384,7 @@ static void state_reset(void) {
     g_rc_skip=0;
     g_state_inited = 1;
     memset(&S, 0, sizeof S);
-    g_pso_dirty = g_dss_dirty = 1;
+    g_pso_dirty = g_dss_dirty = 1; fbc_gen_bump(); g_vbuf_ubd_clean = 0;
     for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD};
     S.color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; S.chmask.mask = 0xffffffffu;
     S.poly = (poly_st){NVN_FACE_NONE, NVN_FRONT_FACE_CCW, NVN_POLYGON_MODE_FILL, 0};
@@ -463,7 +470,7 @@ void mtl_queue_activate(uint64_t serial) {   // caller holds the submission lock
         q->serial = serial; q->next = g_queue_states; g_queue_states = q;
         state_reset(); memset(&R, 0, sizeof R);
     }
-    g_active_queue = q; g_pso_dirty = g_dss_dirty = 1; args_dirty_all();
+    g_active_queue = q; g_pso_dirty = g_dss_dirty = 1; args_dirty_all(); fbc_gen_bump(); g_vbuf_ubd_clean = 0;
 }
 void mtl_queue_forget(uint64_t serial) {   // caller holds the submission lock
     queue_state **p = &g_queue_states;
@@ -473,7 +480,7 @@ void mtl_queue_forget(uint64_t serial) {   // caller holds the submission lock
     if (g_active_queue == q) {
         g_active_queue = NULL;
         state_reset(); memset(&R, 0, sizeof R);
-        args_dirty_all();
+        args_dirty_all(); fbc_gen_bump(); g_vbuf_ubd_clean = 0;
     }
     for(int i=0;i<6;i++) if(q->programs[i].serial) mtl_prog_unpin(&q->programs[i]);
     for(int i=0;i<9;i++) mtl_tex_unpin(q->rt_pins[i]);

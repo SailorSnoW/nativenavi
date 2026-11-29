@@ -60,6 +60,11 @@ static int *g_treg_transient; static size_t g_ntreg_transient, g_treg_transient_
 static _Atomic uint64_t g_tser[1 << 20];
 static inline uint64_t tid_ser(int tid) { return tid > 0 && tid < (1 << 20) ? atomic_load_explicit(&g_tser[tid], memory_order_relaxed) : 0; }
 static inline uint64_t h_ser(uint64_t h) { return tid_ser((int)(h & 0xfffff)); }
+// Moves when a texture ID's registration changes (mtl_reg_tex, treg_gone) and when S or R is replaced outside state_op: the per-draw scans' negative caches (fb_prepare,
+// fb_depth_rule, ubd_conflict_textures, ubd_conflict_sh) hold for one value. A scan stamps the value it loaded before it looked, so a registration during it (release) invalidates
+static _Atomic uint64_t g_fbc_gen = 1;
+static inline uint64_t fbc_gen_load(void) { return atomic_load_explicit(&g_fbc_gen, memory_order_acquire); }
+static inline void fbc_gen_bump(void) { atomic_fetch_add_explicit(&g_fbc_gen, 1, memory_order_release); }
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static void **g_sview; static uint64_t *g_srid; static int g_nsreg;
 static void **g_sview_w; static uint64_t *g_srid_w; static float (*g_sbk)[4];   // a sampler's twin for a border colour Metal lacks (retained, NULL = none) and its factors k (nvn_border.h)
 static _Atomic int g_border_any;   // sticky; set before the lazy Metal creation, so the first draw keeps the corrections
@@ -285,8 +290,10 @@ void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *co
 // The ID stays registered but its storage is gone: nothing may make its texture until it is registered again. Set under g_rmu before nvnMemoryPoolFinalize tears anything down,
 // so a reader holding g_rmu sees a live pool for an unmarked ID. Every cached view goes behind the open submission's fence.
 static void treg_gone(treg_t *r) {
-    if (!r->gone) { reg_bump((int)(r - g_treg), 0); bcp_idx((int)(r - g_treg), &r->t, 0); }
+    int was = r->gone;
+    if (!was) { reg_bump((int)(r - g_treg), 0); bcp_idx((int)(r - g_treg), &r->t, 0); }
     r->gone = 1;
+    if (!was) fbc_gen_bump();
     treg_drop_views(r);
     treg_drop_stand(r);
 }
@@ -339,7 +346,7 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     if (id_ >= g_ntreg) { int n = id_ + 1024; g_treg = dm_realloc(g_treg, n * sizeof *g_treg, "the texture registrations"); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
     // registering what the ID already holds changes nothing
     treg_t *rr = &g_treg[id_];
-    int same = t && rr->ok && rr->has_v == (v != NULL) && !memcmp(&rr->t, t, sizeof *t) && (!v || !memcmp(&rr->v, v, sizeof *v));
+    int same = t && rr->ok && rr->has_v == (v != NULL) && !memcmp(&rr->t, t, sizeof *t) && (!v || !memcmp(&rr->v, v, sizeof *v)), was_gone = rr->gone;
     if (rr->gone) { rr->gone = 0; reg_bump(id_, 0); if (rr->ok) bcp_idx(id_, &rr->t, 1); }
     if (!same) {
         // The read mark is the ID's and stays while it holds a texture, so a streamed replacement is made under the read budget at its first read, not left to the walk's spent room.
@@ -362,6 +369,7 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
         }
         if (id_ < (1 << 20)) atomic_store_explicit(&g_tser[id_], t ? t->serial : 0, memory_order_release);
     }
+    if (!same || was_gone) fbc_gen_bump();
     os_unfair_lock_unlock(&g_rmu);
     {   // DM_NVN_TREG_ID=n logs every registration of texture ID n
         static int want = -2; if (want == -2) { const char *e = getenv("DM_NVN_TREG_ID"); want = e ? atoi(e) : -1; }

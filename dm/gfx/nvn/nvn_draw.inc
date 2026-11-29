@@ -40,7 +40,7 @@ static void lc_land(void) {
         rp_end();
         g_lc_landed++;
     }
-    R = save;
+    R = save; fbc_gen_bump();
 }
 static void lc_push(void) {
     if (g_nlc == LC_MAX) lc_land();
@@ -273,6 +273,7 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
     args_dirty_all();
     R = Rsave;
     g_pso_dirty = pso_dirty || moved; g_dss_dirty = dss_dirty || moved;
+    fbc_gen_bump(); g_vbuf_ubd_clean = 0;
     prog_resolve();
     { static int once; if (moved && !once++) MLOG("compute dispatches moved ahead of the render pass they would split (DM_NVN_CS_HOIST): first case pass %llu, %d dispatches", g_stat_pass + 1, moved); }
 }

@@ -118,13 +118,25 @@ static int state_op(uint32_t op, const void *a) {
         case OP_BIND_VBUF: case OP_BIND_VBUF1: {
             p_bind_vbuf tmp; const p_bind_vbuf *b = vbuf_rec(op, a, &tmp);
             memcpy(&S.vbuf[b->first], b->r, sizeof *b->r * b->n);
+            if (g_vbuf_ubd_ver == g_ubd_ver)   // the slots' proof (ubd_conflict), from the deferred updates' span alone
+                for (int k = 0; k < b->n; k++) {
+                    int s_ = b->first + k;
+                    if ((unsigned)s_ >= 16) continue;
+                    uint64_t va = b->r[k].address, vsz = b->r[k].size;
+                    int clean = !va || !vsz || (vsz <= UINT64_MAX - va && (va + vsz <= g_ubd_env_lo || va >= g_ubd_env_hi));
+                    if (clean) g_vbuf_ubd_clean |= (uint16_t)(1u << s_); else g_vbuf_ubd_clean &= (uint16_t)~(1u << s_);
+                }
             break;
         }
         case OP_BIND_UBO: case OP_BIND_UBO_SMALL: {   // encode_args_ patches a block whose other slots still hold
             p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, a, &tmp);
             if (resource_range_fits(b->stage, b->index, 1, 16)) {
                 S.ubo_set[b->stage] |= (uint16_t)(1u << b->index);
-                if (memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; args_dirty_ubo(b->stage); }
+                if (memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) {
+                    S.ubo[b->stage][b->index] = *b; args_dirty_ubo_reg(b->stage, b->index);
+                    uint64_t sz = b->size ? b->size : 1;
+                    if (g_nubd > 0 && b->addr && (sz > UINT64_MAX - b->addr || (b->addr + sz > g_ubd_env_lo && b->addr < g_ubd_env_hi))) g_args_ubd_ugen[b->stage] = g_args_seq;
+                }
             }
             break;
         }
@@ -365,7 +377,7 @@ static void pso_predict_rest_(void) {
     }
     g_pp_admit += (uint64_t)admitted;
     memcpy(&S, &Ssave, sizeof S); R.sc = sc0; R.has_sc = has_sc0;
-    args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; prog_resolve();
+    args_dirty_all(); g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty; fbc_gen_bump(); g_vbuf_ubd_clean = 0; prog_resolve();
     static int logged; if (g_pp_kicked > (uint64_t)kicked0 && logged++ < 20) MLOG("parallel precompile: %d draws left in this submission, %d pipelines handed to the background", draws, (int)g_pp_kicked - kicked0);
 }
 

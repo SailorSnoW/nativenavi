@@ -101,6 +101,8 @@ static int ubd_covers_scan(uint64_t lo, uint64_t hi) {
 }
 // g_ubd_ver changes with every update deferred and every landing.
 static uint64_t g_ubd_ver = 1;
+static uint64_t g_ubd_hitn;   // ubd_hits' lookups that hit: ubd_conflict_sh caches a clean answer only when none did
+static uint64_t g_vbuf_ubd_ver; static uint16_t g_vbuf_ubd_clean;   // vertex stream slots (bit s) proven outside the list of g_vbuf_ubd_ver (ubd_conflict)
 typedef struct { uint64_t lo, hi, ver, shadow; int8_t hits, covers; } ubd_memo_ent;   // shadow: 0 = not made
 enum { UBD_MEMO = 512 };
 static ubd_memo_ent g_ubd_memo[UBD_MEMO];
@@ -122,10 +124,15 @@ static inline ubd_memo_ent *ubd_memo(uint64_t lo, uint64_t hi) {
 }
 static int ubd_hits(uint64_t lo, uint64_t hi) {
     if (hi <= lo || !ubd_pf_hit(lo, hi)) return 0;
-    if (!ubd_memo_on()) return ubd_hits_scan(lo, hi);
-    ubd_memo_ent *m = ubd_memo(lo, hi);
-    if (m->hits < 0) m->hits = (int8_t)ubd_hits_scan(lo, hi);
-    return m->hits;
+    int r;
+    if (!ubd_memo_on()) r = ubd_hits_scan(lo, hi);
+    else {
+        ubd_memo_ent *m = ubd_memo(lo, hi);
+        if (m->hits < 0) m->hits = (int8_t)ubd_hits_scan(lo, hi);
+        r = m->hits != 0;
+    }
+    g_ubd_hitn += (uint64_t)r;
+    return r;
 }
 static int ubd_covers(uint64_t lo, uint64_t hi) {
     if (hi <= lo) return 1;

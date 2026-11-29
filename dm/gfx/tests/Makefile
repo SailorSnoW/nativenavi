@@ -992,6 +992,10 @@ check_t_sparse_pool_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 t_sparse_copy: t_sparse_copy.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_sparse_copy.m $(MTL_T_OBJ_NOHLE) $(FW)
 check_t_sparse_copy: RUN_ENV = MTL_DEBUG_LAYER=1
+# The per-draw scans' negative caches (fb_prepare, fb_depth_rule, ubd_conflict_textures, ubd_conflict_sh, ubd_conflict) and what invalidates them
+t_scan_cache: t_scan_cache.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_scan_cache.m $(MTL_T_OBJ) $(FW)
+check_t_scan_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 
 # Line coverage of the whole run, GPU tests included (../../sanitizers/coverage.mk; CI measures the host and texture tests only): every test of the run list built with
 # COV_FLAGS in place of the plain build ($(FLAGS) rebuilds both ways), run with -k so one failing test keeps the others' counts; writes coverage.lcov here

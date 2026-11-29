@@ -136,6 +136,13 @@ static void shmap_read(void) {
     uint8_t up_color;
     uint8_t up_chain;   // 0 not looked up, 1 one of the upscaler chain, 2 not one
     uint8_t tex_n, tex_idx[NVN_REFL_MAXB], buf_n, buf_idx[NVN_REFL_MAXB]; int lists_nb;   // sh_lists_make; lists_nb: the rf.nb they were made for + 1, 0 not made
+    uint8_t ubd_nu, ubd_ix[23];   // rf.b's bindings that read a uniform slot (ubd_conflict_ubo): 0 not listed, n + 1, 0xff too many (the whole stage is scanned)
+    // Negative caches of the per-draw scans, each valid for the generations it holds (g_fbc_gen and the stage's binding generations): ubd_conflict_textures (ubdt),
+    // ubd_conflict_sh (ubsc, also at g_ubd_ver), fb_depth_rule (fbd, for depth serial fbd_dser) and fb_prepare's fast path within an open pass (fb_c)
+    uint64_t ubdt_agen, ubdt_fgen;
+    uint64_t ubsc_ver, ubsc_agen, ubsc_ugen, ubsc_fgen; uint8_t ubsc_use_env;
+    uint64_t fbd_agen, fbd_fgen, fbd_dser;
+    uint64_t fb_c_pass, fb_c_setrt, fb_c_agen, fb_c_fgen, fb_c_spass; uint8_t fb_c_cmask, fb_c_has_depth;
     uint64_t cbs_seen; uint32_t cbs_runs;
     uint8_t ab_cbuf_only;   // 1: its only uniform-buffer reads are plain CBUF slots, so a block can be patched; 0 not decided, 2 not
     // Borrowed from its arena (a strong reference would pin retired arenas) and reused only within render pass ab_pass: another pass's arena may have been reclaimed.

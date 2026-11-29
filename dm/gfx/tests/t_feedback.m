@@ -1,5 +1,7 @@
 // Feedback snapshots: reused until the game's next barrier, skipped when nothing in the pass wrote the attachment, a tile read (fb_tile_plan) for a sample at the draw's own pixel.
 #include "../nvn/nvn_mtl.m"
+// The cases below set S.tex, S.img, rf.b and R.rt directly, past state_op and OP_SET_RT: each call takes a new g_fbc_gen (t_scan_cache checks the caches themselves)
+#define fb_prepare(pr) (fbc_gen_bump(), fb_prepare(pr))
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 module_t *g_mod; int g_nmod;
