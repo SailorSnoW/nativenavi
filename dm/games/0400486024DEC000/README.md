@@ -279,6 +279,50 @@ With **Discord status** on ([settings](../../../docs/settings.md#discord-status)
   - The menu's `GameOver` (the presence's "Game Over") is the hash of its name, not a value seen in a run.
   - Not shown: the Spiritual Stones, medallions and Gold Skulltula tokens (`IsGet.Item_Stone_*`, `IsGet.Item_Medal_*`, `PouchData.Item_Token_Gold.StockNum`): the saves tried have none, so those fields could not be checked.
 
+## HDR
+
+**Current** (2026-11-29): with the launcher's **HDR** on Game's HDR (`DM_HDR=2`) on an EDR screen, vi tells the game the display has HDR, the game renders its own HDR picture and the present shows it ([HDR output](../../../docs/reference/rendering.md#hdr-output), [vi HDR status](../../../docs/reference/services.md#vi-hdr-status)). Ported from nxnative `b78f3da0` without its BT.2446 mode, an inverse tone map of the SDR picture that the console never makes. Not run here yet: the picture, the Window › HDR menu and an external screen are untested on this fork.
+
+- **Both builds import it** (checked 2026-11-29 in the rewritten modules): 1.0.0 (v0) and 1.1.1 (v131072) `main` import `nn::vi::QueryDisplayHdrStatus`, `QueryDisplayHdrPaperWhite` and the four layer metadata setters (content gamut, HDR-to-SDR tone mapping, standard and extended content luminance ranges), no other HDR or TV query; the host answers all six. The launcher's `vi-hdr` condition offers the setting for both. Everything below was read or measured on 1.1.1 in nxnative; on 1.0.0 only the imports were looked at.
+- **The game's path** (1.1.1, static, nxnative's reading): `QueryDisplayHdrStatus` every frame from `main+0x346c6e4` while the framework byte `+0x234` is 1 (1 from boot). Extended max = min(reported peak, its preset cap 710); standard max = paper white x the preset scale at `+0x240`. Before each present it sets the standard and extended content luminance ranges, content gamut 0 and HDR-to-SDR tone mapping 0 (`main+0x570410`), no Bezier curve. With HDR on it recreates its window as `0x3D` (RGB10A2, 2560x1440), and as `0x25` again when vi reports SDR, both while it runs. The final pass's fragment shader `a4200b53be47212c` (agl_common) converts BT.709 to BT.2020 times 203 (`c3[18..20]`) and writes PQ, from the upscaler's 2560x1440 R11G11B10F output, which in HDR mode already holds values above paper white.
+- **The 710 cap** is the game's preset (`main+0x6502e0`, 1.1.1): the preset index `+0x547` is the byte at `+0x546` or `+0x548`, picked by bit 3 of the word at `+0xc`; the extended max `+0x544` = min(preset cap, preset scale x `fw+0x23e`), stored to `fw+0x238`.
+- **The HDR grade is the game's own tone map** (`AglShader.sharcb` in `ApplicationPackage`): one full-screen draw of the scene and its bloom into a 1920x1080 R11G11B10F target, before the NDSR upscaler.
+  - SDR: fragment `99d1ecbf2947464b`, ACES fitted `x(2.51x+0.03)/(x(2.43x+0.59)+0.14)`, clamped to 0..1.
+  - HDR: fragment `774f2663242dbfcf`, the same curve, then the luminance `l` (weights 0.2989, 0.5866, 0.1144) above `t` stretched toward `M`. With `k = 1 - t`, `x = (l - t) / k`, `a = (M - t) / k`: `l' = t + k·a·x / (1 + (a - 1)(1 - x)^p)`, a saturation blend by `s`, clamped to `M`.
+  - `c3[4] = (M, t, p, s)`: `M` is the extended max / 203; `t` 0.65, `p` 0.75 and `s` 0.1 are the parameter defaults at `main+0x3f269e0`.
+  - agl's display mapping (`hdr_color_mapping_compute_color_lut`, `_apply_color_lut`, `_compose` in agl_technique_pfx; program table entries at `main+0x4c04af8`, `+0x4c04b08`, `+0x4c04b18`) never runs, in either mode.
+- **Highlights stay near paper white:** ACES reaches 1.0 only at about 7.24 x paper white, so only very bright scene values approach `M`. A grey input with `M` = 710 / 203:
+
+  | Scene value (x 203 nits) | SDR nits | HDR nits |
+  |---|---|---|
+  | 1.0 | 163 | 177 |
+  | 2.0 | 186 | 258 |
+  | 2.28 | 189 | 278 |
+  | 4.0 | 198 | 395 |
+  | 7.24 and above | 203 | 709 |
+
+  In a cavern frame of nxnative's save the tone map's scene input (bloom not counted) peaked at 2.28 x paper white and its output at 270 nits (278 predicted).
+- **Measured in nxnative** (M5 Max, built-in XDR screen, potential headroom 16):
+  - With vi reporting HDR at a fixed peak while the present stayed SDR (a test build): 15,600 queries by frame 15,598; standard range 0..203, extended 0..min(peak, 710), following a new peak on the same frame; UI white is PQ code 592 (about 199 nits); with a peak of 150, below paper white, the UI stays at 592 and only highlights compress. 60 fps, frame p50 16.66 ms in both modes.
+  - A Dodongo's Cavern save, 2560x1440 window, 1,801 frames each, with an earlier HDR present:
+
+    | Mode | fps | frame p99 | game GPU p50 | present GPU p50 |
+    |---|---|---|---|---|
+    | Off (`DM_HDR=0`) | 60.00 | 17.03 ms | 6.43 ms | 0.032 ms |
+    | Game's HDR (`DM_HDR=2`, PQ window) | 59.97 | 17.11 ms | 6.43 ms | 0.040 ms |
+
+    The live headroom went from 1.2 to about 15.4 within two seconds of the layer wanting EDR; vi's peak followed in 5 % steps, 235 to 3,120 nits, and the game kept its extended max at 710. A `DM_CTL` `shot` of the PQ window, converted to SDR, matched the SDR picture's colours. With `DM_HDR` off the HDR host's shots through the present pass equalled the previous host's pixel for pixel at the same frames of the Load menu.
+  - The same view in Dodongo's Cavern 2F, Game's HDR, nits from the PQ window with BT.2020 weights (Navi moves between the two frames, so the maxima compare loosely):
+
+    | Extended max | `c3[4].x` | Tone map max | Window max | 99.9 % | 99 % | 95 % | 50 % | Above 203 nits |
+    |---|---|---|---|---|---|---|---|---|
+    | 710 | 3.4975 | 698 (Navi's core) | 535 | 158 | 55 | 24 | 3.0 | 0.001 % |
+    | 400 (vi's peak fixed at 400 nits in a test build) | 1.9704 | 221 | 226 | 158 | 55 | 25 | 3.0 | 0.001 % |
+
+  - From a macOS HDR window capture in a canyon scene (a window capture, not a panel measurement), linear luminance relative to SDR white: peak 1.85, 99.9 % 1.13, 99 % 1.06.
+- **Colours:** the PQ window holds BT.2020 values; decoded as BT.2020 the Load menu's static UI matches the SDR window's bytes within 0.3 codes (as BT.709, 4 to 11 codes off), and no pixel of a menu or a gameplay frame lies outside BT.709, so the present's conversion to BT.709 loses nothing (nxnative).
+- **Open:** a run here with HDR on (the picture, the Window › HDR menu, the headroom following the brightness slider); brighter outdoor scenes, where more of the picture should pass paper white; an external HDR screen; frame time, GPU and panel power with HDR on (`powermetrics` needs root); whether 1.0.0 asks every frame and recreates its window as 1.1.1 does.
+
 ## Offline pipeline bundle
 
 The packaging connection uses the host's existing descriptor export and bundle reader for every NVN profile (PR #2674). Its seed list includes the iPhone's rows through 2026-11-14 06:00: 10,415 added rows, including 4,447 render rows.
@@ -389,6 +433,7 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 ## Found on this game
 
 - [A scene that fits 30 fps but not 60 kept at 20 fps](../../../docs/reference/frame-rate.md#a-scene-that-fits-30-fps-but-not-60-kept-at-20-fps): found upstream on an M1 Pro, 20 fps for minutes in a place that holds 30; the frame step now probes hold 2 from hold 3. Resolved there in two hours of play; not run here.
+- [HDR output](../../../docs/reference/rendering.md#hdr-output) and [vi HDR status](../../../docs/reference/services.md#vi-hdr-status): found upstream on 1.1.1, the game rendering HDR once vi reports it ([HDR](#hdr)); its Game's HDR ported without upstream's inverse tone map. Not run here yet.
 - [A coverage build counted calls inside naked functions](../../../docs/reference/services.md#a-coverage-build-counted-calls-inside-naked-functions): the game aborted at its 26th frame under a host built for coverage, its telemetry send's result never written. Resolved.
 - [A query of a free alias page read the whole bitmap](../../../docs/reference/memory.md#a-query-of-a-free-alias-page-read-the-whole-bitmap): found by timing the host tests, where `t_svc_memory` took 89 s over its five builds; the game's own gain is not measured. Resolved.
 - [Tests of the audio device fail on a Mac in dark wake](../../../docs/reference/audio.md#tests-of-the-audio-device-fail-on-a-mac-in-dark-wake): `t_audio` failing three times out of three in an unattended run on the M2 Pro; the test runner wakes the Mac fully first. Resolved.

@@ -26,7 +26,9 @@ static void merge_rumble_to(void (*sink)(const dm_haptic_state *));
 #include "home_quit.h"
 #include "home_quit_mac.h"
 #include "ctrl_prompt.h"
+#include "../gfx/nvn/nvn_mtl.h"
 #include <signal.h>
+#include <stdatomic.h>
 #include <math.h>
 #include <sys/stat.h>
 
@@ -48,6 +50,8 @@ static int g_match_orig_vrr;
 // valid while g_match_orig != NULL
 static int32_t g_match_pick;
 static int g_match_pick_vrr;
+static void hdr_screen(NSScreen *screen);
+static void hdr_menu_screen(void);
 static void screen_refresh(NSScreen *screen) {
     if (!screen) return;
     g_screen_fps = (int)screen.maximumFramesPerSecond;
@@ -62,6 +66,8 @@ static void screen_refresh(NSScreen *screen) {
         }
         if (cur) CGDisplayModeRelease(cur);
     }
+    hdr_screen(screen);   // its EDR headroom: AppKit posts the screen parameters notification when the live headroom changes
+    hdr_menu_screen();
 }
 static _Atomic int g_fullscreen;
 int front_fullscreen(void) { return g_fullscreen; }
@@ -1202,6 +1208,90 @@ static DmAmiiboMenuDelegate *g_amiibo_menu;
 - (void)resetGame:(NSMenuItem *)it { (void)it; dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dm_reset_request("Reset Game (⌘R)"); }); }
 @end
 static DmResetTarget *g_reset_target;
+// HDR output (front.h; docs/reference/rendering.md#hdr-output): the layer the present asks for, set on the main thread, and the screen's EDR headroom to the present
+// (maximumPotentialExtendedDynamicRangeColorComponentValue, what the screen can show; maximumExtendedDynamicRangeColorComponentValue, what it shows now, above 1 only once a
+// layer wants extended range content). The HDR layer is in the screen's own colour space, extended and linear (Display P3 when the screen has none).
+static _Atomic int g_hdr_want;   // what the present asked for: 0 SDR, 1 HDR
+static int g_hdr_mode;   // main thread: what the layer has
+static CGColorSpaceRef hdr_space(NSScreen *screen) {   // +1
+    CGColorSpaceRef sc = screen.colorSpace.CGColorSpace, cs = sc ? CGColorSpaceCreateExtendedLinearized(sc) : NULL;
+    return cs ? cs : CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+}
+static void hdr_screen(NSScreen *screen) {   // main thread
+    if (!screen) return;
+    mtl_present_edr((float)screen.maximumPotentialExtendedDynamicRangeColorComponentValue, (float)screen.maximumExtendedDynamicRangeColorComponentValue);
+    if (!g_hdr_mode || !g_layer) return;
+    CGColorSpaceRef cs = hdr_space(screen);
+    if (!g_layer.colorspace || !CFEqual(g_layer.colorspace, cs)) { g_layer.colorspace = cs; LOG("front end: HDR layer in %s", screen.colorSpace.localizedName.UTF8String ?: "Display P3"); }
+    CGColorSpaceRelease(cs);
+}
+static void hdr_menu_log(const char *why);
+static void hdr_apply(void) {   // main thread
+    int m = g_hdr_want;
+    if (m == g_hdr_mode || !g_layer) return;
+    g_hdr_mode = m;
+    g_layer.wantsExtendedDynamicRangeContent = m != 0;
+    g_layer.pixelFormat = m ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+    CGColorSpaceRef cs = m ? hdr_space(g_win.screen) : NULL;   // never an RGBA16Float layer without one: its linear values would reach the panel as they are
+    g_layer.colorspace = cs;
+    CGColorSpaceRelease(cs);
+    LOG("front end: %s", m ? "HDR layer (RGBA16Float, extended range, the screen's colour space linear)" : "SDR layer (BGRA8Unorm)");
+    hdr_screen(g_win.screen);   // the live headroom changes once the layer wants extended range content
+    hdr_menu_log("layer");
+}
+void front_layer_hdr(int mode) { if (atomic_exchange(&g_hdr_want, mode) != mode) dispatch_async(dispatch_get_main_queue(), ^{ hdr_apply(); }); }
+void front_edr_poll(void) {
+    static _Atomic int pending;
+    if (atomic_exchange(&pending, 1)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ atomic_store(&pending, 0); hdr_screen(g_win.screen); });
+}
+// Window › HDR: Off and Game's HDR (DM_HDR 0 and 2), the running one ticked. A choice takes effect at the next frame and is kept as the saved choice launcher.DM_HDR
+// (docs/frontends.md#saved-choices; Off, the tested default, removes it). Game's HDR is greyed out for a game that does not import nn::vi::QueryDisplayHdrStatus, and
+// while the window's screen has no EDR headroom, where the present shows SDR and the choice stays for an EDR screen.
+static NSMenu *g_hdr_menu;
+static int hdr_screen_edr(void) { NSScreen *sc = g_win.screen; return sc && sc.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0; }   // main thread
+static const char *hdr_name(int mode) { return mode == 2 ? "Game's HDR" : "Off"; }
+static void hdr_menu_log(const char *why) {   // when the menu's state changes while Game's HDR is chosen
+    if (!mtl_hdr_requested()) return;
+    static int last = -1;
+    int nat = mtl_hdr_game_native(), edr = hdr_screen_edr(), key = nat | edr << 1;
+    if (key == last) return;
+    last = key;
+    LOG("front end: HDR menu (%s): Game's HDR %s", why,
+        !nat ? "greyed out (the game does not import nn::vi::QueryDisplayHdrStatus)" : edr ? "offered (the screen has EDR headroom)" : "greyed out (the screen has no EDR headroom; the choice is kept)");
+}
+static int hdr_listed(const char *list) {   // DM_HDR in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
+    const size_t n = strlen("DM_HDR");
+    for (const char *p = list; p && (p = strstr(p, "DM_HDR")); p += n) if ((p == list || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
+    return 0;
+}
+static void hdr_save_choice(int mode) {   // the launcher checks a saved value against launcher.json when it reads it
+    CFBundleRef b = CFBundleGetMainBundle();
+    CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
+    if (!dom) { LOG("front end: HDR %s for this run (no app bundle to keep it in)", hdr_name(mode)); return; }
+    CFPreferencesSetAppValue(CFSTR("launcher.DM_HDR"), mode ? CFSTR("2") : NULL, dom);
+    CFPreferencesAppSynchronize(dom);
+    int fixed = hdr_listed(getenv("DM_ENV_FILE_KEYS")) || hdr_listed(getenv("DM_ENV_LAUNCH_KEYS"));
+    LOG("front end: HDR %s kept as the saved choice%s", hdr_name(mode), fixed ? "; the next start still takes DM_HDR from env.txt or its launch environment" : " for the next start");
+}
+@interface DmHdrMenu : NSObject <NSMenuDelegate, NSMenuItemValidation>
+@end
+@implementation DmHdrMenu
+- (void)pick:(NSMenuItem *)item {
+    int m = (int)item.tag;
+    if (m == mtl_hdr_requested()) return;
+    mtl_hdr_set_requested(m);
+    LOG("front end: HDR %s (menu): DM_HDR=%d", hdr_name(m), m);
+    hdr_save_choice(m);
+    hdr_menu_log("menu");
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    item.state = item.tag == mtl_hdr_requested() ? NSControlStateValueOn : NSControlStateValueOff;
+    return item.tag == 0 || (mtl_hdr_game_native() && hdr_screen_edr());
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu { (void)menu; hdr_menu_log("opened"); }
+@end
+static void hdr_menu_screen(void) { if (!g_hdr_menu) return; [g_hdr_menu update]; hdr_menu_log("screen"); }   // main thread
 void front_run(void (*guest)(void)) {
     // latency-critical: macOS does not trade frame time for power while the frame rate is capped
     static id activity __attribute__((unused));
@@ -1313,6 +1403,21 @@ void front_run(void (*guest)(void)) {
         }
         [[bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""] setSubmenu:wm];
         [wm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        {
+            static DmHdrMenu *hdrm;
+            hdrm = [DmHdrMenu new];
+            NSMenu *hm = [[NSMenu alloc] initWithTitle:@"HDR"];
+            hm.delegate = hdrm;
+            const int modes[2] = {0, 2};
+            for (int i = 0; i < 2; i++) {
+                NSMenuItem *it = [hm addItemWithTitle:@(hdr_name(modes[i])) action:@selector(pick:) keyEquivalent:@""];
+                it.tag = modes[i];
+                it.target = hdrm;
+            }
+            [wm addItem:[NSMenuItem separatorItem]];
+            [[wm addItemWithTitle:@"HDR" action:nil keyEquivalent:@""] setSubmenu:hm];
+            g_hdr_menu = hm;
+        }
         NSApp.mainMenu = bar;
         if (want_fs) {
             g_fs_asked = CACurrentMediaTime();

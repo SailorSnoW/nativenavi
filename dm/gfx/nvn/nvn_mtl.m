@@ -159,6 +159,7 @@ static uint64_t g_ft_addr[31];   // as last set: a waiting run of mesh draws is 
 static uint32_t g_ft_valid;
 static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip, g_vbuf_copies, g_vbuf_copy_bytes;
 static id<MTL4ArgumentTable> g_present_args;
+enum { PRESENT_UNIFORMS = 12 };   // floats of the present pass's constants (present.metal Crop, present_uniforms)
 static id<MTLBuffer> g_present_uv[3];
 static uint64_t g_present_alloc_fence[3];
 // Under g_pq_mu: per present allocator, the newest ticket its feedback reported done; reset only once it reaches the ticket that last used it. Not g_pq_done, which runs

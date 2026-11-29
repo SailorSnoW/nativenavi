@@ -13,7 +13,7 @@ typedef struct nq_node {
     unsigned kind, mode, closed, waiting, ahead; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor, wait_since; unsigned wait_kind, wait_said; const sync_t *sync_source; nq_receipt *receipt;
     nq_signal *signals; unsigned signal_count;
-    tex_t texture; double period; int crop[4];
+    tex_t texture; double period; int crop[4]; int vi_hdr;   // NQ_PRESENT: vi_hdr, vi's HDR answer when the game queued the frame
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame, submitted; } nq_job;
@@ -410,7 +410,7 @@ static void *nq_worker(void *unused) {
                 fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);
-                present=mtl_present(&n->texture,n->period,n->crop,&copy);
+                present=mtl_present(&n->texture,n->period,n->crop,n->vi_hdr,&copy);
                 mtl_tex_unpin(n->texture.serial);
             }
             nq_cost_end(cost);
@@ -578,6 +578,7 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     nq_node *n=nq_append(j,NQ_PRESENT);
     n->texture=*t; mtl_tex_pin(t->serial); n->period=period;
     if(crop) memcpy(n->crop,crop,sizeof n->crop);
+    n->vi_hdr=mtl_hdr_vi_answer();   // here, not on the worker: the game may ask vi again, and get another answer, before the worker replays this present
     pthread_mutex_lock(&nq_mu);
     j->receipt->refs++;
     uint64_t ticket=(uintptr_t)j->receipt;

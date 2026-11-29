@@ -3,7 +3,7 @@
 The Mac app shows the game's settings in a [window](#the-mac-settings-window) before the game starts. A setting that only matters while another is on appears under it and disappears when that one is turned off. Click **Play** to start; the app remembers your choices for the next start. The settings are grouped under **Game**, **Controls** and **Performance**, and **Practice** in an app that carries the practice tools.
 
 - [Tested defaults](#tested-defaults)
-- [Game](#game): [Frame rate](#frame-rate), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status)
+- [Game](#game): [Frame rate](#frame-rate), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status)
 - [Controls](#controls): [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Stick dead zone](#stick-dead-zone), [Switch 2 controllers](#switch-2-controllers), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [Practice](#practice): [Practice tools](#practice-tools)
@@ -76,6 +76,16 @@ Shown under [3D upscaler](#3d-upscaler) while it is on **MetalFX**. MetalFX's sp
 
 - **When to change it:** by taste. Lower it when edges and fine textures look harsher than with the game's own upscaler, raise it when the picture looks soft.
 - **Cost:** none measurable; it changes one draw the swap already makes.
+
+### HDR
+
+For a screen that shows HDR (Apple calls it EDR: a MacBook Pro's XDR screen, an HDR monitor). **Off**, the default, is the usual picture.
+
+- **Game's HDR:** the game is told the screen has HDR and draws its own HDR picture, as a Switch 2 does on an HDR TV: highlights brighter than white, while menus and text stay at the screen's usual white. The game sets how far highlights go from how far above its usual white the screen can go now, which follows the screen's brightness setting: at a low brightness setting there is more room above white than at full brightness.
+- **On a screen without HDR** nothing changes: the picture is the same as with Off. Moving the window to such a screen goes back to SDR within about a second, and back to Game's HDR on an HDR screen.
+- **While you play:** Window › HDR switches between Off and Game's HDR at once; the current one is ticked. Game's HDR is greyed out while the window is on a screen without HDR (your choice stays and comes back on an HDR screen). The choice is kept for the next start, as the settings window keeps it.
+- **Cost:** a bright picture uses more of the screen's power, which matters on a battery; the GPU time is a fraction of a millisecond.
+- **Where:** under Advanced settings in the [settings window](#the-mac-settings-window), or `DM_HDR=2` in the app's `env.txt` ([the game's note](../dm/games/0400486024DEC000/README.md#hdr)).
 
 ### Game language
 
@@ -253,6 +263,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Screen upscaling | `DM_PRESENT_UPSCALE` | `off`, `metalfx` |
 | 3D upscaler | `DM_UPSCALER` | `game`, `metalfx` |
 | 3D upscaler sharpness | `DM_UPSCALER_SHARPNESS` | `0.0` to `1.0` |
+| HDR | `DM_HDR` | `0` Off, `2` Game's HDR |
 | Game language | `DM_LANG` | a language code, such as `ja` |
 | Display mode | `DM_FULLSCREEN` | `1` fullscreen, `0` a window |
 | Discord status | `DM_DISCORD` | `1`, `0` |

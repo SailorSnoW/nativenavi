@@ -46,6 +46,15 @@ def audio_input_capable(modules):
     return False
 
 
+def imports_prefix(modules, prefix):   # a module imports a symbol whose name starts with prefix (loader.c dm_game_imports reads main)
+    for module in modules:
+        if not module.is_file(): continue
+        try: symbols = dynsyms(module.read_bytes())
+        except (AssertionError, KeyError, IndexError, ValueError, struct.error): continue
+        if any(not defined and name.startswith(prefix) for name, defined, _ in symbols): return True
+    return False
+
+
 def defined(img):
     try:
         table = symbol_table(img)

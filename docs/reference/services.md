@@ -702,8 +702,16 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** `CRASH sig=11 addr=0 pc=0` with the link register just after a call to a `vi::SetLayerNextHdr…` function.
 - **Cause:** the SDK forwards a layer's HDR metadata through a table its graphics system fills, which is null on the host.
-- **Fix:** the layer HDR metadata calls the host takes over succeed with nothing to apply (`dm/gfx/hle_vi.c`): the content gamut, the HDR to SDR tone mapping, and the standard and extended content luminance ranges. The host presents SDR (`vi::QueryDisplayHdrStatus` says so).
+- **Fix:** the layer HDR metadata calls the host takes over succeed with nothing to apply (`dm/gfx/hle_vi.c`): the content gamut, the HDR to SDR tone mapping, and the standard and extended content luminance ranges. The HDR layer takes no metadata ([HDR output](rendering.md#hdr-output)), so the values are only logged, with `DM_HDR=2`, when they change (at most a line a second each).
 - **Found on:** Donkey Kong Bananza (the set calls).
+
+### vi HDR status
+
+- **Symptom:** with the SDR answer the game never renders HDR on an HDR display: Ocarina of Time keeps an 8-bit window (`0x25`).
+- **Cause:** `nn::vi::QueryDisplayHdrStatus` (on, format, peak in nits) and `QueryDisplayHdrPaperWhite` are answered by the host at the public wrapper (`HLE_FORCE`, `hle_vi.c`), so the SDK's own `DefaultDisplay::QueryHdrStatus`, with its cached status and status event, never runs: a game that asks every frame gets the host's answer every frame, and there is no event to signal. That answer was always SDR.
+- **Fix:** the answer is the present's (`mtl_hdr_vi` in `nvn_present.inc`): with `DM_HDR=2` on a screen with EDR headroom, HDR output (format 1, the flag set, as the SDK's version derives it) with a peak of the live headroom x 203 nits, smoothed and in 5 % steps ([HDR output](rendering.md#hdr-output)); SDR otherwise. Paper white is 203 nits (BT.2408). With `DM_HDR=2` the answer is logged when it changes, at most a line a second. Found upstream (upstream nxnative `b78f3da0`).
+- **Check:** `make -C dm/host/tests build/t_vi_hdr` and run it.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#hdr) in nxnative (1.1.1, v131072): it asks every frame, recreates its window as RGB10A2 holding PQ once told HDR, and follows a new peak on the same frame.
 
 ### oe calls answered without an applet proxy
 

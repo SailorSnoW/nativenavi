@@ -1,6 +1,4 @@
 // The present (swapchain texture to the CAMetalLayer), screenshots, texture dumps, presentation times and upscaling in the present.
-static id<MTLRenderPipelineState> g_blit_pso;
-static MTLPixelFormat g_blit_fmt;
 static id<MTLSamplerState> g_blit_samp;
 static uint64_t g_present_n;
 // screenshot requests, checked at every present
@@ -69,8 +67,12 @@ void dm_gfx_shot_at(long k, const char *path) {
     else MLOG("[RED] more than %d screenshot requests; dropping %s", SHOTQ_MAX, path);
     pthread_mutex_unlock(&g_shotq_mu);
 }
+// A window of 8-bit channels: its bytes are what a screenshot saves, and what the SDR present shows as they are
+static int present_fmt_8bit(MTLPixelFormat pf) {
+    return pf == MTLPixelFormatRGBA8Unorm || pf == MTLPixelFormatRGBA8Unorm_sRGB || pf == MTLPixelFormatBGRA8Unorm || pf == MTLPixelFormatBGRA8Unorm_sRGB;
+}
 // DM_NVN_SHOT_OUT=WIDTHxHEIGHT: the shot is the picture upscaled to that size by the present pass. Without it, a cropped window is captured the same way at its own size:
-// outside the crop the texture holds stale texels that differ from run to run.
+// outside the crop the texture holds stale texels that differ from run to run. A window of another format (a PQ window) is drawn the same way through its route into 8 bits.
 static void shot(id<MTLTexture> src, const char *path, int screen, const int crop[4]) {
     static int out_w = -1, out_h;
     if (out_w < 0) {
@@ -82,7 +84,7 @@ static void shot(id<MTLTexture> src, const char *path, int screen, const int cro
     }
     id<MTLTexture> read = src;
     NSUInteger r[4]; int cropped = screen && !out_w && present_crop_rect(src, crop, r) && (r[0] || r[1] || r[2] != src.width || r[3] != src.height);
-    if ((out_w || cropped) && screen) {
+    if ((out_w || cropped || !present_fmt_8bit(src.pixelFormat)) && screen) {
         NSUInteger ow = out_w ? (NSUInteger)out_w : src.width, oh = out_w ? (NSUInteger)out_h : src.height;
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:ow height:oh mipmapped:NO];
         d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
@@ -97,8 +99,7 @@ static void shot(id<MTLTexture> src, const char *path, int screen, const int cro
         }
         read = out;
     }
-    if (read.pixelFormat != MTLPixelFormatRGBA8Unorm && read.pixelFormat != MTLPixelFormatRGBA8Unorm_sRGB &&
-        read.pixelFormat != MTLPixelFormatBGRA8Unorm && read.pixelFormat != MTLPixelFormatBGRA8Unorm_sRGB) {
+    if (!present_fmt_8bit(read.pixelFormat)) {
         MLOG("[RED] screenshot does not support format %lu", (unsigned long)read.pixelFormat);
         return;
     }
@@ -527,20 +528,179 @@ void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v) {
     if (!ev) { atomic_store(&g_present_hold_v, 0); g_present_hold = nil; return; }
     g_present_hold = ev; atomic_store(&g_present_hold_v, v);
 }
-static void present_pipeline(MTLPixelFormat format) {
-    if (!g_blit_pso || g_blit_fmt != format) {
+// ---------- HDR output (DM_HDR=2, Game's HDR): docs/reference/rendering.md#hdr-output ----------
+// The route by the window's format, the drawable's, and vi's answer when the game queued the frame: a 10-bit window queued after an HDR answer holds PQ BT.2100.
+enum { ROUTE_COPY, ROUTE_SRGB_LINEAR, ROUTE_PQ_LINEAR, ROUTE_PQ_SDR, ROUTE_N };
+static const char *const k_route_fn[ROUTE_N] = {"fs", "fs_srgb_linear", "fs_pq_linear", "fs_pq_to_sdr"};
+enum { HDR_LAYER_SDR, HDR_LAYER_HDR };   // front_layer_hdr's modes
+// DM_HDR as launched until a front end's menu or DM_CTL sets it (no setenv while other threads read it); -1 until read
+static _Atomic int g_hdr_req = -1;
+static int hdr_mode_parse(const char *e) {
+    if (!e || !*e || !strcmp(e, "0")) return 0;
+    if (!strcmp(e, "2")) return 2;
+    MLOG("[RED] DM_HDR=%s: 0 (Off) or 2 (Game's HDR); upstream's 1 (BT.2446, an inverse tone map of the SDR picture) is not in this host: Off", e);
+    return 0;
+}
+static int hdr_mode(void) {
+    int m = atomic_load_explicit(&g_hdr_req, memory_order_relaxed);
+    if (m >= 0) return m;
+    int was = -1;
+    atomic_compare_exchange_strong(&g_hdr_req, &was, hdr_mode_parse(getenv("DM_HDR")));
+    return atomic_load(&g_hdr_req);
+}
+int mtl_hdr_requested(void) { return hdr_mode(); }
+void mtl_hdr_set_requested(int mode) { atomic_store(&g_hdr_req, mode == 2 ? 2 : 0); }
+__attribute__((weak)) int dm_game_imports(const char *prefix) { (void)prefix; return 0; }   // loader.c; graphics tests have no modules
+static _Atomic int g_hdr_game_native = -1;   // the modules are loaded before the first present and the front end's menu
+int mtl_hdr_game_native(void) {
+    int v = atomic_load(&g_hdr_game_native);
+    if (v >= 0) return v;
+    int was = -1;
+    atomic_compare_exchange_strong(&g_hdr_game_native, &was, dm_game_imports("_ZN2nn2vi21QueryDisplayHdrStatus") != 0);
+    return atomic_load(&g_hdr_game_native);
+}
+// vi's last answer, read on the game's thread when it queues a present (nvn_queue_present) and carried with the frame (pq_item.vi_hdr) to present_now, which sets
+// t_present_vi: a frame still queued when the answer changes keeps the decode it was rendered for. Another thread takes the last answer.
+static _Atomic int g_hdr_vi_on;
+static __thread int t_present_vi = -1;
+int mtl_hdr_vi_answer(void) { return atomic_load_explicit(&g_hdr_vi_on, memory_order_relaxed); }
+static int present_vi_hdr(void) { return t_present_vi >= 0 ? t_present_vi : atomic_load_explicit(&g_hdr_vi_on, memory_order_relaxed); }
+static int present_src_pq(MTLPixelFormat pf) { return (pf == MTLPixelFormatRGB10A2Unorm || pf == MTLPixelFormatBGR10A2Unorm) && present_vi_hdr(); }
+static int present_route(MTLPixelFormat src, MTLPixelFormat dst) {
+    int pq = present_src_pq(src);
+    static atomic_int f16_told;
+    if (src == MTLPixelFormatRGBA16Float && hdr_mode() && !atomic_exchange(&f16_told, 1)) MLOG("[RED] present: an RGBA16Float window (scRGB) is shown as 8-bit values in HDR");
+    if (dst == MTLPixelFormatRGBA16Float) return pq ? ROUTE_PQ_LINEAR : ROUTE_SRGB_LINEAR;
+    return pq ? ROUTE_PQ_SDR : ROUTE_COPY;
+}
+// The screen's EDR headroom (mtl_present_edr, pushed by the front end): potential, the most it can show (above 1 on an EDR screen), and live, what it shows now (on the Mac
+// above 1 only while a layer wants extended range content). Under g_hdr_mu.
+static pthread_mutex_t g_hdr_mu = PTHREAD_MUTEX_INITIALIZER;
+static float g_edr_pot, g_edr_live;
+static int g_edr_pushed;
+static int g_hdr_cap = -1, g_hdr_cap_raw;   // whether the screen has EDR headroom, debounced: a change counts once it has held for a second
+static uint64_t g_hdr_cap_since;
+static double g_hdr_s;   // the live headroom smoothed (hdr_headroom_locked), and when
+static uint64_t g_hdr_s_at;
+void mtl_present_edr(float potential, float live) {
+    pthread_mutex_lock(&g_hdr_mu);
+    int changed = !g_edr_pushed || (potential > 1.0f) != (g_edr_pot > 1.0f);
+    g_edr_pot = potential; g_edr_live = live; g_edr_pushed = 1;
+    pthread_mutex_unlock(&g_hdr_mu);
+    if (changed && hdr_mode()) MLOG("HDR: the screen's EDR headroom is %.2f at most, %.2f now", potential, live);
+}
+static int hdr_capable_locked(uint64_t now) {
+    if (!g_edr_pushed) return 0;   // no window (headless, or before it opens): SDR
+    int raw = g_edr_pot > 1.0f;
+    if (g_hdr_cap < 0) { g_hdr_cap = g_hdr_cap_raw = raw; g_hdr_cap_since = now; return raw; }
+    if (raw != g_hdr_cap_raw) { g_hdr_cap_raw = raw; g_hdr_cap_since = now; }
+    if (raw != g_hdr_cap && now - g_hdr_cap_since >= 1000000000ull) {
+        g_hdr_cap = raw;
+        MLOG("HDR: the screen %s EDR headroom (%.2f at most)", raw ? "has" : "has no", g_edr_pot);
+    }
+    return g_hdr_cap;
+}
+// The live headroom as vi reports it: a fall at once (the screen clips above it), a rise over about half a second (exponential, 0.125 s), in steps of 5 % rounded down so
+// the game's peak does not follow every small change; 1 at least
+static double hdr_headroom_locked(uint64_t now) {
+    double live = g_edr_live > 1.0f ? g_edr_live : 1.0;
+    if (!g_hdr_s_at || live <= g_hdr_s) g_hdr_s = live;
+    else {
+        g_hdr_s += (live - g_hdr_s) * (1 - exp(-(double)(now - g_hdr_s_at) / 1e9 / 0.125));
+        if (live - g_hdr_s < live * 0.005) g_hdr_s = live;
+    }
+    g_hdr_s_at = now;
+    double q = pow(1.05, floor(log(g_hdr_s) / log(1.05) + 1e-9));
+    static uint64_t logged_at;
+    static double logged = -1;
+    if (q != logged && now - logged_at >= 1000000000ull && hdr_mode()) { MLOG("HDR: headroom taken as %.2f (the screen's now %.2f)", q, live); logged = q; logged_at = now; }
+    return q;
+}
+static int hdr_capable(void) { pthread_mutex_lock(&g_hdr_mu); int c = hdr_capable_locked(now_ns()); pthread_mutex_unlock(&g_hdr_mu); return c; }
+// HDR output with DM_HDR=2 on a screen with EDR headroom, the peak being the live headroom x the paper white (at most PQ's 10000 nits), so the game's own tone map
+// targets the range the screen shows now; SDR otherwise
+int mtl_hdr_vi(uint16_t *peak) {
+    *peak = 0;
+    int edr = 0;
+    double nits = 0;
+    if (hdr_mode() == 2) {
+        pthread_mutex_lock(&g_hdr_mu);
+        uint64_t now = now_ns();
+        edr = hdr_capable_locked(now);
+        if (edr) nits = hdr_headroom_locked(now) * MTL_HDR_PAPER_WHITE;
+        pthread_mutex_unlock(&g_hdr_mu);
+    }
+    atomic_store_explicit(&g_hdr_vi_on, edr, memory_order_relaxed);
+    if (edr) *peak = (uint16_t)fmin(fmax(round(nits), 1), 10000);
+    return edr;
+}
+// The present pass's constants (present.metal Crop): the crop rectangle of tex and its edges clamped to texel centres (r: x, y, w, h), flipped for the lower-left origin;
+// the paper white the PQ routes divide by
+static void present_uniforms(float u[PRESENT_UNIFORMS], id<MTLTexture> tex, const NSUInteger r[4], int flipped) {
+    NSUInteger tw = tex.width, th = tex.height, cx = r[0], cy = r[1], cw = r[2], ch = r[3];
+    memset(u, 0, sizeof(float) * PRESENT_UNIFORMS);
+    u[0] = (float)cx / tw; u[1] = (float)cy / th; u[2] = (float)cw / tw; u[3] = (float)ch / th;
+    u[4] = (cx + 0.5f) / tw; u[5] = (cy + 0.5f) / th; u[6] = (cx + cw - 0.5f) / tw; u[7] = (cy + ch - 0.5f) / th;
+    if (flipped) { u[1] += u[3]; u[3] = -u[3]; }   // the window image is stored bottom-up
+    u[8] = MTL_HDR_PAPER_WHITE;
+}
+static int hdr_layer_want(void) { return hdr_mode() == 2 && hdr_capable() ? HDR_LAYER_HDR : HDR_LAYER_SDR; }
+void front_layer_hdr(int mode);
+void front_edr_poll(void);
+__attribute__((weak)) void front_layer_hdr(int mode) { (void)mode; }   // front_mac.m; graphics tests have no front end
+__attribute__((weak)) void front_edr_poll(void) {}
+// At each present (the present thread): with Game's HDR the screen's headroom is asked for every 32 presents, and a new layer is asked for once it is wanted at two
+// presents in a row; Off asks for the SDR layer again. One HDR layer for both HDR routes, so a game that changes its window's format does not change the layer.
+static void hdr_layer_update(MTLPixelFormat src) {
+    static int asked = HDR_LAYER_SDR, last = HDR_LAYER_SDR, sdr_told, native_told, route_was = -1;
+    static unsigned polls;
+    static uint32_t native_8bit;
+    int on = hdr_mode() == 2;
+    if (on && polls++ % 32 == 0) front_edr_poll();
+    if (on && !native_told) {
+        native_told = 1;
+        int v = mtl_hdr_game_native();
+        MLOG("HDR: Game's HDR; the game %s nn::vi::QueryDisplayHdrStatus%s", v ? "imports" : "does not import", v ? "" : ": it never asks, and its SDR picture is shown as it is");
+    }
+    native_8bit = on && present_vi_hdr() && present_fmt_8bit(src) ? native_8bit + 1 : 0;
+    if (native_8bit == 600 && !sdr_told) { sdr_told = 1; MLOG("HDR: the game still presents an 8-bit window 600 presents after vi reported HDR: shown as SDR"); }
+    int want = on ? hdr_layer_want() : HDR_LAYER_SDR, again = want == last;
+    last = want;
+    int route = want == HDR_LAYER_HDR ? present_route(src, MTLPixelFormatRGBA16Float) : -1;
+    if (route != route_was && route >= 0) MLOG("HDR: the window (format %lu) takes %s", (unsigned long)src, route == ROUTE_PQ_LINEAR ? "the PQ route (PQ decoded, BT.2020 to BT.709)" : "the SDR route (sRGB decoded)");
+    route_was = route;
+    if (want == asked || !again) return;
+    MLOG("HDR: the layer %s (window format %lu)", want == HDR_LAYER_HDR ? "RGBA16Float, extended range" : "BGRA8, SDR", (unsigned long)src);
+    asked = want;
+    front_layer_hdr(want);
+}
+// By drawable format and route, made once each and kept: the present thread, the display link's, screenshots and whole-window captures all draw through them
+static pthread_mutex_t g_present_pso_mu = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *g_present_pso;
+static uint64_t g_present_pso_made;   // t_present_crop
+static id<MTLRenderPipelineState> present_pipeline(MTLPixelFormat format, int route) {
+    NSNumber *key = @((uint64_t)format << 8 | (uint64_t)route);
+    pthread_mutex_lock(&g_present_pso_mu);
+    id<MTLRenderPipelineState> ps = g_present_pso[key];
+    if (!ps) {
         NSError *e = nil;
         id<MTLLibrary> lib = host_lib("present", &e);
         if (!lib) MDIE("present shader compile failed %s", e.localizedDescription.UTF8String);
         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [lib newFunctionWithName:@"vs"]; pd.fragmentFunction = [lib newFunctionWithName:@"fs"];
+        pd.vertexFunction = [lib newFunctionWithName:@"vs"]; pd.fragmentFunction = [lib newFunctionWithName:@(k_route_fn[route])];
         pd.colorAttachments[0].pixelFormat = format;
-        g_blit_pso = dev_rps(pd, &e);
-        if (!g_blit_pso) MDIE("present pipeline failed %s", e.localizedDescription.UTF8String);
-        g_blit_fmt = format;
-        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; sd.supportArgumentBuffers = YES;
-        g_blit_samp = [g_dev newSamplerStateWithDescriptor:sd];
+        ps = dev_rps(pd, &e);
+        if (!ps) MDIE("present pipeline %s for format %lu failed %s", k_route_fn[route], (unsigned long)format, e.localizedDescription.UTF8String);
+        if (!g_present_pso) g_present_pso = [NSMutableDictionary dictionary];
+        g_present_pso[key] = ps;
+        g_present_pso_made++;
+        if (!g_blit_samp) {
+            MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; sd.supportArgumentBuffers = YES;
+            g_blit_samp = [g_dev newSamplerStateWithDescriptor:sd];
+        }
     }
+    pthread_mutex_unlock(&g_present_pso_mu);
+    return ps;
 }
 // The present samples only NVN's valid source rectangle, clamped to texel centres so bilinear filtering reads nothing outside. It samples the raw swapchain bytes as the
 // Switch's scan-out does: an sRGB source gets a non-sRGB view, else the picture comes out dark. A replaced view is released after the submissions that used it complete.
@@ -598,7 +758,8 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
         MLOG("present crop: source texture %lux%lu, valid %lu,%lu %lux%lu → target %lux%lu", (unsigned long)src.width, (unsigned long)src.height,
              (unsigned long)cx, (unsigned long)cy, (unsigned long)cw, (unsigned long)ch, (unsigned long)dst.width, (unsigned long)dst.height);
     }
-    present_pipeline(dst.pixelFormat);
+    int route = present_route(src.pixelFormat, dst.pixelFormat);
+    id<MTLRenderPipelineState> ps = present_pipeline(dst.pixelFormat, route);
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     double dw = dst.width, dh = dst.height;
     MTLViewport vp = present_fit(dw, dh);
@@ -613,12 +774,11 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
     [en setViewport:vp];
-    [en setRenderPipelineState:g_blit_pso];
+    [en setRenderPipelineState:ps];
     [en setFragmentTexture:present_raw_src(src) atIndex:0];
     [en setFragmentSamplerState:g_blit_samp atIndex:0];
-    float uv[8] = {(float)cx / src.width, (float)cy / src.height, (float)cw / src.width, (float)ch / src.height,
-                   (cx + 0.5f) / src.width, (cy + 0.5f) / src.height, (cx + cw - 0.5f) / src.width, (cy + ch - 0.5f) / src.height};
-    if (atomic_load_explicit(&g_origin_ll, memory_order_relaxed)) { uv[1] += uv[3]; uv[3] = -uv[3]; }   // the window image is stored bottom-up
+    float uv[PRESENT_UNIFORMS];
+    present_uniforms(uv, src, r, atomic_load_explicit(&g_origin_ll, memory_order_relaxed));
     [en setFragmentBytes:uv length:sizeof uv atIndex:0];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [en endEncoding];

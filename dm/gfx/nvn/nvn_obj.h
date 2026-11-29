@@ -277,7 +277,7 @@ typedef struct { int32_t on; } p_rast_discard;
 void mtl_exec(const uint8_t *handle);
 void mtl_sub_fill(uint64_t dst, uint64_t n, uint32_t value);
 void mtl_exec_rest(const uint64_t *handles, int n);   // the handles of this submission after the current one (pass lookahead)
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], uint64_t *copy);   // returns the ticket at once; period_s: minimum display time (0 = none); *copy: its snapshot copy (0 = none)
+uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], int vi_hdr, uint64_t *copy);   // returns the ticket at once; period_s: minimum display time (0 = none); vi_hdr: mtl_hdr_vi_answer when the game queued it; *copy: its snapshot copy (0 = none)
 void mtl_present_wait(uint64_t ticket);                    // its blit committed to the GPU queue
 void mtl_present_wait_texture(uint64_t ticket, uint64_t copy);   // with a snapshot, its copy has run on the GPU; else as mtl_present_wait
 void mtl_present_flush(void);

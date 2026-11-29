@@ -21,6 +21,9 @@ uint64_t now_ns(void) { return bp_now(); }
 static int failed, cases;
 #define EXPECT(n, w, v) do { int a=(w),b=(v); cases++; printf("%s expected %d → got %d %s\n",n,a,b,a==b?"✓":"✗");failed+=a!=b; } while(0)
 static const uint8_t colors[4][4]={{255,0,0,255},{0,255,0,255},{0,0,255,255},{255,255,0,255}};
+#ifndef CROP_LEGACY_HEADER
+extern int g_layer_hdr,g_layer_hdr_calls;   // t_host_stubs.c: the HDR layer the present asked for (front_layer_hdr)
+#endif
 static void present_progress(uint64_t *queued, uint64_t *done) { pthread_mutex_lock(&g_pq_mu); *queued = g_pq_in; *done = g_pq_done; pthread_mutex_unlock(&g_pq_mu); }   // the display queue's counters
 
 #ifndef CROP_LEGACY_HEADER
@@ -33,6 +36,143 @@ static int check_present_resize(id<MTLTexture> src, int w, int h) {
     [cb beginCommandBufferWithAllocator:al];int kind=present_encode_m4(cb,src,out,NULL,g_present_uv[0],&g_fx_present);[cb endCommandBuffer];
     [g_q4 commit:&cb count:1];[g_q4 signalEvent:ev value:1];
     EXPECT("resize present completes",1,[ev waitUntilSignaledValue:1 timeoutMS:10000]);res_remove(out);return kind;
+}
+
+// ---------- HDR output (DM_HDR=2): the present's routes, its pipelines, the headroom vi takes, the layer it asks for ----------
+// Reference values: sRGB code 118 decodes to 0.181164; PQ code 594/1023 is 202.9 nits, / 203 = 0.99958 (sRGB code 254.95). BT.709 linear (0.5, 0.25, 0.125) is BT.2020
+// (0.40144, 0.26585, 0.14215), PQ codes at 203 nits a unit (499, 458, 398), which decode to sRGB codes (187.6, 137.1, 98.9); BT.2020 red at paper white is BT.709 (1.6605, -0.1246, -0.0182)
+#define EXPECTF(n, w, v, tol) do { double a_=(w),b_=(v); int ok_=fabs(a_-b_)<=(tol); cases++; printf("%s expected %.5f → got %.5f %s\n",n,a_,b_,ok_?"✓":"✗");failed+=!ok_; } while(0)
+static id<MTLTexture> hdr_src(MTLPixelFormat pf, int w, int h, const void *texel, size_t bpp) {   // a window texture of one value
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];d.storageMode=MTLStorageModeShared;d.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> t=[g_dev newTextureWithDescriptor:d];uint8_t *b=malloc((size_t)w*h*bpp);
+    for(int i=0;i<w*h;i++)memcpy(b+i*bpp,texel,bpp);
+    [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:b bytesPerRow:w*bpp];free(b);res_add(t);res_commit();return t;
+}
+// src (whole) presented into an out_pf target of n x n, as present_offscreen_wait draws captures (with g_fx_mode, MetalFX first); the centre pixel as floats (an 8-bit
+// target as codes 0-255, R G B). Returns the kind (PRESENT_*)
+static int hdr_present(id<MTLTexture> src, MTLPixelFormat out_pf, int n, double rgb[3]) {
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:out_pf width:n height:n mipmapped:NO];d.storageMode=MTLStorageModePrivate;
+    d.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;   // what MetalFX needs to write it directly, which an HDR route must not do
+    id<MTLTexture> out=[g_dev newTextureWithDescriptor:d];int bpp=out_pf==MTLPixelFormatRGBA16Float?8:4;
+    int kind=present_offscreen_wait(src,NULL,out);
+    id<MTLBuffer> rb=[g_dev newBufferWithLength:(NSUInteger)n*n*bpp options:MTLResourceStorageModeShared];
+    if(!out||!rb){EXPECT("HDR route target and readback made",1,0);rgb[0]=rgb[1]=rgb[2]=-1;return PRESENT_FAILED;}
+    id<MTLCommandBuffer> cb=[g_q commandBuffer];id<MTLBlitCommandEncoder> bl=[cb blitCommandEncoder];
+    [bl copyFromTexture:out sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(n,n,1) toBuffer:rb destinationOffset:0 destinationBytesPerRow:n*bpp destinationBytesPerImage:n*n*bpp];
+    [bl endEncoding];[cb commit];[cb waitUntilCompleted];
+    const uint8_t *p=(const uint8_t *)rb.contents+((size_t)(n/2)*n+n/2)*bpp;
+    if(bpp==8){const __fp16 *h=(const __fp16 *)p;for(int c=0;c<3;c++)rgb[c]=h[c];}
+    else for(int c=0;c<3;c++)rgb[c]=out_pf==MTLPixelFormatBGRA8Unorm?p[2-c]:p[c];
+    return kind;
+}
+static uint32_t rgb10a2(unsigned r,unsigned g,unsigned b) { return r|g<<10|b<<20|3u<<30; }
+static void hdr_env(const char *v) { if(v)setenv("DM_HDR",v,1);else unsetenv("DM_HDR");atomic_store(&g_hdr_req,-1); }   // DM_HDR as launched, read again
+static void hdr_checks(void) {
+    double v[3];
+    // Routes by the window's format and the target's (a 10-bit window is PQ while vi reports HDR to the game)
+    EXPECT("8-bit window into BGRA8: the bytes as they are",ROUTE_COPY,present_route(MTLPixelFormatRGBA8Unorm,MTLPixelFormatBGRA8Unorm));
+    EXPECT("8-bit window into RGBA16Float: sRGB decoded",ROUTE_SRGB_LINEAR,present_route(MTLPixelFormatBGRA8Unorm_sRGB,MTLPixelFormatRGBA16Float));
+    EXPECT("10-bit window of a game never told HDR into BGRA8: as 8-bit values",ROUTE_COPY,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatBGRA8Unorm));
+    uint32_t pq594=rgb10a2(594,594,594);id<MTLTexture> pqw=hdr_src(MTLPixelFormatRGB10A2Unorm,4,4,&pq594,4);
+    hdr_present(pqw,MTLPixelFormatBGRA8Unorm,4,v);EXPECTF("a 10-bit window of a game never told HDR keeps its raw value (594 of 1023 as 148 of 255)",594.0/1023*255,v[0],1);
+    atomic_store(&g_hdr_vi_on,1);
+    EXPECT("PQ window into BGRA8: decoded to SDR",ROUTE_PQ_SDR,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatBGRA8Unorm));
+    EXPECT("PQ window into RGBA16Float: linear",ROUTE_PQ_LINEAR,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatRGBA16Float));
+    {   // vi's answer back to SDR: a 10-bit window is 8-bit values again. t_present_vi, which present_now sets from the frame's pq_item.vi_hdr, wins over the last answer
+        atomic_store(&g_hdr_vi_on,0);
+        EXPECT("vi reports SDR again: a 10-bit window into BGRA8 is 8-bit values",ROUTE_COPY,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatBGRA8Unorm));
+        EXPECT("  into RGBA16Float: sRGB decoded",ROUTE_SRGB_LINEAR,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatRGBA16Float));
+        t_present_vi=1;EXPECT("  t_present_vi 1 (the frame's answer was HDR): PQ",ROUTE_PQ_LINEAR,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatRGBA16Float));
+        atomic_store(&g_hdr_vi_on,1);t_present_vi=0;
+        EXPECT("vi reports HDR, t_present_vi 0 (the frame's answer was SDR): 8-bit values",ROUTE_COPY,present_route(MTLPixelFormatRGB10A2Unorm,MTLPixelFormatBGRA8Unorm));
+        t_present_vi=-1;
+    }
+    // PQ: the paper white vi reports (203 nits, code 594) is 1.0 on the linear route and the SDR route's white
+    hdr_present(pqw,MTLPixelFormatRGBA16Float,4,v);EXPECTF("PQ 594 on the linear route: 1.0 (paper white)",0.99958,v[0],0.002);EXPECTF("  green",0.99958,v[1],0.002);
+    hdr_present(pqw,MTLPixelFormatBGRA8Unorm,4,v);EXPECTF("PQ 594 on the SDR route: white",255,v[0],1);EXPECTF("  blue",255,v[2],1);
+    // BT.2020 primaries: a BT.709 colour stored in BT.2020 comes back as itself on both routes. The codes' own rounding gives (0.5005, 0.2504, 0.1244)
+    uint32_t c2020=rgb10a2(499,458,398);id<MTLTexture> cw=hdr_src(MTLPixelFormatRGB10A2Unorm,4,4,&c2020,4);
+    hdr_present(cw,MTLPixelFormatBGRA8Unorm,4,v);EXPECTF("BT.2020 (0.401, 0.266, 0.142) on the SDR route: BT.709 red code",187.6,v[0],1.5);EXPECTF("  green",137.1,v[1],1.5);EXPECTF("  blue",98.9,v[2],1.5);
+    hdr_present(cw,MTLPixelFormatRGBA16Float,4,v);EXPECTF("the same on the linear route: BT.709 red",0.5005,v[0],0.004);EXPECTF("  green",0.2504,v[1],0.003);EXPECTF("  blue",0.1244,v[2],0.002);
+    {   // DM_CTL "shot" and regression shots of a PQ window: drawn through the SDR route into an 8-bit picture
+        NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"t_present_crop_pq_%d.png",getpid()]];
+        uint32_t px=rgb10a2(499,458,398);id<MTLTexture> sw=hdr_src(MTLPixelFormatRGB10A2Unorm,8,8,&px,4);
+        shot(sw,path.UTF8String,1,NULL);
+        CGImageSourceRef is=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],NULL);CGImageRef img=is?CGImageSourceCreateImageAtIndex(is,0,NULL):NULL;
+        EXPECT("a screenshot of a PQ window is written",1,img!=NULL);
+        if(img){uint8_t o[4]={0};CGColorSpaceRef cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);CGContextRef cx=CGBitmapContextCreate(o,1,1,8,4,cs,(CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+            CGContextDrawImage(cx,CGRectMake(-4,-4,8,8),img);EXPECT("  as SDR: BT.709 (0.5, 0.25, 0.125) as sRGB codes (188, 137, 99)",1,abs(o[0]-188)<=2&&abs(o[1]-137)<=2&&abs(o[2]-99)<=2);
+            printf("  shot pixel %d %d %d\n",o[0],o[1],o[2]);CGContextRelease(cx);CGColorSpaceRelease(cs);CGImageRelease(img);}
+        if(is)CFRelease(is);unlink(path.UTF8String);res_remove(sw);
+    }
+    uint32_t red=rgb10a2(594,0,0);id<MTLTexture> rw=hdr_src(MTLPixelFormatRGB10A2Unorm,4,4,&red,4);
+    hdr_present(rw,MTLPixelFormatBGRA8Unorm,4,v);EXPECT("BT.2020 red outside BT.709 on the SDR route: clipped to red",1,v[0]>=254&&v[1]<=1&&v[2]<=1);
+    hdr_present(rw,MTLPixelFormatRGBA16Float,4,v);EXPECTF("  on the linear route: BT.709 red 1.66, above SDR white",1.6598,v[0],0.006);EXPECT("  green and blue clipped at 0",1,v[1]==0&&v[2]==0);
+    // An 8-bit window in the HDR layer is the SDR picture as it is: each code sRGB-decoded, white at 1.0 (the screen's SDR white)
+    const struct { uint8_t code; double lin; } srgb[]={{0,0},{10,0.0030353},{64,0.0512695},{118,0.181164},{200,0.577580},{255,1}};
+    for(unsigned i=0;i<sizeof srgb/sizeof *srgb;i++){uint8_t px[4]={srgb[i].code,srgb[i].code,srgb[i].code,255};id<MTLTexture> t=hdr_src(MTLPixelFormatRGBA8Unorm,4,4,px,4);char n[96];
+        hdr_present(t,MTLPixelFormatRGBA16Float,4,v);snprintf(n,sizeof n,"8-bit window into RGBA16Float: code %u as linear",srgb[i].code);EXPECTF(n,srgb[i].lin,v[1],fmax(srgb[i].lin*0.002,0.0002));res_remove(t);}
+    uint8_t g8[4]={118,118,118,255};id<MTLTexture> g8w=hdr_src(MTLPixelFormatRGBA8Unorm,4,4,g8,4);
+    // The pipelines: a capture into BGRA8 between presents into RGBA16Float makes no pipeline again
+    hdr_present(g8w,MTLPixelFormatBGRA8Unorm,4,v);hdr_present(g8w,MTLPixelFormatRGBA16Float,4,v);hdr_present(pqw,MTLPixelFormatBGRA8Unorm,4,v);hdr_present(pqw,MTLPixelFormatRGBA16Float,4,v);
+    uint64_t made=g_present_pso_made;
+    for(int k=0;k<4;k++){hdr_present(g8w,MTLPixelFormatRGBA16Float,4,v);hdr_present(g8w,MTLPixelFormatBGRA8Unorm,4,v);hdr_present(pqw,MTLPixelFormatBGRA8Unorm,4,v);hdr_present(pqw,MTLPixelFormatRGBA16Float,4,v);}
+    EXPECT("alternating BGRA8 captures and RGBA16Float presents of both routes make no pipeline again",0,(int)(g_present_pso_made-made));
+    // MetalFX: the route comes from the window's format, not from the scaler's output; MetalFX never writes an HDR target directly
+    if([MTLFXSpatialScalerDescriptor supportsMetal4FX:g_dev]) {
+        g_fx_mode=1;id<MTLTexture> pqb=hdr_src(MTLPixelFormatRGB10A2Unorm,64,64,&pq594,4),g8b=hdr_src(MTLPixelFormatRGBA8Unorm,64,64,g8,4);
+        int k=hdr_present(pqb,MTLPixelFormatRGBA16Float,128,v);printf("  MetalFX of a PQ window: kind %d (%s)\n",k,k==PRESENT_METALFX?"MetalFX":"standard: the scaler refused the format");
+        EXPECTF("PQ window upscaled into RGBA16Float: still the linear route, paper white 1.0",0.99958,v[1],0.02);   // the scaler moves a flat PQ value by about 0.1 % of its code
+        k=hdr_present(g8b,MTLPixelFormatRGBA16Float,128,v);EXPECT("8-bit window upscaled into RGBA16Float goes through MetalFX",PRESENT_METALFX,k);
+        EXPECTF("  and is then sRGB decoded, not a direct write of its bytes",0.181164,v[0],0.004);
+        k=hdr_present(pqb,MTLPixelFormatBGRA8Unorm,128,v);EXPECTF("PQ window upscaled into BGRA8: the SDR route's white",255,v[0],2);
+        g_fx_mode=0;res_remove(pqb);res_remove(g8b);
+    }
+    // The screen's headroom as vi takes it: capability debounced by a second, the live headroom falling at once and rising over half a second, 5 % steps
+    pthread_mutex_lock(&g_hdr_mu);
+    uint64_t t0=now_ns();g_edr_pushed=0;g_hdr_cap=-1;g_hdr_s_at=0;
+    EXPECT("no front end yet: no EDR headroom",0,hdr_capable_locked(t0));
+    g_edr_pot=1;g_edr_live=1;g_edr_pushed=1;EXPECT("an SDR screen: none",0,hdr_capable_locked(t0));
+    g_edr_pot=16;g_edr_live=4;EXPECT("an EDR screen half a second later: still none",0,hdr_capable_locked(t0+500000000ull));
+    EXPECT("a second after the change: headroom",1,hdr_capable_locked(t0+1500000000ull));
+    g_edr_pot=1;EXPECT("a moment without it: still on",1,hdr_capable_locked(t0+1600000000ull));g_edr_pot=16;EXPECT("back: on",1,hdr_capable_locked(t0+1700000000ull));
+    EXPECT("no change counted from the moment",1,hdr_capable_locked(t0+3000000000ull));
+    EXPECTF("live headroom 4: taken in 5 % steps, 1.05^28",pow(1.05,28),hdr_headroom_locked(t0),1e-9);
+    g_edr_live=2;EXPECTF("live headroom 2: falls at once, 1.05^14",pow(1.05,14),hdr_headroom_locked(t0+1000000ull),1e-9);
+    g_edr_live=4;EXPECTF("back to 4: after 0.1 s part of the way, 1.05^23",pow(1.05,23),hdr_headroom_locked(t0+101000000ull),1e-9);
+    EXPECTF("after 0.6 s all of it",pow(1.05,28),hdr_headroom_locked(t0+601000000ull),1e-9);
+    g_edr_live=0.5f;EXPECTF("below 1.0: 1.0",1,hdr_headroom_locked(t0+602000000ull),1e-9);
+    g_edr_live=4;g_hdr_s_at=0;hdr_headroom_locked(t0);g_hdr_s_at=0;   // at 4 again, and the next real-time call takes the clock afresh
+    pthread_mutex_unlock(&g_hdr_mu);
+    uint16_t peak=0;
+    hdr_env(NULL);EXPECT("DM_HDR unset: vi reports SDR",0,mtl_hdr_vi(&peak));EXPECT("  and the present takes it",0,atomic_load(&g_hdr_vi_on));
+    hdr_env("2");
+    EXPECT("DM_HDR=2 (Game's HDR) on an EDR screen: vi reports HDR",1,mtl_hdr_vi(&peak));EXPECT("  peak: headroom 1.05^28 x 203 nits",(int)round(pow(1.05,28)*203),peak);
+    EXPECT("  and the present takes it",1,atomic_load(&g_hdr_vi_on));
+    hdr_env("1");EXPECT("DM_HDR=1 (upstream's BT.2446, not in this host) is Off",0,mtl_hdr_requested());EXPECT("  vi reports SDR",0,mtl_hdr_vi(&peak));
+    hdr_env("2");
+    mtl_hdr_set_requested(0);EXPECT("mtl_hdr_set_requested overrides DM_HDR to 0",0,mtl_hdr_requested());
+    mtl_hdr_set_requested(1);EXPECT("mtl_hdr_set_requested(1) is Off",0,mtl_hdr_requested());
+    mtl_hdr_set_requested(2);EXPECT("mtl_hdr_set_requested sets 2",2,mtl_hdr_requested());
+    pthread_mutex_lock(&g_hdr_mu);g_edr_pot=1;g_edr_live=1;g_hdr_cap=0;g_hdr_cap_raw=0;g_hdr_s_at=0;pthread_mutex_unlock(&g_hdr_mu);
+    EXPECT("DM_HDR=2 on an SDR screen: vi reports SDR",0,mtl_hdr_vi(&peak));
+    // The layer the present asks the front end for: one HDR layer for both routes, once it has been wanted at two presents in a row
+    int calls=g_layer_hdr_calls;
+    hdr_layer_update(MTLPixelFormatRGBA8Unorm);hdr_layer_update(MTLPixelFormatRGBA8Unorm);EXPECT("an SDR screen: no new layer",calls,g_layer_hdr_calls);
+    EXPECT("  the mode kept",2,mtl_hdr_requested());
+    pthread_mutex_lock(&g_hdr_mu);g_edr_pot=16;g_edr_live=4;g_hdr_cap=1;g_hdr_cap_raw=1;pthread_mutex_unlock(&g_hdr_mu);
+    hdr_layer_update(MTLPixelFormatRGBA8Unorm);EXPECT("an EDR screen, one present: not yet",calls,g_layer_hdr_calls);
+    hdr_layer_update(MTLPixelFormatRGBA8Unorm);EXPECT("two presents of an 8-bit window: the HDR layer",HDR_LAYER_HDR,g_layer_hdr);
+    hdr_layer_update(MTLPixelFormatRGB10A2Unorm);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);EXPECT("a PQ window: the same layer, no new request",calls+1,g_layer_hdr_calls);
+    mtl_hdr_set_requested(0);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);EXPECT("Off: the SDR layer again",HDR_LAYER_SDR,g_layer_hdr);
+    mtl_hdr_set_requested(2);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);EXPECT("Game's HDR again: the HDR layer",HDR_LAYER_HDR,g_layer_hdr);
+    pthread_mutex_lock(&g_hdr_mu);g_edr_pot=1;g_edr_live=1;g_hdr_cap=0;g_hdr_cap_raw=0;pthread_mutex_unlock(&g_hdr_mu);
+    hdr_layer_update(MTLPixelFormatRGB10A2Unorm);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);EXPECT("moved to a screen without EDR: the SDR layer",HDR_LAYER_SDR,g_layer_hdr);
+    pthread_mutex_lock(&g_hdr_mu);g_edr_pot=16;g_edr_live=4;g_hdr_cap=1;g_hdr_cap_raw=1;pthread_mutex_unlock(&g_hdr_mu);
+    hdr_layer_update(MTLPixelFormatRGB10A2Unorm);hdr_layer_update(MTLPixelFormatRGB10A2Unorm);EXPECT("  back on an EDR screen: the HDR layer again",HDR_LAYER_HDR,g_layer_hdr);
+    atomic_store(&g_hdr_game_native,1);EXPECT("the game's HDR support as decided at load",1,mtl_hdr_game_native());atomic_store(&g_hdr_game_native,-1);
+    hdr_env(NULL);hdr_layer_update(MTLPixelFormatRGBA8Unorm);hdr_layer_update(MTLPixelFormatRGBA8Unorm);EXPECT("DM_HDR unset: the SDR layer",HDR_LAYER_SDR,g_layer_hdr);
+    atomic_store(&g_hdr_vi_on,0);res_remove(pqw);res_remove(cw);res_remove(rw);res_remove(g8w);
 }
 #endif
 
@@ -342,6 +482,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         EXPECT("whole-window capture callback completes",0,(int)dispatch_semaphore_wait(grabbed,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC)));
         res_remove(big);g_fx_mode=0;
     } else printf("no Metal 4 MetalFX spatial scaler on this GPU: the MetalFX present is not checked\n");
+    hdr_checks();
 #endif
     int invalid[4][4]={{-1,0,4,4},{0,-1,4,4},{0,0,0,4},{7,0,4,4}};
     for(int i=0;i<4;i++) {
@@ -378,6 +519,33 @@ int main(int argc, char **argv) { @autoreleasepool {
 #endif
     h_nvnWindowFinalize((NVNwindow *)&win);
 #ifndef CROP_LEGACY_HEADER
+    {   // HDR: a PQ frame queued through nvnQueuePresentTexture while vi's last answer was HDR keeps the PQ decode when the game gets an SDR answer before the queue worker
+        // replays it. A shot of that frame, taken in present_now through its route (dm_gfx_shot_at, as DM_CTL shot), shows the route: PQ 594 decoded is white, the raw code 148
+        MTLTextureDescriptor *pd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGB10A2Unorm width:8 height:8 mipmapped:NO];pd.storageMode=MTLStorageModeShared;pd.usage=MTLTextureUsageShaderRead;
+        id<MTLTexture> pw=[g_dev newTextureWithDescriptor:pd];uint32_t ppx[64];for(int i=0;i<64;i++)ppx[i]=594u|594u<<10|594u<<20|3u<<30;
+        [pw replaceRegion:MTLRegionMake2D(0,0,8,8) mipmapLevel:0 withBytes:ppx bytesPerRow:8*4];res_add(pw);res_commit();
+        tex_t pt={.magic=MAGIC('T', 'E', 'X', 0), .serial =10003};pt.d.width=pt.d.height=8;pt.d.depth=pt.d.levels=1;pt.d.format=NVN_FORMAT_RGB10A2;pt.d.target=NVN_TEXTURE_TARGET_2D;serial_put(pt.serial,pw);
+        win_t w4={.ntex=1};w4.tex[0]=(NVNtexture *)&pt;
+        NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"t_present_crop_vi_%d.png",getpid()]];
+        present_progress(&before,&done);
+        atomic_store(&g_hdr_vi_on,1);   // vi told the game HDR output
+        nvn_queue_test_hold(1);
+        present(&queue,(NVNwindow *)&w4,0);
+        atomic_store(&g_hdr_vi_on,0);   // the game's next query: SDR, before the worker replays the present
+        dm_gfx_shot_at(1,path.UTF8String);
+        nvn_queue_test_hold(0);
+        uint64_t t4=display_ticket(w4.ticket[0],before);
+        pthread_mutex_lock(&g_pq_mu);int kept=t4 && g_pq[(t4-1)%PQ].vi_hdr==1;pthread_mutex_unlock(&g_pq_mu);
+        EXPECT("real QueuePresent: the frame carries vi's answer from when the game queued it (HDR)",1,kept);
+        CGImageSourceRef is=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],NULL);CGImageRef img=is?CGImageSourceCreateImageAtIndex(is,0,NULL):NULL;
+        uint8_t o[4]={0};
+        if(img){CGColorSpaceRef cs=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);CGContextRef cx=CGBitmapContextCreate(o,1,1,8,4,cs,(CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+            CGContextDrawImage(cx,CGRectMake(-4,-4,8,8),img);CGContextRelease(cx);CGColorSpaceRelease(cs);CGImageRelease(img);}
+        if(is)CFRelease(is);unlink(path.UTF8String);
+        printf("  queued PQ frame shot pixel %d %d %d\n",o[0],o[1],o[2]);
+        EXPECT("  and the present decodes it as PQ: its shot is white, not the raw code 148",1,img!=NULL&&o[0]>=253&&o[1]>=253&&o[2]>=253);
+        h_nvnWindowFinalize((NVNwindow *)&w4);res_remove(pw);
+    }
     {   // The crop only picks texels; the picture has the layer's shape (a 1200x960 crop of a 1920x1080 swapchain is shown at 16:9)
         const int W=64,H=36,TW=64,TH=36;MTLTextureDescriptor *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:TW height:TH mipmapped:NO];td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
         id<MTLTexture> sw=[g_dev newTextureWithDescriptor:td];uint8_t *sp=malloc(TW*TH*4);

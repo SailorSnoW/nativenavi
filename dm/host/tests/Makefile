@@ -78,6 +78,7 @@ run: $(B)/t_mods $(B)/t_presence $(B)/t_mii $(B)/t_net_eventfd $(B)/t_motion $(B
 	$(B)/t_symbols
 	$(B)/t_loader
 	$(B)/t_server_environment
+	$(B)/t_vi_hdr $(QUIET)
 run: $(B)/t_sync_wait
 $(B)/t_sync_wait: t_sync_wait.c t_condvar_stub.c ../hle_thread.c ../hle_os.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -DDM_TEST_GUEST_CLOCK -I.. $(GINC) -o $@ t_sync_wait.c t_condvar_stub.c ../hle_os.c
@@ -103,6 +104,9 @@ $(B)/t_loader: t_loader.c ../hle.c ../loader.c ../hle.h ../dm.h $(GAME_H) | $(B)
 loader: $(B)/t_loader
 	$(B)/t_loader
 run: $(B)/t_system_event
+run: $(B)/t_vi_hdr
+$(B)/t_vi_hdr: t_vi_hdr.c ../../gfx/hle_vi.c ../../gfx/nvn/nvn_mtl.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -Wno-frame-address -I.. $(GINC) -o $@ t_vi_hdr.c ../hle_bigstack.c
 run: $(B)/t_audren_work
 # hle_audren.c's Rust half: the host's static library, by the rule the host's build uses (../rust.mk)
 include ../rust.mk

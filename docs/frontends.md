@@ -100,6 +100,13 @@ An app that links the host and the front end's game view into its own process ha
 
 - **`front_progress_hook`**: draws the prepare step's progress ("Preparing shaders", "Preparing pipelines") instead of the front end's screen. With a window, it gets each call's title, done and total on the main thread; the title is `NULL` when the step ends.
 
+Such an app with its own game view in place of `front_mac.m`'s implements two more functions of `dm/host/front.h` for the [HDR](settings.md#hdr) setting (`DM_HDR=2`) to show HDR. Without them the graphics layer's weak defaults keep the SDR present, and vi reports SDR to the game ([HDR output](reference/rendering.md#hdr-output)).
+
+- **`front_layer_hdr(mode)`**: the present thread asks for a layer, 0 SDR (`BGRA8Unorm`) or 1 HDR (`RGBA16Float`, `wantsExtendedDynamicRangeContent`, an extended linear colour space, no `CAEDRMetadata`; never an `RGBA16Float` layer without a colour space). Apply it on the main thread without blocking the caller. The present drops a drawable whose format the layer no longer has.
+- **`front_edr_poll()`**: read the game view's screen's EDR headroom on the main thread (`maximumPotentialExtendedDynamicRangeColorComponentValue` and `maximumExtendedDynamicRangeColorComponentValue`) and pass it to `mtl_present_edr(potential, live)` (`dm/gfx/nvn/nvn_mtl.h`). The present calls it every 32 presents while Game's HDR is on; push the headroom on every screen change too, before the game's first query.
+
+To switch the mode while the game runs, as the Mac app's Window › HDR does, call `mtl_hdr_set_requested(0 or 2)` rather than changing `DM_HDR` in the process's environment; `mtl_hdr_requested()` and `mtl_hdr_game_native()` give the menu's state. To keep the choice, write the saved choice `launcher.DM_HDR` ([Saved choices](#saved-choices)).
+
 ## Microphone input on Mac
 
 A packed Mac app exposes `DM_MIC` in its settings list when a game imports the supported SDK input stream. Its default is off. The app requests macOS permission before it starts the host on the first enabled launch, including with `DM_LAUNCHER=0`. A denied request starts the game with input disabled. Front ends that spawn the host themselves must request consent in their own app and include `NSMicrophoneUsageDescription` in its Info.plist.
