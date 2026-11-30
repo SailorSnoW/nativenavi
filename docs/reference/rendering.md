@@ -162,6 +162,14 @@ The replay of NVN on Metal (`dm/gfx/nvn/nvn_mtl.m`). Each entry: symptom, cause,
 - **Fix:** a cube view whose layer count is not a multiple of 6 now takes its layers as cubes when the texture has that many faces (`tex_by_id`; else it is read as a 2D array with a red line).
 - **Found on:** Pokémon Sword (as the player first walks out of the house).
 
+### A texture view without a target reads as the texture's target
+
+- **Symptom:** faces turned from the sun are dark and tinted by the scene's ambient floor colour, while lit faces look right; the log has `cube binding fallback: texture ID <n> has a 2D descriptor; zero cube bound` for a texture whose NVN target is CUBEMAP, and no `[RED]` line. A shader that writes its cube sample out shows zero.
+- **Cause:** an NVN texture view that sets levels or layers but no target reads with the texture's own target. The host made such a view with the type of the host texture under it, and the host keeps cube textures as 2D arrays ([above](#cube-textures-held-as-6-layer-2d-arrays)): a CUBEMAP texture registered with a view of levels 0 + 7 and layers 0 + 1 became a one-layer 2D array, which `tex_fit` cannot turn into a cube, so the cube slot got the zero cube.
+- **Fix:** general (`nvn_descpool.inc` `tex_by_id_ref`): the view's type comes from `tex_reg_target` (the view's target, else the texture's), so the view is a cube and its one layer counts as a cube ([above](#cube-views-count-their-layers-in-cubes)). Only cube textures change: the host holds every other target as its own Metal type.
+- **Check:** `t_view_levels` registers such a view of a CUBEMAP texture: a cube of all six faces and seven levels (a one-layer 2D array before).
+- **Found on:** Yo-kai Watch 4++ in nxnative (upstream nxnative `165e4db9`): its forward shaders take the diffuse ambient light from the 128x128 environment cube map's last level, and every house wall facing away from the sun was dark blue. Upstream saw TotK, Pikmin 4 and Mario + Rabbids Kingdom Battle register cube textures with views of levels only, which `tex_fit` turned into the same cube and are cubes at once now. Whether Ocarina of Time views a cube texture without a target is not known.
+
 ### A 2D texture in a cube slot binds the zero cube
 
 - **Symptom:** `texture type mismatch … declares slot 10 as Metal type 5, texture … is type 3` (undefined reads); the later `[RED] texture type mismatch: shader declares a cube, texture is 2D` could also report an unused conditional input as an error.

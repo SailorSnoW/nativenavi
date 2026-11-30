@@ -1,5 +1,6 @@
 // Registered texture views use only the mip levels present in the texture; exercise the production Metal path.
 // Texture fields Metal refuses (tex_desc): levels past what the size holds, layer counts of 0 or past 2048, sample counts the GPU lacks; copies at a missing level are skipped.
+// A view that sets layers but no target reads as the texture's target: a CUBEMAP through layers 0 + 1 is a cube.
 #include "../nvn/nvn_mtl.m"
 uint64_t g_t0_ns;
 int dm_guest_as_contains(uintptr_t address) { (void)address; return 0; }
@@ -51,6 +52,21 @@ static void nested_registered_view(void) {
     CHECK(tex_by_id(310) == view, "root view is retained by the registration");
     os_unfair_lock_unlock(&g_rmu);
 }
+// a CUBEMAP texture registered with a view of levels 0 + 7 and layers 0 + 1 and no target: held as a 6-layer 2D array, its view is still a cube of all six faces
+static void cube_view_without_target(void) {
+    tex_t t = {.magic=MAGIC('T','E','X',0), .serial=99101};
+    t.d = (nvn_texdesc){.target=NVN_TEXTURE_TARGET_CUBEMAP, .format=NVN_FORMAT_RGBA8, .width=128, .height=128, .depth=1, .levels=7, .samples=1};
+    id<MTLTexture> base = [g_dev newTextureWithDescriptor:tex_desc(&t, 0)];
+    CHECK(base && base.textureType == MTLTextureType2DArray && base.arrayLength == 6, "the cube is held as a 6-layer 2D array");
+    serial_put(t.serial, base);
+    view_t v = {.set_levels=1, .base_level=0, .nlevels=7, .set_layers=1, .min_layer=0, .nlayers=1};
+    mtl_reg_tex(320, &t, &v);
+    os_unfair_lock_lock(&g_rmu);
+    id<MTLTexture> view = tex_by_id(320);
+    CHECK(view && view.textureType == MTLTextureTypeCube, "a view with no target takes the texture's CUBEMAP target");
+    CHECK(view && view.arrayLength == 1 && view.mipmapLevelCount == 7, "its one layer counts as one cube of six faces, all levels");
+    os_unfair_lock_unlock(&g_rmu);
+}
 static MTLTextureDescriptor *desc_of(int target, unsigned w, unsigned h, unsigned depth, unsigned levels, unsigned samples) {
     tex_t t = {.magic=MAGIC('T','E','X',0), .serial=98000};
     t.d = (nvn_texdesc){.target=target, .format=NVN_FORMAT_RGBA8, .width=w, .height=h, .depth=depth, .levels=levels, .samples=samples};
@@ -81,6 +97,7 @@ int main(void) { @autoreleasepool {
     mtl_init();
     desc_caps();
     nested_registered_view();
+    cube_view_without_target();
     view_case(300, 0, 7, 7, 1);
     view_case(301, 1, 7, 6, 6);
     view_case(302, 1, 2, 2, 1);

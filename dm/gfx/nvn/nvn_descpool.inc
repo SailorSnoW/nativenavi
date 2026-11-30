@@ -539,7 +539,8 @@ static void *tex_by_id_ref(int tid) {
         l0 -= lb;
         NSUInteger s0 = r.v.set_layers ? r.v.min_layer : 0;
         NSUInteger ns = base.textureType == MTLTextureType3D ? 1 : (r.v.set_layers && r.v.nlayers ? r.v.nlayers : base.arrayLength * (base.textureType == MTLTextureTypeCube || base.textureType == MTLTextureTypeCubeArray ? 6 : 1) - s0);
-        MTLTextureType tt = r.v.set_target ? ttype(r.v.target, base.textureType) : base.textureType;
+        // a view with no target reads as the texture's target, not the host texture's type: a cube held as a 2D array, viewed through layers 0 + 1, is still a cube
+        MTLTextureType tt = ttype(tex_reg_target(&r), base.textureType);
         if (tt == MTLTextureType2D && ns > 1) ns = 1;
         // a cube view of partial cubes counts layers in cubes, as the hardware's header does; Metal counts faces and aborts on a 1-slice cube view
         if ((tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) && ns % 6) {
