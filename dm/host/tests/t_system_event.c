@@ -36,6 +36,7 @@ static int test_sleep(const struct timespec *ts, struct timespec *left) {
 #define nanosleep test_sleep
 #include "../hle_sdk16.c"
 void dm_mii_default_charinfo(void *out) { memset(out, 0, 0x58); }
+const char *dm_system_dir(char *buf, size_t n) { (void)buf; (void)n; return "/nonexistent"; }
 #undef pthread_create
 #undef pthread_detach
 #undef nanosleep

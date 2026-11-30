@@ -165,9 +165,9 @@ void dm_mods_set(int i, int on);      // code patches wait for the next start (d
 void dm_fs_overlay_set(const char *list);
 int dm_mods_edited(void);
 int dm_mods_exclusive(int i);         // a pack variant: turning it on turns the other one off
-int dm_amiibo_scan(const char *path); // 0 when the file is no amiibo dump
+int dm_amiibo_scan(const char *path); // 0 when the file is no amiibo dump, -1 while the game holds the one before
 void dm_amiibo_remove(void);
-const char *dm_amiibo_name(void);
+int dm_amiibo_name(char *out, size_t cap);   // 0: none on the reader
 // on=1: submit / present block, in-flight GPU work drained before it returns; on=0 resumes
 void dm_gfx_suspend(int on);
 void dm_gfx_quit(int wait_ms);   // writes what the pipeline archive still holds, waiting up to wait_ms

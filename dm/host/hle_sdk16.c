@@ -132,17 +132,18 @@ HLE_FORCE("_ZN2nn2pl21GetBuiltInFontDataSetEPiPNS0_20BuiltInFontDataOunceEPKNS0_
 }
 
 // nfp: the SDK would abort without sm. One NFC device on the connected controller; with no amiibo scanned, detection finds no tag.
-// A virtual amiibo is a raw NTAG215 dump (UID and model block plain); for its encrypted owner and area: the default Mii and <DM_ROOT>/amiibo/<UID>.area.
-// Open: reading a dump's own application area (docs/reference/services.md).
+// A virtual amiibo is a raw NTAG215 dump (UID and model block plain); for its encrypted owner and area: the default Mii and
+// <DM_SYSTEM_DIR>/host/amiibo/<UID>.area, which only Create/Recreate/Flush write, as on a tag. Open: reading a dump's own application area (docs/reference/services.md).
 #define NFP_RES(d) (115u | (uint32_t)(d) << 9)
 #define NFP_RES_TAG_NOT_FOUND NFP_RES(97)
 #define NFP_RES_WRONG_AREA_SIZE NFP_RES(68)
 #define NFP_RES_WRONG_STATE NFP_RES(73)
+#define NFP_RES_WRITE_FAILED NFP_RES(88)
 #define NFP_RES_AREA_NOT_CREATED NFP_RES(128)
 #define NFP_RES_WRONG_AREA_ID NFP_RES(152)
 #define NFP_RES_AREA_EXISTS NFP_RES(168)
 enum { NFP_STATE_INIT = 0, NFP_STATE_SEARCH = 1, NFP_STATE_FOUND = 2, NFP_STATE_REMOVED = 3, NFP_STATE_MOUNTED = 4 };
-#define NFP_AREA_SIZE 0xD8
+#define NFP_AREA_SIZE 0xD8u
 typedef struct { uint32_t id; uint8_t reserved[4]; } NfpDeviceHandle;
 #define NFP_DEVICE_ID 0x4e465030u   // 'NFP0'
 static pthread_mutex_t g_nfp_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -153,20 +154,22 @@ static struct {
 } g_tag;
 uint32_t hle_hid_connected_npad(void);
 void dm_mii_default_charinfo(void *out);
+const char *dm_system_dir(char *buf, size_t n);
 
 static void nfp_uid(uint8_t uid[7]) { memcpy(uid, g_tag.dump, 3); memcpy(uid + 3, g_tag.dump + 4, 4); }
-static int nfp_area_path(char *out, size_t n) {
-    const char *root = getenv("DM_ROOT");
-    if (!root || !*root) return 0;
+static int nfp_area_path(char *out, size_t n, int create_dirs) {
+    char buf[1024]; const char *sys = dm_system_dir(buf, sizeof buf);
     uint8_t u[7]; nfp_uid(u);
-    snprintf(out, n, "%s/amiibo", root); mkdir(out, 0755);
-    snprintf(out, n, "%s/amiibo/%02X%02X%02X%02X%02X%02X%02X.area", root, u[0], u[1], u[2], u[3], u[4], u[5], u[6]);
+    int k = snprintf(out, n, "%s/host/amiibo/%02X%02X%02X%02X%02X%02X%02X.area", sys, u[0], u[1], u[2], u[3], u[4], u[5], u[6]);
+    if (k < 0 || (size_t)k >= n) return 0;
+    char *end = create_dirs ? strrchr(out, '/') : NULL;
+    for (char *s = out + 1; end && s <= end; s++) if (*s == '/') { *s = 0; mkdir(out, 0755); *s = '/'; }
     return 1;
 }
 static void nfp_area_load(void) {
-    g_tag.area_made = g_tag.area_open = g_tag.area_dirty = 0; memset(g_tag.area, 0, sizeof g_tag.area);
+    g_tag.area_made = g_tag.area_open = g_tag.area_dirty = 0; g_tag.area_id = 0; memset(g_tag.area, 0, sizeof g_tag.area);
     char p[1100]; uint8_t raw[4 + NFP_AREA_SIZE];
-    if (!nfp_area_path(p, sizeof p)) return;
+    if (!nfp_area_path(p, sizeof p, 0)) return;
     FILE *f = fopen(p, "rb");
     if (!f) return;
     if (fread(raw, 1, sizeof raw, f) == sizeof raw) {
@@ -176,22 +179,30 @@ static void nfp_area_load(void) {
     }
     fclose(f);
 }
-static void nfp_area_save(void) {
+static int nfp_area_save(void) {
     char p[1100], tmp[1110]; uint8_t raw[4 + NFP_AREA_SIZE];
-    if (!g_tag.area_dirty) return;
-    g_tag.area_dirty = 0;
-    if (!nfp_area_path(p, sizeof p)) { LOG("[RED] nfp: DM_ROOT is not set: the amiibo's application area is kept for this run only"); return; }
+    if (!nfp_area_path(p, sizeof p, 1) || snprintf(tmp, sizeof tmp, "%s.tmp", p) >= (int)sizeof tmp) { LOG("[RED] nfp: the amiibo's area path is too long"); return -1; }
     memcpy(raw, &g_tag.area_id, 4); memcpy(raw + 4, g_tag.area, NFP_AREA_SIZE);
-    snprintf(tmp, sizeof tmp, "%s.tmp", p);
     FILE *f = fopen(tmp, "wb");
-    if (!f || fwrite(raw, 1, sizeof raw, f) != sizeof raw || fclose(f) || rename(tmp, p)) LOG("[RED] nfp: cannot write %s: %s", p, strerror(errno));
+    int ok = f && fwrite(raw, 1, sizeof raw, f) == sizeof raw;
+    if (f && fclose(f)) ok = 0;
+    if (ok && rename(tmp, p)) ok = 0;
+    if (!ok) { LOG("[RED] nfp: cannot write %s: %s", p, strerror(errno)); unlink(tmp); return -1; }
+    g_tag.area_dirty = 0;
+    return 0;
 }
 static void nfp_found(void) {
     g_nfp_state = NFP_STATE_FOUND;
     LOG("nfp: amiibo %s found by the game", g_tag.name);
 }
+// under g_nfp_mu: a found tag goes with its detection, unflushed writes are dropped
+static void nfp_device_reset(void) {
+    if (g_nfp_state >= NFP_STATE_FOUND) g_tag.present = 0;
+    g_nfp_state = NFP_STATE_INIT; g_tag.area_open = g_tag.area_dirty = 0;
+}
 
 int dm_amiibo_scan(const char *path) {
+    if (!path || !*path) return 0;
     uint8_t raw[0x60]; FILE *f = fopen(path, "rb");
     size_t n = f ? fread(raw, 1, sizeof raw, f) : 0; long size = 0;
     if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fclose(f); }
@@ -199,6 +210,10 @@ int dm_amiibo_scan(const char *path) {
         LOG("[RED] nfp: %s is not an amiibo dump (a raw NTAG215 image of 520 to 572 bytes)", path); return 0;
     }
     pthread_mutex_lock(&g_nfp_mu);
+    if (g_nfp_state == NFP_STATE_FOUND || g_nfp_state == NFP_STATE_MOUNTED) {
+        LOG("nfp: %s not scanned: the game still has %s", path, g_tag.name);
+        pthread_mutex_unlock(&g_nfp_mu); return -1;
+    }
     memcpy(g_tag.dump, raw, sizeof raw); g_tag.present = 1;
     const char *base = strrchr(path, '/'); snprintf(g_tag.name, sizeof g_tag.name, "%s", base ? base + 1 : path);
     char *dot = strrchr(g_tag.name, '.'); if (dot) *dot = 0;
@@ -212,13 +227,19 @@ int dm_amiibo_scan(const char *path) {
 void dm_amiibo_remove(void) {
     pthread_mutex_lock(&g_nfp_mu);
     if (g_tag.present) {
-        nfp_area_save(); g_tag.present = 0;
+        g_tag.present = 0; g_tag.area_open = g_tag.area_dirty = 0;
         LOG("nfp: amiibo %s taken off the reader", g_tag.name);
         if (g_nfp_state == NFP_STATE_FOUND || g_nfp_state == NFP_STATE_MOUNTED) g_nfp_state = NFP_STATE_REMOVED;
     }
     pthread_mutex_unlock(&g_nfp_mu);
 }
-const char *dm_amiibo_name(void) { return g_tag.present ? g_tag.name : NULL; }
+int dm_amiibo_name(char *out, size_t cap) {
+    pthread_mutex_lock(&g_nfp_mu);
+    int have = g_tag.present;
+    if (out && cap) snprintf(out, cap, "%s", have ? g_tag.name : "");
+    pthread_mutex_unlock(&g_nfp_mu);
+    return have;
+}
 
 static Result nfp_no_tag(const char *what) {
     static _Atomic int logged;
@@ -262,15 +283,13 @@ HLE_FORCE("_ZN2nn3nfp11ListDevicesEPNS0_12DeviceHandleEPii", "NFC device list: o
 HLE_FORCE("_ZN2nn3nfp9GetNpadIdEPjRKNS0_12DeviceHandleE", "controller the NFC device is on: the one connected now", Result, h_nfp_NpadId, uint32_t *out, const NfpDeviceHandle *h) { (void)h; *out = hle_hid_connected_npad(); return RES_OK; }
 HLE_FORCE("_ZN2nn3nfp14StartDetectionERKNS0_12DeviceHandleE", "start tag detection: finds the scanned amiibo, if one is on the reader", Result, h_nfp_Start, const NfpDeviceHandle *h) { (void)h;
     pthread_mutex_lock(&g_nfp_mu);
-    g_nfp_state = NFP_STATE_SEARCH; if (g_tag.present) nfp_found();
+    g_nfp_state = NFP_STATE_SEARCH; g_tag.area_open = 0;
+    if (g_tag.present) nfp_found();
     pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
-// The next detection needs a new scan, as a player lifts the figure off.
+// The next detection needs a new scan, as a player lifts the figure off; unflushed writes are dropped.
 HLE_FORCE("_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", "stop tag detection", Result, h_nfp_Stop, const NfpDeviceHandle *h) { (void)h;
-    pthread_mutex_lock(&g_nfp_mu);
-    if (g_nfp_state >= NFP_STATE_FOUND && g_tag.present) { nfp_area_save(); g_tag.present = 0; }
-    g_nfp_state = NFP_STATE_INIT;
-    pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
+    pthread_mutex_lock(&g_nfp_mu); nfp_device_reset(); pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
 HLE_FORCE("_ZN2nn3nfp14GetDeviceStateERKNS0_12DeviceHandleE", "device state: initialized / searching / tag found / removed / mounted", int, h_nfp_State, const NfpDeviceHandle *h) { (void)h;
     pthread_mutex_lock(&g_nfp_mu); int s = g_nfp_state; pthread_mutex_unlock(&g_nfp_mu); return s;
@@ -313,11 +332,13 @@ HLE_FORCE("_ZN2nn3nfp15GetRegisterInfoEPNS0_12RegisterInfoERKNS0_12DeviceHandleE
     nfp_register_info(out);
     pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
-HLE_FORCE("_ZN2nn3nfp8FinalizeEv", "amiibo library finalize; the host has no session", void, h_nfp_Fini, void) {}
+HLE_FORCE("_ZN2nn3nfp8FinalizeEv", "amiibo library finalize: the device returns to its state before Initialize", void, h_nfp_Fini, void) {
+    pthread_mutex_lock(&g_nfp_mu); nfp_device_reset(); pthread_mutex_unlock(&g_nfp_mu);
+}
 HLE_FORCE("_ZN2nn3nfp5FlushERKNS0_12DeviceHandleE", "flush: the application area goes to its file", Result, h_nfp_Flush, const NfpDeviceHandle *h) { (void)h;
     Result r = nfp_need("Flush", 1); if (r) return r;
-    nfp_area_save();
-    pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
+    if (g_tag.area_dirty && nfp_area_save()) r = NFP_RES_WRITE_FAILED;
+    pthread_mutex_unlock(&g_nfp_mu); return r;
 }
 HLE_FORCE("_ZN2nn3nfp19OpenApplicationAreaERKNS0_12DeviceHandleEj", "open the amiibo's application area, if a game made one with this access ID", Result, h_nfp_OpenArea, const NfpDeviceHandle *h, uint32_t id) { (void)h;
     Result r = nfp_need("OpenApplicationArea", 1); if (r) return r;
@@ -331,51 +352,45 @@ HLE_FORCE("_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm", "read the
     Result r = nfp_need("GetApplicationArea", 1); if (r) return r;
     if (!g_tag.area_open) { pthread_mutex_unlock(&g_nfp_mu); return NFP_RES_AREA_NOT_CREATED; }
     if (sz > NFP_AREA_SIZE) sz = NFP_AREA_SIZE;
-    memcpy(buf, g_tag.area, sz); if (n) *n = sz;
+    if (!buf) sz = 0;
+    if (sz) memcpy(buf, g_tag.area, (size_t)sz);
+    if (n) *n = sz;
     pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
-HLE_FORCE("_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm", "write the application area", Result, h_nfp_SetArea, const NfpDeviceHandle *h, const void *buf, uint64_t sz) { (void)h;
+HLE_FORCE("_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm", "write the application area (Flush commits it)", Result, h_nfp_SetArea, const NfpDeviceHandle *h, const void *buf, uint64_t sz) { (void)h;
     Result r = nfp_need("SetApplicationArea", 1); if (r) return r;
     if (!g_tag.area_open) r = NFP_RES_AREA_NOT_CREATED;
-    else if (sz > NFP_AREA_SIZE) r = NFP_RES_WRONG_AREA_SIZE;
-    else { memcpy(g_tag.area, buf, sz); g_tag.area_dirty = 1; }
+    else if (sz > NFP_AREA_SIZE || (sz && !buf)) r = NFP_RES_WRONG_AREA_SIZE;
+    else { memset(g_tag.area, 0, sizeof g_tag.area); if (sz) memcpy(g_tag.area, buf, (size_t)sz); g_tag.area_dirty = 1; }
     pthread_mutex_unlock(&g_nfp_mu); return r;
 }
-// access ID, initial data at +8, its size at +0x10
+// access ID, initial data at +8, its size (a size_t) at +0x10; a failed write leaves the area as it was
 static Result nfp_create_area(const uint8_t *info, int again, const char *what) {
     Result r = nfp_need(what, 1); if (r) return r;
-    uint32_t id, size;
-    const void *data;
-    memcpy(&id, info, 4);
-    memcpy(&data, info + 8, 8);
-    memcpy(&size, info + 0x10, 4);
-    if (g_tag.area_made && !again) r = NFP_RES_AREA_EXISTS;
-    else if (size > NFP_AREA_SIZE) r = NFP_RES_WRONG_AREA_SIZE;
+    uint32_t id = 0; const void *data = NULL; uint64_t size = 0;
+    if (info) { memcpy(&id, info, 4); memcpy(&data, info + 8, 8); memcpy(&size, info + 0x10, 8); }
+    if (!info) r = NFP_RES_WRONG_AREA_SIZE;
+    else if (g_tag.area_made && !again) r = NFP_RES_AREA_EXISTS;
+    else if (size > NFP_AREA_SIZE || (size && !data)) r = NFP_RES_WRONG_AREA_SIZE;
     else {
-        memset(g_tag.area, 0, sizeof g_tag.area); if (data && size) memcpy(g_tag.area, data, size);
-        g_tag.area_id = id; g_tag.area_made = g_tag.area_open = g_tag.area_dirty = 1; nfp_area_save();
-        LOG("nfp: %s(%#x) on %s: %u bytes", what, id, g_tag.name, size);
+        uint8_t was[NFP_AREA_SIZE]; uint32_t was_id = g_tag.area_id; int was_made = g_tag.area_made, was_open = g_tag.area_open, was_dirty = g_tag.area_dirty;
+        memcpy(was, g_tag.area, sizeof was);
+        memset(g_tag.area, 0, sizeof g_tag.area); if (size) memcpy(g_tag.area, data, (size_t)size);
+        g_tag.area_id = id; g_tag.area_made = 1; g_tag.area_open = 0; g_tag.area_dirty = 1;
+        if (nfp_area_save()) {
+            memcpy(g_tag.area, was, sizeof was); g_tag.area_id = was_id; g_tag.area_made = was_made; g_tag.area_open = was_open; g_tag.area_dirty = was_dirty;
+            r = NFP_RES_WRITE_FAILED;
+        } else LOG("nfp: %s(%#x) on %s: %llu bytes", what, id, g_tag.name, (unsigned long long)size);
     }
     pthread_mutex_unlock(&g_nfp_mu); return r;
 }
 HLE_FORCE("_ZN2nn3nfp21CreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", "create the application area in the amiibo's file", Result, h_nfp_CreateArea, const NfpDeviceHandle *h, const uint8_t *info) { (void)h; return nfp_create_area(info, 0, "CreateApplicationArea"); }
 HLE_FORCE("_ZN2nn3nfp23RecreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE", "replace the application area in the amiibo's file", Result, h_nfp_RecreateArea, const NfpDeviceHandle *h, const uint8_t *info) { (void)h; return nfp_create_area(info, 1, "RecreateApplicationArea"); }
-static Result nfp_nothing_to_do(const char *what) {
-    Result r = nfp_need(what, 0);
-    if (r) return r;
-    pthread_mutex_unlock(&g_nfp_mu);
-    return RES_OK;
-}
-HLE_FORCE("_ZN2nn3nfp13StartRestorerEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo restorer applet: nothing to restore", Result, h_nfp_Restorer, NfpDeviceHandle *h, const void *p, const void *tag) { (void)h; (void)p; (void)tag; return nfp_nothing_to_do("StartRestorer"); }
-HLE_FORCE("_ZN2nn3nfp19StartGameDataEraserEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo game data eraser applet: the host has none, the data stays", Result, h_nfp_Eraser, NfpDeviceHandle *h, const void *p, const void *tag) { (void)h; (void)p; (void)tag; return nfp_nothing_to_do("StartGameDataEraser"); }
-static Result nfp_owner_applet(uint8_t *changed, uint8_t *reg) {
-    if (changed) *changed = 0;
-    Result r = nfp_need("StartNicknameAndOwnerSettings", 0); if (r) return r;
-    if (reg) nfp_register_info(reg);
-    pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
-}
-HLE_FORCE("_ZN2nn3nfp29StartNicknameAndOwnerSettingsEPNS0_12DeviceHandleEPbPNS0_12RegisterInfoERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo nickname and owner settings applet: the host's owner stays", Result, h_nfp_Nick, NfpDeviceHandle *h, uint8_t *changed, uint8_t *reg, const void *p, const void *tag) { (void)h; (void)p; (void)tag; return nfp_owner_applet(changed, reg); }
-HLE_FORCE("_ZN2nn3nfp29StartNicknameAndOwnerSettingsEPNS0_12DeviceHandleEPbPNS0_12RegisterInfoERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoERKS4_", "amiibo nickname and owner settings applet (with the old register info): the host's owner stays", Result, h_nfp_Nick2, NfpDeviceHandle *h, uint8_t *changed, uint8_t *reg, const void *p, const void *tag, const void *old) { (void)h; (void)p; (void)tag; (void)old; return nfp_owner_applet(changed, reg); }
+// The settings applets are not drawn: each ends as with no tag held to the reader.
+HLE_FORCE("_ZN2nn3nfp13StartRestorerEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo restorer applet: not drawn, no tag", Result, h_nfp_Restorer, NfpDeviceHandle *h, const void *p, const void *tag) { (void)h; (void)p; (void)tag; return nfp_no_tag("StartRestorer"); }
+HLE_FORCE("_ZN2nn3nfp19StartGameDataEraserEPNS0_12DeviceHandleERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo game data eraser applet: not drawn, no tag", Result, h_nfp_Eraser, NfpDeviceHandle *h, const void *p, const void *tag) { (void)h; (void)p; (void)tag; return nfp_no_tag("StartGameDataEraser"); }
+HLE_FORCE("_ZN2nn3nfp29StartNicknameAndOwnerSettingsEPNS0_12DeviceHandleEPbPNS0_12RegisterInfoERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoE", "amiibo nickname and owner settings applet: not drawn, no tag", Result, h_nfp_Nick, NfpDeviceHandle *h, uint8_t *changed, uint8_t *reg, const void *p, const void *tag) { (void)h; (void)reg; (void)p; (void)tag; if (changed) *changed = 0; return nfp_no_tag("StartNicknameAndOwnerSettings"); }
+HLE_FORCE("_ZN2nn3nfp29StartNicknameAndOwnerSettingsEPNS0_12DeviceHandleEPbPNS0_12RegisterInfoERKNS0_24AmiiboSettingsStartParamERKNS0_7TagInfoERKS4_", "amiibo nickname and owner settings applet (with the old register info): not drawn, no tag", Result, h_nfp_Nick2, NfpDeviceHandle *h, uint8_t *changed, uint8_t *reg, const void *p, const void *tag, const void *old) { (void)h; (void)reg; (void)p; (void)tag; (void)old; if (changed) *changed = 0; return nfp_no_tag("StartNicknameAndOwnerSettings"); }
 
 // vi vsync event: 60 Hz (120 while 120 fps holds), on the display link's ticks while it presents (a clock of its own would drift against vsync).
 // One thread per binding lifetime; a destroyed binding retires its worker even if its storage and handle are reused before the next tick.
@@ -453,14 +468,10 @@ HLE_FORCE("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserE
     diag_abort(res ? *(const uint32_t *)res : 0, dm_bigstack_caller(__builtin_return_address(0)));
 }
 
-// Reset: the NFC device returns to its pre-Initialize state (area written out first); vsync threads end once the bindings are gone, so the new boot's binding gets one.
+// Reset: the NFC device returns to its pre-Initialize state, as at Finalize; vsync threads end once the bindings are gone, so the new boot's binding gets one.
 void dm_sdk16_reset(void) {
     memset(g_ev_netclock, 0, sizeof g_ev_netclock);
-    pthread_mutex_lock(&g_nfp_mu);
-    if (g_tag.area_dirty) nfp_area_save();
-    g_tag.area_made = g_tag.area_open = g_tag.area_dirty = 0;
-    g_nfp_state = NFP_STATE_INIT;
-    pthread_mutex_unlock(&g_nfp_mu);
+    pthread_mutex_lock(&g_nfp_mu); nfp_device_reset(); pthread_mutex_unlock(&g_nfp_mu);
 }
 void dm_sdk16_reset_wait(void) {
     uint64_t t0 = now_ns(); int n = 0;

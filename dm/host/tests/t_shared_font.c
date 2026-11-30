@@ -1,6 +1,7 @@
 // Shared fonts: one stand-in per type from the font folder, and the built-in font takeovers that hand them out; no game module is needed.
 #include "../hle_sdk16.c"
 void dm_mii_default_charinfo(void *out) { memset(out, 0, 0x58); }
+const char *dm_system_dir(char *buf, size_t n) { (void)buf; (void)n; return "/nonexistent"; }
 #include <sys/wait.h>
 
 static int checks, fails;
