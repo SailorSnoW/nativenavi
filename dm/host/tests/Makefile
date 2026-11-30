@@ -31,6 +31,7 @@ run: $(B)/t_mods $(B)/t_presence $(B)/t_mii $(B)/t_net_eventfd $(B)/t_motion $(B
 	$(B)/t_audren_work
 	$(B)/t_audren_layout
 	$(B)/t_altstack
+	$(B)/t_crash_stack
 	$(B)/t_bigstack
 	$(B)/t_condvar
 	$(B)/t_condvar_old
@@ -214,6 +215,9 @@ watch-sample: $(B)/t_watch_sample
 	$(B)/t_watch_sample
 $(B)/t_altstack: t_altstack.c t_altstack_stub.c ../crash.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wno-unused-function -I.. $(GINC) -o $@ t_altstack.c t_altstack_stub.c ../crash.c
+run: $(B)/t_crash_stack
+$(B)/t_crash_stack: t_crash_stack.c t_altstack_stub.c ../crash.c ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_crash_stack.c t_altstack_stub.c ../crash.c
 $(B)/t_net_eventfd: t_net_eventfd.c ../hle_net.c ../hle_net.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function $(if $(findstring -fsanitize,$(SAN)),,-fsanitize=address,undefined) -I.. $(GINC) -o $@ t_net_eventfd.c
 run: $(B)/t_net_loopback

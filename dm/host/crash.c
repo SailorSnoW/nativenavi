@@ -129,6 +129,50 @@ static void crash_gate(int sig) {
 }
 __attribute__((weak)) void dm_gfx_addr_note(uint64_t a, char *note, size_t n) { (void)a; if (n) note[0] = 0; }
 __attribute__((weak)) void dm_vm_census(FILE *f) { (void)f; }
+static int crash_read_u64(uint64_t base, int64_t byte_off, uint64_t *out) {
+    uint64_t d = byte_off < 0 ? (uint64_t)-byte_off : (uint64_t)byte_off;
+    if (byte_off < 0 ? base < d : base > UINT64_MAX - d) return 0;
+    uint64_t a = byte_off < 0 ? base - d : base + d;
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)a, sizeof *out, (vm_address_t)out, &got) == KERN_SUCCESS && got == sizeof *out;
+}
+// Every word through vm_read_overwrite: sp at a big stack's top (top - 16 after dm_bigstack_enter) or by a guard page faulted again in on_crash,
+// cutting the report short before dm_vm_census and the dump hook and exiting with SIGBUS instead of the signal
+void crash_dump_stack(FILE *f, uint64_t fp, uint64_t sp) {
+    fprintf(f, "[dm] fp=%#llx  0x100 bytes below sp:", (unsigned long long)fp);
+    for (int i = -32; i < 0 && sp && !(sp & 7); i++) {
+        uint64_t v = 0;
+        const char *sep = (i + 32) % 4 ? " " : "\n[dm]   ";
+        if (crash_read_u64(sp, (int64_t)i * 8, &v)) fprintf(f, "%s%llx", sep, (unsigned long long)v);
+        else fprintf(f, "%s?", sep);
+    }
+    fputc('\n', f);
+    int nscan = 0, above = 0;
+    fprintf(f, "[dm] stack scan sp=%#llx:", (unsigned long long)sp);
+    for (int i = -32; i < 512 && nscan < 24 && sp && !(sp & 7); i++) {
+        uint64_t v = 0;
+        if (!crash_read_u64(sp, (int64_t)i * 8, &v)) {
+            if (i >= 0 && above) break;   // the end of the stack
+            continue;
+        }
+        if (i >= 0) above = 1;
+        Dl_info di;
+        if (v < 0x100000000ull || (v & 3)) continue;
+        int mod = -1;
+        for (int k = 0; k < g_nmod; k++) {
+            uint64_t b = (uint64_t)(uintptr_t)g_mod[k].base;
+            if (v >= b && v < b + g_mod[k].size) mod = k;
+        }
+        if (mod >= 0) {
+            fprintf(f, " [%+d]%s+%#llx", i * 8, g_mod[mod].name, (unsigned long long)(v - (uint64_t)(uintptr_t)g_mod[mod].base));
+            nscan++;
+        } else if (dladdr((void *)v, &di) && di.dli_sname && di.dli_fname && strstr(di.dli_fname, "dmhost")) {
+            fprintf(f, " [%+d]%s+%#llx", i * 8, di.dli_sname, (unsigned long long)(v - (uint64_t)di.dli_saddr));
+            nscan++;
+        }
+    }
+    fputc('\n', f);
+}
 static void on_crash(int sig, siginfo_t *si, void *uc_) {
     ucontext_t *uc = uc_;
     if (sig == SIGTRAP && g_trap_hook && g_trap_hook(uc)) return;
@@ -226,30 +270,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
         }
     }
     dm_backtrace(uc->uc_mcontext->__ss.__fp);
-    uint64_t sp = uc->uc_mcontext->__ss.__sp;
-    fprintf(stderr, "[dm] fp=%#llx  0x100 bytes below sp:", (unsigned long long)uc->uc_mcontext->__ss.__fp);
-    for (int i = -32; i < 0 && sp && !(sp & 7); i++) fprintf(stderr, "%s%llx", (i + 32) % 4 ? " " : "\n[dm]   ", (unsigned long long)((uint64_t *)sp)[i]);
-    fputc('\n', stderr);
-    int nscan = 0;
-    fprintf(stderr, "[dm] stack scan sp=%#llx:", (unsigned long long)sp);
-    for (int i = -32; i < 512 && nscan < 24 && sp && !(sp & 7); i++) {
-        uint64_t v = ((uint64_t *)sp)[i];
-        Dl_info di;
-        if (v < 0x100000000ull || (v & 3)) continue;
-        int mod = -1;
-        for (int k = 0; k < g_nmod; k++) {
-            uint64_t b = (uint64_t)(uintptr_t)g_mod[k].base;
-            if (v >= b && v < b + g_mod[k].size) mod = k;
-        }
-        if (mod >= 0) {
-            fprintf(stderr, " [%+d]%s+%#llx", i * 8, g_mod[mod].name, (unsigned long long)(v - (uint64_t)(uintptr_t)g_mod[mod].base));
-            nscan++;
-        } else if (dladdr((void *)v, &di) && di.dli_sname && di.dli_fname && strstr(di.dli_fname, "dmhost")) {
-            fprintf(stderr, " [%+d]%s+%#llx", i * 8, di.dli_sname, (unsigned long long)(v - (uint64_t)di.dli_saddr));
-            nscan++;
-        }
-    }
-    fputc('\n', stderr);
+    crash_dump_stack(stderr, uc->uc_mcontext->__ss.__fp, uc->uc_mcontext->__ss.__sp);
     dm_vm_census(stderr);
     if (g_dump_hook) g_dump_hook();
     _exit(128 + sig);
