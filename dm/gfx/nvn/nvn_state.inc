@@ -632,11 +632,13 @@ static int prog_unbind(typeof(S) *s, const prog_t *p) {
     return n;
 }
 void mtl_prog_forget(const prog_t *p) {   // caller holds the submission lock
-    const prog_t *prog = S.prog, *cprog = S.cprog;
+    const prog_t *prog = S.prog, *cprog = S.cprog, *host = p && p->serial ? own_prog_find(p->serial) : NULL;   // what records bound
+    if (host == p) host = NULL;
     int active = prog_unbind(&S, p) > 0, inactive = 0;
+    if (host && prog_unbind(&S, host) > 0) active = 1;
     if (active) S.prog = bind_stages(NULL, 0);
     if (S.prog != prog || S.cprog != cprog) { PSO_DIRTY(); args_dirty_all(); }
-    for (queue_state *q = g_queue_states; q; q = q->next) if (q != g_active_queue && prog_unbind(&q->s, p)) inactive++;
+    for (queue_state *q = g_queue_states; q; q = q->next) if (q != g_active_queue && prog_unbind(&q->s, p) + (host ? prog_unbind(&q->s, host) : 0)) inactive++;
     if (active || inactive) {
         static unsigned n;
         if (!n++ || !(n & (n - 1))) MLOG("finalized program %p dropped from queue bindings (active queue %d, inactive queues %d; %u times so far)", (const void *)p, active, inactive, n);

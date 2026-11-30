@@ -497,15 +497,19 @@ static void plain_compile_begin(void) { ser_compile_enter(1); }
 static void ser_compile_leave(int plain) { pthread_mutex_lock(&g_ser_mu); g_ser_plain -= plain; if (!--g_ser_compiles && g_ser_want) pthread_cond_broadcast(&g_ser_cv); pthread_mutex_unlock(&g_ser_mu); }
 static void ser_compile_end(void) { ser_compile_leave(0); }
 static void plain_compile_end(void) { ser_compile_leave(1); }
-// After SER_WAIT_MS a write proceeds beside other periods' stuck captures; an unresolved plain compile could still report service death, so the writer drops its period instead.
-enum { SER_WAIT_MS = 2000 };
+// After g_ser_wait_ms a write proceeds beside other periods' stuck captures; an unresolved plain compile could still report service death, so the writer drops its period instead.
+// The prebuild tool plays nothing and waits longer for compute and mesh compiles of tens of seconds, still bounded for one that never returns (docs/reference/rendering.md,
+// The prebuild dropped a finished period behind one slow compile).
+enum { SER_WAIT_MS = 2000, SER_TOOL_WAIT_MS = 120000 };
+static int g_ser_wait_ms = SER_WAIT_MS, g_ser_tool_wait_ms = SER_TOOL_WAIT_MS;
 static int ser_begin(void) {
     pthread_mutex_lock(&g_ser_mu); g_ser_want++;
-    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += SER_WAIT_MS / 1000; until.tv_nsec += (long)(SER_WAIT_MS % 1000) * 1000000;
+    int wait_ms = g_pre_tool ? g_ser_tool_wait_ms : g_ser_wait_ms;
+    struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += wait_ms / 1000; until.tv_nsec += (long)(wait_ms % 1000) * 1000000;
     if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
     while (g_ser_compiles && pthread_cond_timedwait(&g_ser_cv, &g_ser_mu, &until) != ETIMEDOUT) {}
     int left = g_ser_compiles, plain = g_ser_plain; pthread_mutex_unlock(&g_ser_mu);
-    static _Atomic int told; if (left && !atomic_exchange(&told, 1)) MLOG("pipeline archive: %d compiles still under way after %d ms (%d plain): %s", left, SER_WAIT_MS, plain,
+    static _Atomic int told; if (left && !atomic_exchange(&told, 1)) MLOG("pipeline archive: %d compiles still under way after %d ms (%d plain): %s", left, wait_ms, plain,
         plain ? "the period is not written before those compiles report their errors" : "the write goes ahead beside captures of other periods (Metal may crash on that, see ser_begin)");
     return plain;
 }
@@ -604,7 +608,7 @@ static id<MTLRenderPipelineState> plain_spec(MTL4RenderPipelineDescriptor *d, id
     plain_compile_begin(); NSError *e = nil; id ps = [g_comp4 newRenderPipelineStateBySpecializationWithDescriptor:d pipeline:base error:&e]; return compile_done(ps, e, out);
 }
 // Workaround of a Metal bug (docs/reference/rendering.md, Two captures of one shader function crash in Metal's binary cache): captures sharing a vertex-stage function never
-// compile at once. One that cannot claim its functions waits g_fn_wait_ms and is built by the plain compiler, capturing nothing (the prebuild puts its pair back instead).
+// compile at once. One that cannot claim its functions waits fn_wait_ms and is built by the plain compiler, capturing nothing (the prebuild puts its pair back instead).
 enum { FN_BUSY_MAX = 256, FN_WAIT_MS = 2000 };
 static int g_fn_wait_ms = FN_WAIT_MS, g_fn_guard = 1;
 static pthread_mutex_t g_fn_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_fn_cv = PTHREAD_COND_INITIALIZER;
@@ -648,10 +652,11 @@ static void fn_release(const uint64_t *k, int n) {
     for (int i = 0; i < n; i++) for (int j = 0; j < g_fn_nbusy; j++) if (g_fn_busy[j] == k[i]) { g_fn_busy[j] = g_fn_busy[--g_fn_nbusy]; break; }
     pthread_cond_broadcast(&g_fn_cv); pthread_mutex_unlock(&g_fn_mu);
 }
+static int fn_wait_ms(void) { return g_pre_tool ? g_ser_tool_wait_ms : g_fn_wait_ms; }
 static void fn_gave_up(const char *what) {
     if (!atomic_fetch_add(&g_fn_plain, 1))
         MLOG("pipeline archive: a %s capture waited %d ms for another of the same shader function: built without the archive (Metal crashes on two at once, fn_claim); "
-             "the prebuild tool's last line counts them", what, g_fn_wait_ms);
+             "the prebuild tool's last line counts them", what, fn_wait_ms());
 }
 // The prebuild tool's capture ledger (g_pre_tool or g_pre_out; nothing in play): each pipeline it asked for, its descriptor kept until its period is written, so the
 // captures a dropped period lost are made again in new periods (arch_pkg_recover). A pipeline Metal refuses outright (not a compiler death) is not tried again.
@@ -759,12 +764,12 @@ static id<MTLRenderPipelineState> arch_capture_try(MTL4PipelineDescriptor *d, NS
     if (ps && !atomic_load(&ep->crashed)) arch_cap_failed(ep, ce, "render"); else if (!ps && e && !*e) *e = ce;
     return ps;
 }
-static id<MTLRenderPipelineState> arch_capture(MTL4PipelineDescriptor *d, NSError **e, int vd, int *captured) { return arch_capture_try(d, e, vd, captured, g_fn_wait_ms, NULL); }
+static id<MTLRenderPipelineState> arch_capture(MTL4PipelineDescriptor *d, NSError **e, int vd, int *captured) { return arch_capture_try(d, e, vd, captured, fn_wait_ms(), NULL); }
 static id<MTLComputePipelineState> arch_capture_cs(MTL4ComputePipelineDescriptor *d, NSError **e, int *captured) {
     if (captured) *captured = 0;
     if (!arch_capturing()) return arch_plain_cps(d, e, nil);
     uint64_t fk[3]; int fn = fn_ids(d, fk);
-    if (!fn_claim(fk, fn, g_fn_wait_ms)) {
+    if (!fn_claim(fk, fn, fn_wait_ms())) {
         fn_gave_up("compute");
         return arch_plain_cps(d, e, nil);
     }
@@ -957,6 +962,12 @@ static id<MTLComputePipelineState> cps_new_b(id<MTLFunction> f, int off, NSError
         if (ps) return ps;
     }
     uint64_t t1 = bp_now();
+    // the prebuild tool keeps no pipeline: one capture on this worker, not a device compile and a second one on the harvest queue
+    if (g_pre_tool && g_comp4 && d) {
+        ps = arch_capture_cs(d, e, NULL);
+        if (ps) { atomic_fetch_add(&g_cps_built, 1); atomic_fetch_add(&g_cps_build_ns, bp_now() - t1); }
+        return ps;
+    }
     ps = dev_cps(fn_dev_b(f, off), e);
     if (ps) { atomic_fetch_add(&g_cps_built, 1); atomic_fetch_add(&g_cps_build_ns, bp_now() - t1); arch_harvest(d, 0); }
     return ps;
@@ -1077,7 +1088,7 @@ static int arch_pkg_retry(ArchPkgItem *it, int want) {
     @autoreleasepool {
         NSError *e = nil; int cap = 0;
         if (compute) (void)arch_capture_cs((MTL4ComputePipelineDescriptor *)d, &e, &cap);
-        else (void)arch_capture_try(d, &e, vd, &cap, g_fn_wait_ms, NULL);
+        else (void)arch_capture(d, &e, vd, &cap);
     }
     return 1;
 }
@@ -1114,10 +1125,19 @@ static int arch_pkg_recover(void) {
     os_unfair_lock_unlock(&g_pkg_lock);
     return missing;
 }
+// The prebuild tool and the prepare step's prebuild write full periods and the rest at the pass's end: a timer's cut leaves files the next start compacts
+// (docs/reference/rendering.md, The prebuild's own flushes left files the next start compacts). The prewarm before the first frame never flushes on the timer (arch_hand_over).
+static _Atomic int g_arch_batching;
+static void arch_batch_begin(void) { atomic_fetch_add(&g_arch_batching, 1); }
+static void arch_batch_end(void) { atomic_fetch_sub(&g_arch_batching, 1); }
+static void arch_timer_flush(void) {
+    atomic_store(&g_arch_sched, 0);
+    if (!g_pre_tool && !atomic_load(&g_arch_batching)) arch_flush();
+    if (atomic_load(&g_warm_running) && atomic_load(&g_warm_bg) && atomic_load(&g_arch_new) > 0) arch_note_new();
+}
 static void arch_note_new(void) {
     if (!g_arch_q || atomic_exchange(&g_arch_sched, 1)) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t)NSEC_PER_SEC), g_arch_q, ^{ atomic_store(&g_arch_sched, 0); arch_flush();
-        if (atomic_load(&g_warm_running) && atomic_load(&g_warm_bg) && atomic_load(&g_arch_new) > 0) arch_note_new(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * (int64_t)NSEC_PER_SEC), g_arch_q, ^{ arch_timer_flush(); });
 }
 static void arch_compact_finish(void) {
     if (!g_compact_files || !g_compacted) return;

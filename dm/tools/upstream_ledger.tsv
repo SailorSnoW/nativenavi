@@ -2,7 +2,9 @@
 # (dm/tools/upstream_sync.py record writes it; the upstream-port skill). Verdicts: ported, partial, docs, no-op, skip, deferred
 # base	2edad182
 # url	https://github.com/seedds/nxnative.git
+d08243122795	2026-11-20	ported	2a63d29	nvn/pipeline: reject missing required render functions	import-gap commit taken as 36bc4312's base: render and mesh functions checked before Metal
 742e959e5fd3	2026-11-21	ported	fc9c75b	packing/nup: prefer the selected build's display version	the app's version from the profile's build row when the NUP has no NACP; game.tsv v131072 = 1.1.1 (also the host's GetDisplayVersion); ported by hand to build_app.py
+d2fd78b402f9	2026-11-21	ported	fbc9ab4	gfx/tests: supply shader functions to the pending PSO fixture	import-gap test fix needed by d0824312's guard
 e8ab5f352f7c	2026-11-21	partial	9c78364	host/input: use the Taiko Drum's HID button map (PR #3061)	only the Switch wired HID layout mechanism, for the PDP pad; the Taiko drum's id left out
 f7ae8a3a4c2c	2026-11-21	no-op	dd9f163	game: Ocarina of Time increases the alias region to 8 GiB	the Mac's alias region is already the Switch's 64 GiB whatever mem_alias says (hle_svc.c mem_init_once): the 4 GiB failure (#3103) is an iPhone's; recorded in the note
 0c39549c1a80	2026-11-22	skip	-	docs/nba-2k26: record the player lighting prototype	another game (NBA 2K26)
@@ -696,27 +698,211 @@ fa07c09f1624	2026-11-28	skip	-	games/profiles: generate shader split tables at b
 fe76f31d00ff	2026-11-28	skip	jump_solver callee summaries on 01134c23's stack-slot model (skipped); the game's modules rewrite fully; would rerun every rewrite	rewriter/jump_solver: summarize bounded non-escaping callees for stack slots	
 fee528277185	2026-11-28	skip	-	game: Super Mario 3D World + Bowser's Fury adds prewarm seeds	another game's prewarm seed list
 fff2edee96c9	2026-11-28	no-op	renames the geometry CPU phase; the fork has no geometry phase	nvn/profiling: distinguish the geometry setup phase	
+02c836dc06cd	2026-11-29	no-op	-	nvn/prewarm: handle an absent bundled manifest path	guards the downloaded list path of 5ffc5907, not taken
+0b02a811308c	2026-11-29	skip	-	gfx/nvn: support gzip-compressed pso_manifest.tsv.gz	the game's list stays plain TSV (seed imports merge after gzip -dc); the fork's dmsh_chain inputs() never read the list
 108ce101a890	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100A0902789A000: add SpongeBob SquarePants: Titans of the Tide 1.4.0 profile (#719)	
+165e4db93634	2026-11-29	ported	e597abf	nvn/texture: a view without a target reads as the texture's target	untargeted view takes the texture's target
+17d3603375e4	2026-11-29	no-op	-	tools/lint: resolve the Python ratchet failures	no vk_shaders rows in the fork's Python baseline
+1926d7c699d0	2026-11-29	skip	-	tools/prewarm: allow filtered inbox imports without local shader maps	upstream's inbox importer, not in this tree
 1a759cef1f0f	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100C07018CA6000: add Baten Kaitos I & II HD Remaster 1.0.3 profiles (#1948)	
 254409635e20	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010069C00401A000: add RIVE: Ultimate Edition 1.22 profile (#3326)	
+2c3702e913c5	2026-11-29	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only
 2caac44f409f	2026-11-29	skip	Unity NVN vblank timing (Graveyard Keeper 2); hle_fpslock / unity_fps removed	host/fps: recognize Unity NVN vblank timing	
+2fba9fe4983a	2026-11-29	skip	-	tools/proc_group: share parallel rewrite cancellation and cleanup	optional refactor of the rewrite loops, no behaviour change
+35487cea4be0	2026-11-29	skip	-	packing/extract: read an update's manual patch over the base of its type	nx_extract removed
+3865eb21482e	2026-11-29	skip	-	gfx/tools: read TT Games .DATNX archives with self-contained LZHAM	TT Games .DATNX reader and vendored LZHAM
+389d43a98381	2026-11-29	skip	-	tools/nso_fnmap: use shared nso_code unwind reader	optional hygiene: nso_fnmap works on both builds; its test home (test_exl_mod) is gone
+3e0d89dfadc0	2026-11-29	ported	ee8d945	ci/lint: compare PR ratchets against HEAD^1 instead of moving base branch	lint ratchets against HEAD^1 with fetch-depth 2
+3ea0dd137bea	2026-11-29	skip	-	gfx/gl: eliminate overlapping translation jobs for untyped and typed sources	OpenGL removed
 3facc519db55	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100005027A18000: add Graveyard Keeper 2 1.0.5 profile	
+3fcdf18f6299	2026-11-29	skip	-	nvn/gpuarchiver: extract Metal compiler cache cleanup	refactor of the Metal compiler cache cleanup; its identity checks come from 00904635 (skipped)
+40b4cbdb0b23	2026-11-29	no-op	-	host/fs: release save mount names on unmount	the game mounts save/savt once and never unmounts; reset rebuilds the mounts
+42323eaf705b	2026-11-29	ported	423139a	tools/regress: fail list with exit 2 when --games-dir has no Mac builds	regress list exits 2 without games; local_games() also for --build
+424b8f5bcd4c	2026-11-29	skip	-	game: port Romancing SaGa 2: Revenge of the Seven 1.1.0	another game's port or profile; no shared code this fork keeps
 42cb28551afc	2026-11-29	skip	Night in the Woods; its .eh_frame walk without a search table is a no-op for the game's modules and would rerun the rewrite	game: port Night in the Woods 1.0.2	
 46493b0d7b00	2026-11-29	skip	build_ipa_from_nsp: iOS / NSP removed	scripts/build_ipa_from_nsp: reuse package and RomFS sizes in build and survey	
+47dcfcd8a250	2026-11-29	skip	-	ci/tests: install glslang for OpenGL shader tests	OpenGL removed
+4bf466774af1	2026-11-29	no-op	-	nvn/pass: blit zero clear_tex rects and tighten barrier invalidation	the game's partial ClearTexture calls are not zero clears; the rest builds on deferred ua_/fbd_/fam_ code
 4f0693fdde44	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/01000B20117B8000: add Re:ZERO - The Prophecy of the Throne 1.0.0 profile (#1687)	
+52471c9c4273	2026-11-29	skip	-	launcher: render out-of-range and nonfinite locked ranges safely	iOS launcher removed
+53b6e312f50c	2026-11-29	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only (with 5 other imports: 606 new rows, 600 carried to 1.0.0)
 54463ed832c1	2026-11-29	partial	ffe6377	host/fs: normalize overlay directory suffix once	OpenDirectory normalises the path before the overlay listing (mods); b7c47939's streamed listing not taken
 5a6b46e9d00f	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	game: add Cyberpunk 2077 Switch 2 profile and prewarm list	
+5c15546d531c	2026-11-29	skip	-	tools/prewarm: accept sequences of game directories	upstream's inbox importer, not in this tree
+5c8bee96a9a3	2026-11-29	no-op	-	nvn/prewarm: guard gzip manifest buffer allocation	guards gzip manifest code of 0b02a811, not taken
+5cd943469e49	2026-11-29	partial	b8039fb	nvn/queue: preserve program identity in recorded binds (PR #3487)	host program records without the ray-tracing parts; one copy per content, not per bind
+5ffc59073a20	2026-11-29	skip	-	launcher/prewarm: add button to update prewarm list from GitHub	downloads lists from upstream's GitHub (an outside contact) whose keys are not normalised here; the launcher has no prewarm section
+600fefedfbed	2026-11-29	skip	-	games/hogwarts: default to 60 fps	Unreal paths removed
+60ef50c36849	2026-11-29	skip	-	game: port Game Boy – Nintendo Classics 3.1.0	another game's port or profile; no shared code this fork keeps
+63a282dc7a32	2026-11-29	skip	-	nvn/tests: resolve sibling imports in the cubemap test	test of fb7c1a30, not taken
 689ef7b67e0b	2026-11-29	skip	OpenGL: removed	gfx/gl: synchronize ordinary write buffer maps with pending draws	
+68e2c10c32c3	2026-11-29	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only
+6a80c96995ef	2026-11-29	skip	-	tools/prewarm: import inbox seed lists	another game's prewarm seed list
 6b2111f3ea33	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010006E0230AC000: add Tales of Eternia Remastered 2.0.0 and 2.1.0 profile (#2985)	
+6c402c401d10	2026-11-29	partial	b4f6c96	nvn/pool: close pool-teardown races and check live pool tables	parts 1-3 (magic first, one g_rmu hold, ghosts, htab gone check); treg_res_check needs be172acd
 6f8acd18c208	2026-11-29	skip	null-path guard for b7c47939's code (skipped); the fork's lint row is already gone	host/fs: validate directory paths before lookup	
+6feb1d3f0e28	2026-11-29	no-op	-	tools/pack_dump: preserve edition program IDs and resolve NACP add-on base	nacp_ids already checks the length; edition IDs live in the removed pack_dump / build_ipa
+7033be25c3d1	2026-11-29	skip	-	nvn/alias: skip compressible-to-compressible alias copies and empty post-clear passes	ua_compat_desc / fb_pool_note_depth_write absent; the game makes no standalone clear pass (0 in 82 dumped logs)
+710d1da1f95b	2026-11-29	skip	-	game: port Game Boy Advance – Nintendo Classics 3.2.0	another game's port or profile; no shared code this fork keeps
+7128b4d1ade5	2026-11-29	skip	-	rewriter/sdk: match Switch 1 SDK 21.4 node-area constructor	Switch 1 SDK 21.4 fingerprint; the fork keeps the SDK 22.2 rule the game matches
 72948402185d	2026-11-29	ported	fdc8189	nvn/tests: pass the color attachment flag in t_pfv	t_pfv's colour-attachment flag, with 92dea66c
 76da975efd30	2026-11-29	no-op	the two patch_nso lint rows are already absent from the fork's baseline	ci/lint-python: drop resolved patch_nso findings	
 7801ddc3b6e0	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/010049901D704000: add Shin chan: Shiro and the Coal Town 1.0.2 profile (#624)	
+7ce79665f094	2026-11-29	skip	-	packing/shader_split: extract the RE Engine archive reader	RE Engine reader for dmsh_rt_compile (ray tracing removed); the fork's splitter reads only the game's formats
+8283d634cd1e	2026-11-29	no-op	-	nvn/upload: suballocate sparse page tables from shared upload block	sparse page tables: only sparse pools take this path, and the game has none
+8797ab6dd508	2026-11-29	skip	-	game: Battlefront Classic Collection 60 fps verification	another game's port or profile; no shared code this fork keeps
+8a40b96852cb	2026-11-29	skip	-	game: Tomodachi Life targets 60 fps with host pacing	another game's port or profile; no shared code this fork keeps
+8ba6fbc98bd1	2026-11-29	skip	-	games/0100C6F01C4F8000: add Japanese Peace Walker profiles with shared sync fix	another game's port or profile; no shared code this fork keeps
+8bb1d07aaff8	2026-11-29	skip	-	tools/nsp: invalidate GL/Vulkan shader libraries on base image or capture edits	GL / Vulkan shader library fingerprints
+8cd6f86555a7	2026-11-29	skip	-	host/tests: require a valid save-sync bundle snapshot	iCloud save sync removed
 8d2f6b576dd7	2026-11-29	deferred	-	gfx/nvn,chain: split 4 GiB gmem_map ranges, single-pool 2 MiB hints, and 2-entry raw global cache	with 83493e94 (compile stalls on the M2 Pro, no GPU gain); kept on port/nov29-chain (4d004f1)
 8d93891562f4	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100CD4012DCA000: add ROMANCE OF THE THREE KINGDOMS XIV with Power-Up Kit (Asia) 1.1.1 profile (#3451)	
+9164462f1979	2026-11-29	no-op	-	nvn: keep render passes open across indexed geometry uploads	the game breaks no pass by copies or buffer updates (0 in every interval); builds on c7e3d5c6 and dc9c2374
+942c1453afeb	2026-11-29	skip	-	tools/regions: treat gated Unreal engine region as host-sized (PR #1863)	ue_region / profile_guess / build_ipa removed; iPhone alias check
+9647b57bcdfb	2026-11-29	skip	-	gfx/vk: use single-aspect depth/stencil pitch in buffer-to-image copies	Vulkan removed
+9741829097e3	2026-11-29	skip	-	game: default Romancing SaGa 2 to 60 fps	another game's port or profile; no shared code this fork keeps
+995c76b2c670	2026-11-29	skip	-	scripts/nsp: narrow GL and Vulkan shader build fingerprints	GL / Vulkan shader library fingerprints
+99f66edeeafa	2026-11-29	ported	b80a197	host/threads: answer no-owner lock words as Horizon does (PR #3486)	owner checks of ArbitrateLock / SignalProcessWideKey, after ac06047e
+9da1c9bf6620	2026-11-29	skip	-	host/tests: handle failures when reading memory diagnostics	t_memstat / t_crash_diag not in this tree
+9e2d31c2ae1a	2026-11-29	no-op	-	tools/prewarm: import shader-map-validated rows from legacy inbox	its Ocarina of Time seed rows are all in this tree's list already
+a4898141029d	2026-11-29	skip	-	vulkan/upload: advertise a tight buffer copy pitch hint	Vulkan removed
+a5061c52ddb6	2026-11-29	skip	-	game: The Legend of Zelda: Tears of the Kingdom adds prewarm seeds	another game's prewarm seed list
+b3bd6a16c08c	2026-11-29	no-op	-	nvn/upload: stop spurious sparse re-uploads and anonymous file-wire scans	sparse re-uploads and file-wire scans (file-wire removed); the game makes no buffer-copy run
 b7c4793912f7	2026-11-29	skip	streamed image children by exact name: against the fork's case-folded overlay and .dm-delete markers; the game lists two small folders	host/fs: stream image children in overlay directory handles	
+bb865c46e9b9	2026-11-29	skip	-	game: Mario Kart World adds prewarm seeds	another game's prewarm seed list
+c03d17aab894	2026-11-29	skip	-	packing/vulkan: read REI shaders from UCFB archives	Vulkan removed
 c3c786ffd02d	2026-11-29	ported	e8c17f3	host/front: label SDR sRGB and HDR extended linear sRGB (#3454)	explicit sRGB / extended linear sRGB layer colour spaces, with the HDR port
+c7e3d5c643f0	2026-11-29	skip	-	nvn/pass: allow barrier-free bindless continuation and lazy-clear adoption	low value: lazy-clear adoption is a no-op here (0 taken / 600 landed); continuation saves ~0.5 of ~91 passes a frame on one route
+cab873fa6959	2026-11-29	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only
+cec5ff2488f1	2026-11-29	skip	-	packing/shader_split: port Tomodachi Life 1.0.2	raw_shaders reader absent here
 cfdb5e3bb989	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	game: WarioWare: Get It Together! adds base 1.0.0 profile	
+d43daff9d35d	2026-11-29	skip	-	game: Battlefront Classic Collection 1.0.4 profile	Vulkan removed
+d58ddb4f2f8d	2026-11-29	skip	-	host/save_sync: preserve conflicting cloud saves on local read errors	iCloud save sync removed
+dbe98b76b595	2026-11-29	skip	-	game: port Graveyard Keeper 1.0.0.4633	another game's port or profile; no shared code this fork keeps
+e3b9445ab038	2026-11-29	skip	-	docs/games: mark Mario Tennis Fever 3032440e5027bbe5 resolved	174f1e92 is in the fork's base
 e539d8a6f168	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100990011866000: add Aokana - Four Rhythms Across the Blue 1.01 profile (#1372)	
+e5b4feb4d670	2026-11-29	skip	-	game: WarioWare: Move It! register 1.0.0	another game's port or profile; no shared code this fork keeps
+f0b49e693d5b	2026-11-29	skip	-	game: port NEEDY STREAMER OVERLOAD 1.4.0	another game's port or profile; no shared code this fork keeps
 f3d215e72888	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100DCD01525A000: add Persona 3 Portable 1.0.2 profile (#3050)	
+f4476ea23521	2026-11-29	skip	-	tools/prewarm: require shader-map filtering and prune manifests	the fork's merge script already checks every key against the shader map; a prune here removes nothing
 f59463bc1ff3	2026-11-29	partial	84c66a1,29e0181	tools/prewarm: import inbox seed lists	OoT inbox rows, normalised and merged with 045c179f's
+f9237289067e	2026-11-29	skip	-	gfx/vk: return ordered GPU timestamps for individual Vulkan markers	Vulkan removed
+fb7c1a308312	2026-11-29	no-op	-	games/hogwarts: port Hogwarts Legacy 1.0.5	translator fixes (Maxwell SAM/RAM, bindless texture-buffer reads, c1 storage inference) reach none of the game's shaders; seed-list line stays red here; Unreal allocator gone
+fc77e255576c	2026-11-29	ported	96064a2	tools/regress: omit symlinked patches.py from derived profile copies (#3492)	derived profile copy leaves a linked patches.py out (latent here)
+fd64dd0a5313	2026-11-29	ported	b142c37	host/memstat: fix dyld submap classification and DM_MEMSTAT_DUMP trigger	census walks top-level regions (M2 Pro: 55 GB moved from other to system); dump on elapsed time
+0032e5ca1e91	2026-11-30	skip	-	game: port Trails in the Sky 1st Chapter	SORA allocator and iPhone layout
+03f8efbd137e	2026-11-30	skip	-	games/04007EF01F8AE000: drop unused 4.75 GiB heap from mem_reserve	edits another game's memory.md entry, not in this tree
+05e743164588	2026-11-30	ported	c5e524b	host/nfc: clear the two clang-tidy findings in t_nfc	t_nfc checks, with 5c8e97be
+064329b91d70	2026-11-30	skip	-	host/save_sync: reject foreign-title cloud bundles on send	iCloud save sync removed
+074190010638	2026-11-30	skip	-	packing: accept alias cuts in iOS embed metadata	iOS embed metadata
+085c53887465	2026-11-30	no-op	-	game: port SONIC FORCES 1.1.0	its entry documents 87a7e8d2; the view cache here is keyed by Metal texture; Needle reader gone
+08cee7fad033	2026-11-30	skip	-	game: default Overcooked! 2 to 60 fps	another game's port or profile; no shared code this fork keeps
+0ac71d129bfc	2026-11-30	skip	-	host/ro: initialize the runtime linker lookup callback	main imports only nn::ro::ProtectRelro; InitializeForRuntime never runs; hle_ro.c removed
+0d32e762b767	2026-11-30	skip	-	game: ACE COMBAT 7 adds a provisional Mac profile	Unreal paths removed
+0efbf272022b	2026-11-30	skip	-	host/tests: stop save snapshot reads at a short block	iCloud save sync removed
+10fc6ef2a1c3	2026-11-30	deferred	-	gfx/nvn: gate depth writes in depthless MTLDevice passes; XC2 S2 iOS	126 depth-writing pixel shaders, refused only on the MTLDevice path (Metal 4 is the default): probe DM_PSO_MTL4=0 first; a chain change (dmsh_entry.py)
+125321d87cb2	2026-11-30	skip	-	chain/renderdragon: read NVN materials for Minecraft Legends	RenderDragon reader absent
+155c6bd6ce55	2026-11-30	skip	-	tools/shader_lib: short-circuit packed shader-library detection	low value: ~1 s per app pack; skip_suffix is iOS-only
+17cd080f4ea2	2026-11-30	ported	f9097f8	host/fs: name packed RomFS image reads in DM_FSLOG (PR #3438)	DM_FSLOG names romfs.img reads; g_imgpath follows dm_fs_reset's compaction; work_gen left out
+19e8b9bb384e	2026-11-30	skip	-	packing: narrow the extracted build target before path lookup	build_ipa_from_nsp.py removed
+1a4d647b85a5	2026-11-30	skip	-	game: port Shantae: Half-Genie Hero	another game's port or profile; no shared code this fork keeps
+1b5c7105f224	2026-11-30	skip	-	chain/unreal: probe zlib shader headers before full inflation	Unreal pak readers absent here
+243056fabe51	2026-11-30	skip	-	games/danganronpa-v3: default to 60 fps	another game's port or profile; no shared code this fork keeps
+25e67a970ade	2026-11-30	docs	45a02bd	docs/ocarina: classify M4 graveyard #2909 report under fixed #3274 window	M4 graveyard report in the 685d2aec window, never taken here
+272abe3c9d33	2026-11-30	skip	-	tools/prewarm: import inbox seed lists	another game's prewarm seed list
+275568b6b13a	2026-11-30	skip	-	game/skyrim: default to 60 fps	another game's port or profile; no shared code this fork keeps
+2a5b9d5661f2	2026-11-30	no-op	-	tools/pack: prune obsolete cross-format sidecars on successful version pack	pack_version writes no html/ or romfs_programs/ sidecars
+32a223bc6a0f	2026-11-30	partial	0aec5e1	nvn/pso: suppress prebuild timer flushes, capture C/M directly, and bound tool waits (PR #3491)	no timer flush in the tool or a batch, direct C/M capture, 120 s tool waits, in this tree's older shape; 4d62497c's batching left out
+34ade7c70f9a	2026-11-30	skip	-	packing: extract Visual Concepts NVN shader records	Visual Concepts reader; hle_oodle removed
+35346bb52749	2026-11-30	ported	f35e307	host/switch2: request low-latency BLE interval and adapt clock/rest rate (PR #2422)	low-latency BLE link + s2_clock_learn; mouse-sensor fields left out
+36bc4312fd93	2026-11-30	ported	0ca13ab	nvn/pso: return an error for a missing compute function (PR #3519)	dev_cps checks its function
+3986b54d3ef5	2026-11-30	skip	-	game: port Sega Mega Drive Classics 1.0.2	another game's port or profile; no shared code this fork keeps
+39c54059e758	2026-11-30	skip	-	games/totk: record Sifumim Shrine tile-read verification (#807)	another game's port or profile; no shared code this fork keeps
+3fa4e26e0c97	2026-11-30	deferred	-	gfx/nvn: align buffer-texture copy offsets and strides on GPU	same misaligned-copy gap in copy_t2b/copy_b2t; decide after a validation run of the game's ~2 buffer-texture copies a frame
+40cb584772cc	2026-11-30	deferred	-	host/frontends: add opt-in DM_EVENTS session lifecycle stream	opt-in DM_EVENTS stream: nothing reads it yet (dm/gui opens the app through NSWorkspace)
+423b35853bbe	2026-11-30	skip	-	gfx/gl: order dynamic immutable glBufferSubData against GPU draws	OpenGL removed
+43180179b70e	2026-11-30	skip	-	ci/tests: provide the ray tracing program recorder in the CPU fixture	ray tracing removed
+499ae2e3b05f	2026-11-30	skip	-	host/svc: preserve the output register for invalid GetInfo types	optional: the sdk's GetInfo IDs (2..0x22) are all known here
+49daedc8b846	2026-11-30	skip	-	vulkan/blit: handle nearest scaled depth-only image blits	Vulkan removed
+4d256070b736	2026-11-30	no-op	-	gfx/nvn: use placement sparse for small GPU-written sparse textures	sparse_make requires a sparse pool; the game has none
+4d6f4a8564e1	2026-11-30	skip	-	game: ACE COMBAT 7 targets 60 fps	another game's port or profile; no shared code this fork keeps
+4f4e737c4578	2026-11-30	skip	-	rewriter: preserve Unreal allocator constructor stores	Unreal allocator (ue_malloc.py removed)
+588453287612	2026-11-30	skip	-	tools/bug_report: collect Metal compiler crash reports of the host (PR #3414)	scripts/bug_report.py removed (8277280)
+5ab1a5b460fc	2026-11-30	skip	-	game: port Shantae Advance: Risky Revolution	another game's port or profile; no shared code this fork keeps
+5c8e97bee753	2026-11-30	partial	c5e524b	host/nfc: scan an amiibo dump onto the host's virtual NFC reader (PR #2151)	the PR's final revisions over the fork's earlier form; areas under DM_SYSTEM_DIR; removed nfc hooks stay out
+5dbc6f0453b8	2026-11-30	skip	-	chain: read PAK2 shader resources for Splintered Fate	PAK2 reader absent
+5ddd359fe7ba	2026-11-30	skip	-	host/movie: match AVC input capacity and port Shantae	AVC decoder removed; the game's movies are AV1
+5f65dd929b96	2026-11-30	no-op	-	ci/lint-c: drop the stale loader array bounds finding	no loader.c row in the fork's C baseline
+600547ee577b	2026-11-30	ported	e42df3d	host/haptics: drive Amazon Luna controllers through erm_hid off-queue (PR #980)	Luna rumble, HID writes off dm.rumble
+613bc92ebe13	2026-11-30	skip	-	tools/prewarm: import inbox seed lists	another game's prewarm seed list
+61f149ee6cc1	2026-11-30	skip	-	game: port NINJA GAIDEN Ragebound	another game's port or profile; no shared code this fork keeps
+623adeb598a4	2026-11-30	skip	-	tools/pack: invalidate NSP extract.key in dump and NUP writers	extract.key belongs to the removed NSP path
+6436a0d3e0de	2026-11-30	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only
+6499442b460f	2026-11-30	skip	-	host/hid: handle absent external controller bus devices	no module imports nn::hidbus
+748ba15fdfc5	2026-11-30	ported	bacb652	mac/launcher: stop refitting the settings window on external height resizes (PR #3505)	settings window keeps an outside height change
+7744f74296d2	2026-11-30	skip	-	host: search subsdk modules when sdk is absent (PR #236)	the game has an sdk module; hle_stack_alloc.c removed
+776d44be6df2	2026-11-30	skip	-	tools/prewarm: import inbox seed lists	another game's prewarm seed list
+79325a4b9065	2026-11-30	deferred	-	nvn/alias: preserve write barrier epoch across deferred alias flushes	builds on the uncompressed-alias family (8ddd5c3f, deferred) and 4bf46677: take with it
+79347aa9b53b	2026-11-30	skip	-	packing: rebuild from an existing build folder	edits build_ipa_from_nsp.py (removed); build_app.py always opens the NUP
+79dc246bf989	2026-11-30	skip	-	nvn: keep presentation and shader depth on their devices	the game has one device and one window; builds on ec22116a (skipped); GL/Vulkan parts
+7a2f79bc4043	2026-11-30	skip	-	tools/engine_patches: add REDengine 3 histogram clear barrier	engine_patches.py removed; no MATCH_STUBS rule in the profile or sdk_patches
+8074fbe610aa	2026-11-30	docs	45a02bd	docs/ocarina: record 43e816d81 bisect, stage A/B and offline AIR analysis for #2909	#2909 bisect to the noinline search in the note and shaders.md; by-value dmsh_raw_find left open (chain change)
+81fc90be309a	2026-11-30	skip	-	game: port Bluey: The Videogame	another game's port or profile; no shared code this fork keeps
+82d07955d92c	2026-11-30	ported	7815d39	host/crash: read stack dump safely with vm_read_overwrite	crash stack words read with vm_read_overwrite; new t_crash_stack
+83e0abbe99bb	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+87a3c02fc7a1	2026-11-30	skip	-	game: Age of Imprisonment reaches its first battle on Mac	another game's port or profile; no shared code this fork keeps
+87a7e8d2b623	2026-11-30	no-op	-	nvn: invalidate packaged texture views on usage upgrades	fixes package view caches of 1a54371c never taken; the view cache here is keyed by Metal texture
+8b2783e521d5	2026-11-30	ported	0fbcabb	tools/pack_nup: use io.BytesIO in Nup.read	Nup.read through io.BytesIO, with 9f347a22
+8c31ce97e202	2026-11-30	no-op	-	game: port Clubhouse Games: 51 Worldwide Classics	Maxwell decoder jump tables; HasGlobalWrites across functions: the game's 33 writing shaders have no subroutine
+8d868755f99a	2026-11-30	skip	-	chain/unreal: read standalone GLSLC outputs in paks	Unreal pak readers absent here
+9332258a7221	2026-11-30	skip	-	game: port Xenoblade Chronicles 2 Torna 2.0.1	another game's port or profile; no shared code this fork keeps
+93c964da2903	2026-11-30	no-op	-	game: Romancing SaGa 3 adds an experimental 60 fps mode	unity_qs stubs (no UNITY_FPS here); docs_patches OTHER_BASE already diverged
+962077272c49	2026-11-30	skip	-	rewriter/jump_solver: end the block at a call that never returns	builds on skipped 01134c23 + fe76f31d (CalleeAnalyzer, stack slots); the game's 93 x18 tables all proved; rewriter key change
+97f5ba3d7d15	2026-11-30	skip	-	game: port Danganronpa S: Ultimate Summer Camp	another game's port or profile; no shared code this fork keeps
+9c253de7ee13	2026-11-30	skip	-	game/torna: keep patch helpers private (PR #3534)	another game's port or profile; no shared code this fork keeps
+9c575ed1c718	2026-11-30	skip	-	game: add provisional Mac profile for Splatoon 3 12.0.0 (PR #3140)	a found-on link only; its code d75a2157 is deferred
+9e689c5ba450	2026-11-30	partial	13aad17	tools/prewarm: import inbox seed lists	Ocarina of Time seed rows only
+9f347a2212cf	2026-11-30	ported	0fbcabb	tools/pack_nup: bound zstd decode chunks to 1 MiB and validate before write	pack_nup decodes a zstd file 1 MiB at a time and checks it before the write
+a12f590c5a61	2026-11-30	skip	-	game: port Danganronpa: Trigger Happy Havoc Anniversary Edition	unityfs removed
+a484868c338a	2026-11-30	skip	-	game: add Romancing SaGa 3 support	another game's port or profile; no shared code this fork keeps
+a4efa1af6e4b	2026-11-30	skip	-	game: port WRC Generations	PPKG reader, dmsh_tess gone; cube/array compressed-alias pairs and 2D/3D plane copies never reached
+a57c76cffac5	2026-11-30	skip	-	packing/jit: play a profile route during boot captures	iOS JIT boot captures
+ab4e41046683	2026-11-30	no-op	-	nvn/dirty: track and protect contiguous runs spanning adjacent pools	cross-pool dirty runs come only from sparse walks; the game has no sparse pool
+abb1163f48ec	2026-11-30	skip	-	game: NBA 2K26 native 60 fps for Quick Play	another game's port or profile; no shared code this fork keeps
+ac06047e6b60	2026-11-30	ported	deaa74e,b80a197	host/thread: store thread handle at ThreadLocalRegion+0x110	TLR+0x110 holds the handle; the game's sdk reads it in 22 nn::os lock sites
+b2dbe1d4272b	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+b5ed4016060b	2026-11-30	skip	-	game: port Overcooked! Special Edition	unityfs reader removed
+b6a14e203f27	2026-11-30	skip	-	gfx/gl: implement eglQuerySurface over tracked EGL surfaces	OpenGL removed
+bdff9165d19f	2026-11-30	no-op	-	nvn/vertex: use native Metal stage-in fetch for 8/16-bit i2f attributes (PR #1005)	the game converts no vertices (0 a submission, 0 pulling pipelines)
+be8015128658	2026-11-30	skip	-	game/bluey: default Happy Snaps to 60 fps	another game's port or profile; no shared code this fork keeps
+c2f2afddf22c	2026-11-30	skip	-	game: port Bluey's Quest For The Gold Pen	another game's port or profile; no shared code this fork keeps
+c307fdfbd781	2026-11-30	skip	-	gfx/nvn: capture ASTC textures and Switch 2 sdk_ounce state (PR #1236)	frame capture is refused on this game (several NVN queues)
+c5bf612ab810	2026-11-30	skip	-	opengl: support Shantae 1.0.1	OpenGL removed
+c6b805a97633	2026-11-30	skip	-	game: port Nintendo 64 – Nintendo Classics 4.2.0	Vulkan, NRO, JIT, hovercraft.py removed
+c93492cbb87f	2026-11-30	ported	81b8ade	host/haptics: drive Stadia controllers through shared dual-ERM HID report 0x05 (PR #1819)	Stadia rumble through the shared erm_hid table
+c96b01742208	2026-11-30	no-op	-	games/game: delete unused read_text_maybe_gz helper	no read_text_maybe_gz here
+cb08cd2ddf27	2026-11-30	no-op	-	host/audio: bound AudioOut admission by unreclaimed in-flight buffers	the game opens no guest AudioOut; the renderer keeps 4 buffers in flight, far below the 64 bound
+cf015f60b94f	2026-11-30	skip	-	game: port Danganronpa 2: Goodbye Despair Anniversary Edition	another game's port or profile; no shared code this fork keeps
+cf43fe45043c	2026-11-30	skip	-	host/audio: create release notify worker only when guest event exists	optional: saves one idle notify thread; notify already waits on an event only when one exists
+d035822064ae	2026-11-30	skip	-	game: port Bluey's Happy Snaps	Unreal paths removed
+d4ee9b49105b	2026-11-30	skip	-	game/skyrim: match the Havok startup guard across builds	another game's port or profile; no shared code this fork keeps
+d9200e9e9812	2026-11-30	skip	-	game/torna: default to 60 fps with matched camera timing	another game's port or profile; no shared code this fork keeps
+dfe9d2e20f72	2026-11-30	ported	cda0fe6	gfx/tests: load dmsh_build imports in test_dmsh_logic fixture	logic fixture execs dmsh_build.py's imports (late_discard, VARYING kept) + compiler-free case
+e01a142e3b9e	2026-11-30	skip	-	game: enable native 60 fps for WRC Generations	kt_defaults.py / build_ipa_from_nsp.py removed
+e163ee12bcbc	2026-11-30	deferred	-	docs/frame-rate: record #2362 cfdb5e3b A/B latency and direct-scanout findings	docs of the present queue ebf356dc (deferred); the player's 120 Hz screen gains nothing in upstream's A/B
+e3d6dcf41c28	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+e4183086695a	2026-11-30	no-op	-	game: port NBA 2K26 Switch update 1.10	its GetInfo entry goes with 499ae2e3; the game asks no unknown GetInfo; ro and VC readers gone
+e440f9543d97	2026-11-30	skip	-	gfx/gl: add eglGetConfigs, DSA buffers, PBOs, BGRA swap and renames (PR #236)	OpenGL removed
+e693bb8993ba	2026-11-30	skip	-	game: port LEGO Harry Potter Collection 1.0.1	NRO loader and other shader readers removed
+e7c853fd5a9a	2026-11-30	no-op	-	game/skyrim: port The Elder Scrolls V: Skyrim	BSA reader not here; overlapping pitch-linear rows: no linear texture in the game's logs
+e8c62b9c1d39	2026-11-30	skip	-	chain: read Needle NVN1 control spans with trailing data	Needle reader removed
+edae8fafba86	2026-11-30	skip	-	game/sonic-forces: render gameplay at 60 fps	another game's port or profile; no shared code this fork keeps
+f2fc8855c525	2026-11-30	skip	-	tools/prewarm: import inbox seed lists	another game's prewarm seed list
+f765fbbd8259	2026-11-30	skip	-	game: run Overcooked! Special Edition at 60 fps	another game's port or profile; no shared code this fork keeps
+f98b67038f42	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+faadc6886691	2026-11-30	skip	-	game: add Overcooked! 2 support	another game's port or profile; no shared code this fork keeps
+fde1272eedc7	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+1dae211a99e0	2026-12-01	ported	41b1ce0	host/audio: make AudioOutputUnitStop asynchronous on a worker	AudioOutputUnitStop on a worker off g_aos_lock; e30aca5e's conditions left out
+2c70d9d3860e	2026-12-01	skip	-	packing/nro: default nro_optional to empty in capture_nro	build_ipa_from_nsp.py removed
+936e65547a76	2026-12-01	skip	-	game: port Nintendo Switch Sports 1.5.0 with 60 fps support	found-on links only
+c3ff3e79a339	2026-12-01	skip	-	nvn/prewarm: bound iOS startup prewarm and copy-mode prefetch	iOS-only startup prewarm bound; the Mac stays unbounded and has no copy mode

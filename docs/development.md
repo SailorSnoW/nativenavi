@@ -65,9 +65,9 @@ Not started. Written down from the host's code and ExLaunch's source (shadowninj
 
 The host's NFC device (`dm/host/hle_sdk16.c`, the `nn::nfp` family) finds an amiibo from a file: a raw dump of the figure's NTAG215 tag (a `.bin` of 520 to 572 bytes). **Amiibo › Scan Amiibo…** (⇧⌘A) in the Mac game window puts one on the reader, `DM_AMIIBO=<file>` has one there from the start, and `DM_CTL` takes `amiibo <file>` and `amiibo-remove`. The menu is there for a game that imports `nn::nfp`.
 
-- **A scan lasts one detection.** A scanned amiibo waits on the reader until the game looks for a tag; when the game stops the detection that found it, the amiibo is gone, as a figure lifted off the controller, and the next use needs a new scan. **Remove** in the menu takes it off earlier, which the game sees as a tag removed.
+- **A scan lasts one detection.** A scanned amiibo waits on the reader until the game looks for a tag; when the game stops the detection that found it, the amiibo is gone, as a figure lifted off the controller, and the next use needs a new scan. **Remove** in the menu takes it off earlier, which the game sees as a tag removed. A scan while the game holds an amiibo (found or mounted) is refused until it is removed or its detection ends.
 - **What comes from the dump:** the tag's UID, the model block (character, variant, figure type, model number, series) and the write counter, which the tag holds unencrypted.
-- **What does not:** the owner's Mii, the nickname, the dates and the game's own data on the figure (the application area) are encrypted with keys the host does not have. The host answers a registered amiibo owned by the default Mii, nicknamed `NativeNavi`, written today, and keeps an application area of its own for each amiibo in `<DM_ROOT>/amiibo/<UID>.area`, which is empty until a game creates it. So a figure's unlocks by model work, and data a real figure carries (a trained fighter, Wolf Link's hearts) does not come across. Open: reading a dump's own data with the player's key file.
+- **What does not:** the owner's Mii, the nickname, the dates and the game's own data on the figure (the application area) are encrypted with keys the host does not have. The host answers a registered amiibo owned by the default Mii, nicknamed `NativeNavi`, written today, and keeps an application area of its own for each amiibo in `<DM_SYSTEM_DIR>/host/amiibo/<UID>.area` (the Mac launcher's `DM_SYSTEM_DIR` is `~/Library/Application Support/NativeNavi/system`), which is empty until a game creates it and changes only when the game flushes it, as on a figure. So a figure's unlocks by model work, and data a real figure carries (a trained fighter, Wolf Link's hearts) does not come across. Open: reading a dump's own data with the player's key file.
 
 ## Guest memory SVCs
 
@@ -332,6 +332,12 @@ its C hash maps (`hm_put_id`: the serial table, the pending pipeline bases) is
 handed to the map for the analyzer's eyes (a `CF_CONSUMED` declaration under
 `__clang_analyzer__` in `nvn_owner.h`), so code that leaves an object there needs
 no `NOLINT` for a leak.
+
+On a pull request both lint workflows compare the baseline with the one at
+`HEAD^1`, the first parent of the merge commit GitHub checks out
+(`fetch-depth: 2`), not with the base branch's tip fetched when the job runs:
+a baseline that `main` shrank while the job was queued does not count as the
+pull request's growth.
 
 Raising `LLVM_VERSION` takes a new baseline in the same change
 (`tidy --rebaseline`; `dm/tools/tests/test_lint_c.py` checks that the two name

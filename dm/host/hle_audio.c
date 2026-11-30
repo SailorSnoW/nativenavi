@@ -4,12 +4,13 @@
 #include "audio_input.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <dispatch/dispatch.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
 enum { FMT_PCM16 = 2, STATE_STARTED = 0, STATE_STOPPED = 1, RATE = 48000 };
 enum { BK_NONE, BK_AU, BK_NULL };
-enum { AU_IDLE, AU_STARTING, AU_CANCELED, AU_WAIT_CALLBACK };
+enum { AU_IDLE, AU_STARTING, AU_CANCELED, AU_WAIT_CALLBACK, AU_STOPPING };
 
 #define QMAX 64
 #define RELMAX QMAX                    // the game must take a buffer back before it appends again
@@ -25,10 +26,11 @@ typedef struct {
     aout_buf *rel[RELMAX]; _Atomic uint32_t rel_head, rel_tail; // the output side writes, the game side reads
     uint64_t pos;
     AudioUnit au;
-    int start_phase, reset_pending, mute;   // reset_pending: replaced once the in-flight start returns
+    int start_phase, reset_pending, mute;   // reset_pending: replaced once the in-flight start or stop returns
     int unit_lost;                          // no new unit could be made: the next route change retries
-    int closed;                             // Close returned during a start: that start's worker frees the output
-    _Atomic int hold_device;               // callbacks output silence until the silent sink has joined
+    int closed;                             // Close returned during a start or stop: that worker frees the output
+    _Atomic int hold_device;               // callbacks output silence while the silent sink owns the queue or the unit stops
+    _Atomic int device_pulling;            // au_render is inside pull_device (au_quiesce_device waits it out)
     int backend;                       // changed only under g_aos_lock; act on it rather than re-deriving it
     pthread_t null_th; _Atomic int null_run;
     dispatch_semaphore_t notify_sem;
@@ -174,10 +176,14 @@ static OSStatus au_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioT
             atomic_store_explicit(&a->st_pending, 1, memory_order_release);
             a->st_fmin = ~0u; a->st_fmax = 0; a->st_qsum = a->st_count = 0; a->st_u0 = un; a->st_ub0 = ubb;
         } }
-    if (atomic_load_explicit(&a->hold_device, memory_order_acquire)) {
+    // Dekker pair with au_quiesce_device: the handoff to the silent sink waits out a pull in progress, and this real-time callback never waits
+    atomic_store_explicit(&a->device_pulling, 1, memory_order_seq_cst);
+    if (atomic_load_explicit(&a->hold_device, memory_order_seq_cst)) {
+        atomic_store_explicit(&a->device_pulling, 0, memory_order_release);
         memset(bl->mBuffers[0].mData, 0, bl->mBuffers[0].mDataByteSize);
     } else {
         pull_device(a, bl->mBuffers[0].mData, bl->mBuffers[0].mDataByteSize);
+        atomic_store_explicit(&a->device_pulling, 0, memory_order_release);
         if (a->mute) memset(bl->mBuffers[0].mData, 0, bl->mBuffers[0].mDataByteSize);
     }
     return noErr;
@@ -405,9 +411,15 @@ static void *null_sink(void *p) {
     }
     return NULL;
 }
-// callers hold g_aos_lock; pull() takes no lock, so joining a sink under it cannot deadlock
+// callers hold g_aos_lock; pull() takes no lock, so joining a sink under it cannot deadlock.
+// The device callback leaves the queue at once, without waiting on AudioOutputUnitStop
+static void au_quiesce_device(aout *a) {
+    atomic_store_explicit(&a->hold_device, 1, memory_order_seq_cst);
+    while (atomic_load_explicit(&a->device_pulling, memory_order_seq_cst)) sched_yield();
+}
+static void au_request_stop(aout *a);
 static void null_start(aout *a) {
-    atomic_store_explicit(&a->hold_device, 1, memory_order_release);
+    au_quiesce_device(a);
     atomic_store_explicit(&a->null_run, 1, memory_order_release);
     pthread_create(&a->null_th, NULL, null_sink, a);
     a->backend = BK_NULL;
@@ -420,9 +432,9 @@ static void null_stop(aout *a) {
 static void au_halt(aout *a) {
     if (a->start_phase == AU_STARTING) a->start_phase = AU_CANCELED;
     if (a->backend == BK_AU || a->start_phase == AU_WAIT_CALLBACK) {
-        AudioOutputUnitStop(a->au);
-        a->start_phase = AU_IDLE;
+        au_quiesce_device(a);
         if (a->backend == BK_AU) a->backend = BK_NONE;
+        au_request_stop(a);
     }
     a->stalled = 0; a->retry_ms = 0; a->retry_at = 0;
 }
@@ -446,6 +458,27 @@ static void aout_free(aout *a) {
     if (a->dump) fclose(a->dump);
     pthread_mutex_destroy(&a->m); free(a);
 }
+static void au_request_start(aout *a);
+// A HAL stop can block for seconds as a start can (a USB device under memory pressure): the silent sink plays meanwhile, and Close leaves the output to this worker.
+static void au_stop_device(void *p) {
+    aout *a = p;
+    AudioOutputUnitStop(a->au);
+    pthread_mutex_lock(&g_aos_lock);
+    if (a->closed) {   // only Close reaches this: free outside the lock
+        pthread_mutex_unlock(&g_aos_lock);
+        aout_free(a);
+        return;
+    }
+    a->start_phase = AU_IDLE;
+    if (a->reset_pending) au_replace(a, dm_audio_output_channels());
+    if (a->backend == BK_NULL && !a->retry_at) au_request_start(a);
+    pthread_mutex_unlock(&g_aos_lock);
+}
+static void au_request_stop(aout *a) {
+    if (!a->au || a->start_phase == AU_STOPPING) return;
+    a->start_phase = AU_STOPPING;
+    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), a, au_stop_device);
+}
 // A HAL start can block for seconds: the silent sink plays meanwhile; Stop / suspend cancel without waiting, Close leaves the output to this worker.
 static void au_start_device(void *p) {
     aout *a = p;
@@ -458,9 +491,15 @@ static void au_start_device(void *p) {
         return;
     }
     if (a->start_phase == AU_CANCELED) {
-        if (!st) AudioOutputUnitStop(a->au);
+        if (!st) {
+            a->start_phase = AU_STOPPING;
+            pthread_mutex_unlock(&g_aos_lock);
+            au_stop_device(a);
+            return;
+        }
         a->start_phase = AU_IDLE;
         if (a->reset_pending) au_replace(a, dm_audio_output_channels());
+        if (a->backend == BK_NULL && !a->retry_at) au_request_start(a);
     } else if (st) {
         if (!a->stalled) LOG("[RED] audio #%d: the AudioUnit did not start (status %d): the silent sink stands in, retrying", a->id, (int)st);
         a->start_phase = AU_IDLE; au_retry(a, now_ns());
@@ -518,7 +557,7 @@ static void *au_watchdog(void *p) {
                 } else if (gap > 4ull * WD_TICK_MS * 1000000) a->wd_t = t;
                 else if (t - a->wd_t >= 1000000000ull) {
                     if (!a->stalled) LOG("[RED] audio #%d: no device callback after start; continuing on the silent sink", a->id);
-                    AudioOutputUnitStop(a->au); a->start_phase = AU_IDLE; au_retry(a, t);
+                    au_retry(a, t); au_request_stop(a);
                 }
                 continue;
             }
@@ -531,8 +570,9 @@ static void *au_watchdog(void *p) {
                 a->wd_n = n; a->wd_t = t;
             } else if (t - a->wd_t > WD_STALL_MS * 1000000ull) {
                 LOG("[RED] audio #%d: the device has not called back for %.0f ms while playing: the silent sink stands in, retrying the AudioUnit", a->id, (t - a->wd_t) / 1e6);
-                AudioOutputUnitStop(a->au); a->backend = BK_NONE; null_start(a);
+                a->backend = BK_NONE; null_start(a);
                 au_retry(a, t);
+                au_request_stop(a);
             }
         }
         pthread_mutex_unlock(&g_aos_lock);
@@ -654,8 +694,8 @@ static void au_close(void *g, void *lr) {
     pthread_mutex_lock(&g_aos_lock);
     for (int i = 0; i < AOMAX; i++) if (g_aos[i] == a) g_aos[i] = NULL;
     int have_report = stats_take(a, &report), ch = a->ch;
-    // a start the driver still holds keeps the unit: hand the output to that worker rather than wait
-    int in_flight = a->start_phase == AU_CANCELED;
+    // a start or stop the driver still holds keeps the unit: hand the output to that worker rather than wait
+    int in_flight = a->start_phase == AU_CANCELED || a->start_phase == AU_STOPPING;
     a->closed = in_flight; a->reset_pending = 0;
     pthread_mutex_unlock(&g_aos_lock);
     if (have_report) stats_log(&report);
@@ -928,11 +968,11 @@ void dm_audio_suspend(int on) {
     }
     pthread_mutex_unlock(&g_aos_lock);
 }
-// Under g_aos_lock; a start the driver holds keeps the old unit until it returns. The callback reads dev_ch, set once the old unit is disposed.
+// Under g_aos_lock; a start or stop the driver holds keeps the old unit until it returns. The callback reads dev_ch, set once the old unit is disposed.
 static void au_reopen(aout *a, int route) {
     au_halt(a);
     if (a->backend == BK_NONE && atomic_load(&a->state) == STATE_STARTED) null_start(a);
-    if (a->start_phase == AU_CANCELED) a->reset_pending = 1;
+    if (a->start_phase == AU_CANCELED || a->start_phase == AU_STOPPING) a->reset_pending = 1;
     else { au_replace(a, route); if (a->backend == BK_NULL) au_request_start(a); }
 }
 // under g_aos_lock

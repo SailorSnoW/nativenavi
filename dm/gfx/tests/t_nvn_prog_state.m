@@ -51,11 +51,11 @@ static void binding(void) {
     mtl_queue_activate(780101);
     prog_t graphics=program(0),compute=program(0),bare=program(0);bare.nstage=0;
     bind(&graphics,3);bind(&compute,0x20);
-    CHECK(S.prog==&graphics&&S.cprog==&compute,"graphics and compute have separate bindings");
+    CHECK(S.prog&&S.prog!=&graphics&&S.prog->serial==graphics.serial&&S.cprog&&S.cprog!=&compute&&S.cprog->serial==compute.serial,"graphics and compute have separate bindings, through host copies");
     for(unsigned i=0;i<NVN_RESOURCE_STAGES;i++)g_args_wrote[i]=g_args_seq;
     uint64_t graphics_gen=g_args_gen[0],compute_gen=g_args_gen[5];
     bind(&bare,0x100);bind(NULL,0x100);bind(&bare,0);
-    CHECK(S.prog==&graphics&&S.cprog==&compute,"a bind with only NVN2's ray tracing bit, or no bit, changes neither binding");
+    CHECK(S.prog->serial==graphics.serial&&S.cprog->serial==compute.serial,"a bind with only NVN2's ray tracing bit, or no bit, changes neither binding");
     CHECK(g_args_gen[0]==graphics_gen&&g_args_gen[5]==compute_gen,"and leaves the argument generations alone");
     bind(&graphics,3);bind(&compute,0x20);
     CHECK(g_args_gen[0]==graphics_gen&&g_args_gen[5]==compute_gen,"binding the same programs again dirties nothing");
@@ -97,10 +97,10 @@ static void forgotten(void) {
     mtl_queue_activate(780105);bind(&graphics,3);bind(&extra,0x20);
     h_nvnProgramFinalize((NVNprogram *)&extra);
     CHECK(!extra.magic,"public finalization invalidates the guest descriptor");
-    CHECK(!S.cprog&&S.prog==&graphics,"finalize forgets the active queue's binding of it without changing the other scope");
+    CHECK(!S.cprog&&S.prog&&S.prog->serial==graphics.serial,"finalize forgets the active queue's binding of it without changing the other scope");
     mtl_queue_activate(780104);
-    CHECK(!S.cprog&&S.prog==&graphics,"finalize also forgets inactive queues' raw binding");
-    bind(&compute,0x20);CHECK(S.cprog==&compute,"and the scope binds again");
+    CHECK(!S.cprog&&S.prog&&S.prog->serial==graphics.serial,"finalize also forgets inactive queues' raw binding");
+    bind(&compute,0x20);CHECK(S.cprog&&S.cprog->serial==compute.serial,"and the scope binds again");
     mtl_queue_forget(780104);mtl_queue_forget(780105);
     mtl_prog_release(&graphics);mtl_prog_release(&compute);
 }

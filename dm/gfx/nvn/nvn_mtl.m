@@ -99,19 +99,29 @@ static id compile_done(id result, NSError *error, NSError **out) {
     plain_compile_end();
     return result;
 }
+// Metal asserts on a nil required function instead of returning an error
+static id missing_pipeline_function(NSString *stage, NSError **out) {
+    if (out) *out = [NSError errorWithDomain:@"nativenavi.NVN.Pipeline" code:3 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"missing %@ function", stage]}];
+    return nil;
+}
 static id<MTLComputePipelineState> dev_cps(id<MTLFunction> f, NSError **out) {
+    if (!f) return missing_pipeline_function(@"compute", out);
     plain_compile_begin();
     NSError *e = nil;
     id ps = [g_dev newComputePipelineStateWithFunction:f error:&e];
     return compile_done(ps, e, out);
 }
 static id<MTLRenderPipelineState> dev_rps(MTLRenderPipelineDescriptor *d, NSError **out) {
+    if (!d.vertexFunction) return missing_pipeline_function(@"vertex", out);
     plain_compile_begin();
     NSError *e = nil;
     id ps = [g_dev newRenderPipelineStateWithDescriptor:d error:&e];
     return compile_done(ps, e, out);
 }
+// a mesh pipeline needs a fragment function even depth-only (mtk_nop_fragment)
 static id<MTLRenderPipelineState> dev_mps(MTLMeshRenderPipelineDescriptor *d, NSError **out) {
+    if (!d.meshFunction) return missing_pipeline_function(@"mesh", out);
+    if (!d.fragmentFunction) return missing_pipeline_function(@"mesh fragment", out);
     plain_compile_begin();
     NSError *e = nil;
     id ps = [g_dev newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&e];

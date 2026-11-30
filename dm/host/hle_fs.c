@@ -83,17 +83,42 @@ static void __attribute__((unused)) save_poison(int e) {   // test helper (t_fs)
 }
 // Weak: a front end may define its own. Game thread.
 __attribute__((weak)) void front_save_failed(int err) { LOG("front_save_failed(errno=%d): no front end attached (default weak implementation)", err); }
-// DM_FSLOG=<file>: a TSV line per ReadFile: seconds, guest path, offset, length, buffer
+// DM_FSLOG=<file>: a TSV line per ReadFile: seconds, guest path, offset, length, buffer. The path is the one the file was opened by: per descriptor for a
+// host file (g_fdpath), per mount and entry for a RomFS image's (g_imgpath, at the mount's first logged open), whose handle is no descriptor.
+// The first open of either kind opens the log: a game may read its RomFS before it opens any host file
 static FILE *g_fslog;
 static char *g_fdpath[4096];
+static char **g_imgpath[MAX_MOUNT];   // dm_fs_reset moves them with their mounts
+static _Atomic int g_fslog_ready;
 static pthread_mutex_t g_fslog_lock = PTHREAD_MUTEX_INITIALIZER;
-static void fslog_init(void) {   // line-buffered: runs end at an alarm or crash, which flush no stdio
-    static int done;
-    if (done) return;
-    done = 1;
-    const char *e = getenv("DM_FSLOG");
-    if (e && !(g_fslog = fopen(e, "w"))) die("cannot open DM_FSLOG %s", e);
-    if (g_fslog) setvbuf(g_fslog, NULL, _IOLBF, 0);
+static void fslog_init(void) {   // under the lock: another thread's first open waits until the log is open
+    if (atomic_load_explicit(&g_fslog_ready, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_fslog_lock);
+    if (!atomic_load_explicit(&g_fslog_ready, memory_order_relaxed)) {
+        const char *e = getenv("DM_FSLOG");
+        if (e && !(g_fslog = fopen(e, "w"))) die("cannot open DM_FSLOG %s", e);
+        if (g_fslog) setvbuf(g_fslog, NULL, _IOLBF, 0);   // line-buffered: runs end at an alarm or crash, which flush no stdio
+        atomic_store_explicit(&g_fslog_ready, 1, memory_order_release);
+    }
+    pthread_mutex_unlock(&g_fslog_lock);
+}
+// h: a descriptor or an image entry's handle. Every open of an entry is one handle: open twice at once under two spellings, it logs the latest
+static void fslog_open(uint64_t h, const char *path) {
+    fslog_init();
+    if (!g_fslog) return;
+    pthread_mutex_lock(&g_fslog_lock);
+    char **slot = NULL;
+    if (IMG_H(h)) {
+        int mi = IMG_M(h);
+        if (!g_imgpath[mi]) g_imgpath[mi] = calloc(g_mnt[mi].img->n, sizeof *g_imgpath[mi]);
+        if (g_imgpath[mi]) slot = &g_imgpath[mi][IMG_K(h)];
+    } else if (h < 4096) slot = &g_fdpath[h];
+    if (slot && (!*slot || strcmp(*slot, path))) { free(*slot); *slot = strdup(path); }
+    pthread_mutex_unlock(&g_fslog_lock);
+}
+static const char *fslog_path(uint64_t h) {   // under g_fslog_lock
+    const char *p = IMG_H(h) ? (g_imgpath[IMG_M(h)] ? g_imgpath[IMG_M(h)][IMG_K(h)] : NULL) : h < 4096 ? g_fdpath[h] : NULL;
+    return p ? p : "?";
 }
 
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n) {
@@ -739,6 +764,7 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
         if (!g_mnt[mi].img->e[k].type) return RES_PATH_NOT_FOUND;
         if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
         *out = FH_OUT(IMG_HANDLE(mi, k));
+        fslog_open(IMG_HANDLE(mi, k), path);
         if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → image entry %lld", (now_ns() - g_t0_ns) / 1e9, path, mode, (long long)k);
         return RES_OK;
     }
@@ -753,13 +779,7 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     { const char *c = strchr(path, ':'); size_t ln = c ? (size_t)(c - path) : 0; uint16_t token = 0;
       for (int i = 0; c && i < g_nmnt; i++) if (mnt_is(&g_mnt[i], path, ln) && g_mnt[i].txn_root >= 0) { token = (uint16_t)(g_mnt[i].txn_root + 1); break; }
       atomic_store(&g_ftxn[fd], token); }
-    fslog_init();
-    if (g_fslog && fd < 4096) {
-        pthread_mutex_lock(&g_fslog_lock);
-        free(g_fdpath[fd]);
-        g_fdpath[fd] = strdup(path);
-        pthread_mutex_unlock(&g_fslog_lock);
-    }
+    fslog_open((uint64_t)fd, path);
     if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → fd %d", (now_ns() - g_t0_ns) / 1e9, path, mode, fd);
     return RES_OK;
 }
@@ -800,8 +820,8 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
     if (g_fslog) { pthread_mutex_lock(&g_fslog_lock);
         static int hash_on = -1; if (hash_on < 0) hash_on = getenv("DM_FSLOG_HASH") != NULL;
         uint64_t fh = 0xcbf29ce484222325ull; if (hash_on) for (size_t i = 0; i < got; i++) fh = (fh ^ ((uint8_t *)buf)[i]) * 0x100000001b3ull;
-        if (hash_on) fprintf(g_fslog, "%.4f\t%s\t%lld\t%zu\t%p\t%016llx\n", (now_ns() - g_t0_ns) / 1e9, !IMG_H(h) && (int)h < 4096 && g_fdpath[(int)h] ? g_fdpath[(int)h] : "?", (long long)off, got, buf, (unsigned long long)fh);
-        else fprintf(g_fslog, "%.4f\t%s\t%lld\t%zu\t%p\n", (now_ns() - g_t0_ns) / 1e9, !IMG_H(h) && (int)h < 4096 && g_fdpath[(int)h] ? g_fdpath[(int)h] : "?", (long long)off, got, buf);
+        if (hash_on) fprintf(g_fslog, "%.4f\t%s\t%lld\t%zu\t%p\t%016llx\n", (now_ns() - g_t0_ns) / 1e9, fslog_path(h), (long long)off, got, buf, (unsigned long long)fh);
+        else fprintf(g_fslog, "%.4f\t%s\t%lld\t%zu\t%p\n", (now_ns() - g_t0_ns) / 1e9, fslog_path(h), (long long)off, got, buf);
         pthread_mutex_unlock(&g_fslog_lock); }
     if (g_flag.fs) {
         static uint64_t n, bytes, next_b = 64 << 20; static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
@@ -1218,10 +1238,14 @@ void dm_fs_reset(void) {
     }
     g_dirs = NULL;
     pthread_mutex_unlock(&g_dirs_mu);
+    pthread_mutex_lock(&g_fslog_lock);
     for (int i = 0; i < g_nmnt; i++) {
-        if (g_mnt[i].img) { if (k != i) g_mnt[k] = g_mnt[i]; k++; }
-        else nm++;
+        if (g_mnt[i].img) {
+            if (k != i) { g_mnt[k] = g_mnt[i]; g_imgpath[k] = g_imgpath[i]; g_imgpath[i] = NULL; }
+            k++;
+        } else nm++;
     }
+    pthread_mutex_unlock(&g_fslog_lock);
     g_nmnt = k;
     dm_fs_temp_empty();   // the software closes and starts again: a Switch empties the temporary storage at the close
     // they were in the game's memory

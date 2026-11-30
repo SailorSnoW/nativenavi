@@ -289,6 +289,22 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Check:** `make -C dm/gfx/tests check_t_pool_cow_residency` (both encoder modes, Metal validation): the scan leaves the earlier buffer as it was, the copy names the new texture and both read cleanly on the GPU; past `POOL_SUB_MS` in a new submission a table naming a retired placed texture is built again, and one checked in this submission stands; `res_check` flags a removed placed texture and passes an automatic heap's. `t_pool_notes`, `t_pool_standin` and `t_pool_typebridge` check that the scans write into a copy.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) in nxnative, by reading the code for its GPU address faults ([GitHub issue #1810](https://github.com/seedds/nxnative/issues/1810)); upstream nxnative `b6336876`. Open: whether it caused them; the reporter's retest is pending, and no fault was provoked here.
 
+### A finalized pool's textures resolved during its teardown
+
+- **Symptom:** none reproduced here. Expected: an intermittent GPU page fault in play, at loads that finalize memory pools while the submit or encoding thread resolves texture IDs.
+- **Cause:** three gaps of a memory pool's Finalize (`nvnMemoryPoolFinalize`, `mtl_alias_drop_pool`):
+  1. The owner's teardown (`own_pool_finalize_locked`, under `g_smu`) came before the pool's texture IDs were marked gone (`treg_gone`, under `g_rmu`), and the pool's magic was cleared after both. A pool walk or a handle table in between found an ID not gone over a live pool, and could make its texture again over the pool's storage and publish it.
+  2. A texture finalized before its pool leaves `g_pool_tex`, so its ghost entry (`g_ghost`) outlived the pool when no sharing table named it either: a texture an alias takeover had evicted, or an `NvPkg` whose pool's sharing map was gone. `tex_made` could still hand it out.
+  3. `htab_gpu` (a table of the handles in a uniform buffer) skipped the gone check for an ID with a cached view.
+- **Fix:** general, in the host:
+  1. `nvnMemoryPoolFinalize` clears the magic first. `treg_finalize_pool` (`nvn_descpool.inc`) marks the IDs gone and runs the owner's teardown in the same hold of `g_rmu`, taken before `g_smu` as everywhere.
+  2. An `NvPkg` records its pool. The teardown adds to what goes the ghost entries of the pool's IDs' serials (`own_ghost_ref_locked`) and every ghost `NvPkg` of the pool (`own_ghost_each_locked`).
+  3. `htab_gpu` takes no gone ID.
+
+  Upstream's fourth part, `DM_RES_CHECK=1` checks of gone views and of the current pool tables (`treg_res_check`, `pool_snap_res_check`), builds on a registry check this tree does not have (upstream `be172acd`, not taken).
+- **Check:** `make -C dm/gfx/tests check_t_pool_cow_residency` (both encoder modes, Metal validation): a pool's Finalize clears its magic, marks its ID gone and drops its view, and evicts a finalized texture's ghost after an alias takeover and a ghost `NvPkg` no sharing table names; `htab_gpu` takes the dummy for a gone ID with a cached view. Without the fix the `NvPkg` and `htab_gpu` checks fail.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) in nxnative, by reading the code for its GPU address faults ([GitHub issue #1810](https://github.com/seedds/nxnative/issues/1810)); upstream nxnative `6c402c40`. Open: whether it caused them; no fault was provoked here.
+
 ### The power line read the pool tables while they were rebuilt
 
 - **Symptom:** a crash (`SIGSEGV`) in `mtl_pool_stats` after minutes of play, every 10-15 minutes in one report.
@@ -584,6 +600,19 @@ Games read this count as a position in their own command memory and size their h
 - **Fix:** `nvnProgramFinalize` drops the program from the active bindings and from every saved queue state under the submission lock (`mtl_prog_forget`). When the active queue's effective program is a composite of its stage and another program's (stages bound apart), the composite is taken again from the stages left: it holds its own copy of each stage's shader, so clearing the stage alone kept drawing the finalized program's shader. A saved queue's composite is taken again when the queue is switched back to (`prog_resolve`). It logs `finalized program … dropped from queue bindings` the first time and at powers of two.
 - **Found on:** Fire Emblem Fortune's Weave, left on the title screen until the opening demo: 5 of 5 runs crashed before, 0 of 7 after, each logging one drop from the active queue.
 - **Check:** `t_queue_origin` finalizes a program bound in the active queue and in a saved one, poisons its memory and switches back: both lose it; finalizing the fragment program of a composite leaves the vertex stage alone as the effective program.
+
+### A recorded bind read the program at submit
+
+- **Symptom:** none here. In nxnative, Xenoblade Chronicles 2 (Nintendo Switch 2 Edition) stopped with `SIGBUS` in `mtl_prog_snapshot_pin` ← `nq_snapshot_object` ← `nvn_queue_submit`, about 900-1,200 frames after Torna – The Golden Country was chosen at the title menu.
+- **Cause:** NVN reads an `NVNprogram` when `nvnCommandBufferBindProgram` records the bind, so a game may finalize, reuse or unmap it before it submits the command buffer. `OP_BIND_PROGRAM` held the game's pointer, which `nq_snapshot_object` read at the submit (`mtl_prog_snapshot`): a fault when the page was gone, a newer program when the address had been reused. A program finalized before the submit had lost its retirement by then, so the entry the submission rebuilt for it stayed in `g_by_serial`. And the upscaler's colour check (`up_mfx_read_color`) read the stage's code length from the game's control section, which NVN lets the game free once `nvnProgramSetShaders` returns.
+- **Fix:** general, in the host:
+  1. `own_prog_record` (`nvn_owner.m`) keeps one immutable host copy of a program a serial, never freed (as its stage keys), made at `nvnProgramSetShaders` with the host's control copies. A bind records that copy in the same 24 bytes, found through a cache of one load. A program with no serial, or a copy changed without a new one, gets one copy a content (upstream made one at each bind).
+  2. Released serials stay in `g_prog_retired`: a later submission's pin is retired from the start, so the program it rebuilds from the copy and the stage keys goes at its last unpin. `mtl_prog_snapshot` pins before it resolves.
+  3. `prog_code_len` gives the code length SetShaders saved; `mtl_prog_forget` unbinds the host copy too.
+
+  Upstream's ray tracing part (`rtp_restore`) is not here: the host has no ray tracing.
+- **Check:** `t_prog_bind_identity` (CPU only, with sanitizers): the 24-byte record; the page unmapped and the address reused before the submit; 5,000 programs; a program finalized, its control section unmapped, before two later submissions that rebuild it and leave no entry; `own_prog_record` from four threads. Without the fix it faults in its first case. `t_queue_lifetime` draws the two programs bound at one reused address, and one whose page went before the submit; `t_serial_owner`; `t_nvn_prog_state` checks the bindings by serial.
+- **Found on:** Xenoblade Chronicles 2 – Nintendo Switch 2 Edition in nxnative (Torna, an M1 Pro, PR #3487); upstream nxnative `5cd94346`. [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) reaches the path; no crash of that kind was seen.
 
 ### Fence syncs recorded in command buffers
 

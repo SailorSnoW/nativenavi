@@ -1,5 +1,6 @@
 """build_app.py and the game's NUP container (scripts/pack_nup.py): the container is read and checked, its versions and DLC packed into what the script's later steps read, and
 its control data saved. The NUPs are written here (SPEC v1, https://github.com/a55uka/nup). The run stops at the prerequisite check; no game files or Xcode needed."""
+import contextlib
 import errno
 import hashlib
 import importlib.util
@@ -48,7 +49,7 @@ def write_nup(path, packages, *, update_flags=0):
         kids = sorted(tree.items(), key=lambda kv: kv[0].encode())
         first = len(slots); slots.extend([None] * len(kids)); dirs[d][1:] = [first, len(kids)]
         for j, (n, v) in enumerate(kids):
-            if isinstance(v, bytes): slots[first + j] = ('f', len(files)); files.append((n, v))
+            if not isinstance(v, dict): slots[first + j] = ('f', len(files)); files.append((n, v))
         for j, (n, v) in enumerate(kids):
             if isinstance(v, dict): slots[first + j] = ('d', walk(n, v))
         return d
@@ -76,16 +77,20 @@ def write_nup(path, packages, *, update_flags=0):
     for r in recs:
         metas.append((pos, r[6])); pos = (pos + len(r[6]) + 15) // 16 * 16
     blob, blobs = pos, []
-    ext = []
-    for n, data in files:
-        stored, codec = (zstd.compress(data), 1) if len(data) >= 200 else (data, 0)
-        if not data: ext.append((0, 0, 0)); continue
+    ext, meta_f = [], []
+    for n, data in files:   # data: bytes, or (size, SHA-256, stored bytes, codec) for a file stored as given
+        if isinstance(data, tuple): decl_size, sha_bytes, stored, codec = data
+        else:
+            decl_size, sha_bytes = len(data), hashlib.sha256(data).digest()
+            stored, codec = (zstd.compress(data), 1) if len(data) >= 200 else (data, 0)
+        meta_f.append((decl_size, sha_bytes))
+        if not decl_size and not stored: ext.append((0, 0, 0)); continue
         ext.append((pos, len(stored), codec)); blobs.append((pos, stored)); pos = (pos + len(stored) + 15) // 16 * 16
     toc = bytearray(struct.pack('<4sIQQQQQ', b'TOC\x01', len(recs), len(dirs), len(files), pool_off, len(pool), 0))
     for r, (moff, m) in zip(recs, metas):
         toc += struct.pack('<QIIIIBBHIQI20x', r[0], r[1], r[2], r[3], r[4], r[5], update_flags if r[5] == 1 else 0, 0, 0, moff if m else 0, len(m))
     for (o, ln), d in zip(names_d, dirs): toc += struct.pack('<IIIIQ', o, ln, d[1], d[2], 0)
-    for (o, ln), (n, data), (eo, es, c) in zip(names_f, files, ext): toc += struct.pack('<IIQQQ32sBBH12x', o, ln, len(data), eo, es, hashlib.sha256(data).digest(), c, 0, 0)
+    for (o, ln), (decl_size, sha_bytes), (eo, es, c) in zip(names_f, meta_f, ext): toc += struct.pack('<IIQQQ32sBBH12x', o, ln, decl_size, eo, es, sha_bytes, c, 0, 0)
     for k, i in slots: toc += struct.pack('<I', i if k == 'd' else len(dirs) + i)
     toc += pool; toc += b'\0' * (toc_size - len(toc))
     body = bytearray(pos)
@@ -181,6 +186,85 @@ class Read(Base):
         b = bytearray(self.path.read_bytes()); b[n.files[i][3] + n.files[i][4] - 1] ^= 0xFF; n.close(); self.path.write_bytes(b)
         n = self.open()
         with self.assertRaises(pack_nup.Error): n.read(i)
+
+    def test_read_returns_bytes_for_empty_raw_and_compressed(self):
+        n = self.open(); _, base, _, _ = pack_nup.scan(n)
+        romfs_kids = {name: i for name, _, i in n.children(base.romfs)}
+        for idx, codec, expected in ((romfs_kids[b'empty'], 0, b''), (n.child(base.exefs, b'main'), 0, b'code'),
+                                     (n.child(romfs_kids[b'dir'], b'old'), 1, b'data' * 100)):
+            self.assertEqual(n.files[idx][5], codec)
+            got = n.read(idx)
+            self.assertIs(type(got), bytes)
+            self.assertEqual(got, expected)
+
+    def test_bounded_zstd_streaming_and_frame_validation(self):
+        class CountingSink:
+            def __init__(self): self.writes = []; self.hash = hashlib.sha256(); self.total = 0
+            def write(self, b):
+                self.writes.append(len(b)); self.hash.update(b); self.total += len(b); return len(b)
+
+        def compress_csum(data):
+            return zstd.compress(data, options={zstd.CompressionParameter.checksum_flag: 1})
+
+        def entry(data, comp=None, size=None, sha=None):
+            return (len(data) if size is None else size, sha or hashlib.sha256(data).digest(), comp or compress_csum(data), 1)
+
+        one_mib = b'A' * (1 << 20)
+        two_mib = b'B' * (1 << 20) + b'C' * (1 << 20)
+        multi_mib = (b'0123456789abcdef' * 4096) * 56   # 3.5 MiB, several blocks
+        short_raw = b'raw short'
+        c_one, c_two = compress_csum(one_mib), compress_csum(two_mib)
+        tree = {'exefs': {'main': b'code', 'main.npdm': npdm(TID)},
+                'romfs': {'empty': b'', 'raw': short_raw, 'one': entry(one_mib, c_one), 'two': entry(two_mib, c_two), 'multi': entry(multi_mib)}}
+        write_nup(self.path, [(0, TID, 0, tree, b'')])
+        with pack_nup.Nup(self.path) as n:
+            app, base, _, _ = pack_nup.scan(n)
+            by_name = {f[0]: idx for idx, f in enumerate(n.files)}
+            for fname, expected in ((b'empty', b''), (b'raw', short_raw), (b'one', one_mib), (b'two', two_mib), (b'multi', multi_mib)):
+                sink = CountingSink()
+                got = n.copy(by_name[fname], sink)
+                self.assertEqual((got, sink.total, sink.hash.digest()), (len(expected), len(expected), hashlib.sha256(expected).digest()))
+                if sink.writes: self.assertLessEqual(max(sink.writes), 1 << 20)
+            for fname, expected, comp in ((b'one', one_mib, c_one), (b'two', two_mib, c_two)):   # the frame's checksum in the next input chunk
+                sink = CountingSink()
+                with mock.patch.object(pack_nup.Nup, 'READ_CHUNK', len(comp) - 4):
+                    got = n.copy(by_name[fname], sink)
+                self.assertEqual((got, sink.total, sink.hash.digest()), (len(expected), len(expected), hashlib.sha256(expected).digest()))
+                self.assertLessEqual(max(sink.writes), 1 << 20)
+            self.assertEqual(pack_nup.verify(n, say=lambda s: None), 0)
+            out = self.dir / 'bounded_out'
+            pack_nup.pack_version(n, base, base, app, out, say=lambda s: None)
+            _, off, size = romfs_image.read_index(out / 'RomFS.img')['multi']
+            with open(out / 'RomFS.img', 'rb') as f:
+                f.seek(off); self.assertEqual(f.read(size), multi_mib)
+
+        over_payload = b'Z' * ((1 << 20) + 17)
+        c_over = compress_csum(over_payload)
+        second_frame = c_one + compress_csum(b'extra')
+        stray_bytes = c_one + b'junk'
+        for label, bad, read_chunk in (('truncated', entry(one_mib, c_one[:-5]), None),
+                                       ('overlength_small_decl', entry(over_payload[:100], c_over), None),
+                                       ('overlength_at_1mib', entry(one_mib, c_over), None),
+                                       ('wrong_digest', entry(one_mib, c_one, sha=b'\x00' * 32), None),
+                                       ('stray_same_chunk', entry(one_mib, stray_bytes), None),
+                                       ('stray_next_chunk', entry(one_mib, stray_bytes), len(c_one)),
+                                       ('second_frame_same_chunk', entry(one_mib, second_frame), None),
+                                       ('second_frame_next_chunk', entry(one_mib, second_frame), len(c_one))):
+            with self.subTest(case=label):
+                bad_nup = self.dir / f'bad_{label}.nup'
+                write_nup(bad_nup, [(0, TID, 0, {'exefs': {'main': b'code', 'main.npdm': npdm(TID)}, 'romfs': {'bad': bad}}, b'')])
+                with pack_nup.Nup(bad_nup) as n:
+                    app, base, _, _ = pack_nup.scan(n)
+                    idx = next(i for i, f in enumerate(n.files) if f[0] == b'bad')
+                    sink = CountingSink()
+                    with mock.patch.object(pack_nup.Nup, 'READ_CHUNK', read_chunk) if read_chunk else contextlib.nullcontext():
+                        with self.assertRaises(pack_nup.Error): n.copy(idx, sink)
+                        self.assertLessEqual(sink.total, bad[0])   # a block past the size never reaches out
+                        self.assertEqual(pack_nup.verify(n, say=lambda s: None), 1)
+                        fail_out = self.dir / f'out_{label}'
+                        with self.assertRaises(pack_nup.Error): pack_nup.pack_version(n, base, base, app, fail_out, say=lambda s: None)
+                        self.assertFalse((fail_out / 'RomFS.img').exists())
+                        self.assertFalse((fail_out / 'RomFS.img.part').exists())
 
     def test_no_base_refused(self):
         write_nup(self.path, [(1, TID, VER, version(), b'')])

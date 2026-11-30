@@ -106,7 +106,7 @@ print-py-gpu:
 # cpu-tsan, the ThreadSanitizer builds. A test removed above leaves this list too
 CPU_TESTS = t_gfx_suspend t_capture t_dirty_slots t_dirty_race t_dirty_retire_race t_dirty_init t_dirty_reuse t_tex_layout t_pace t_fstep t_link_drain t_link_latch \
 	t_link_ticks t_present_history t_cpu_tex t_pkg_share t_hmap t_pso_skey t_refl t_present_rescue t_gpuprof t_gpu_timing t_sparse_layout t_timestamp t_counter_clock t_ub \
-	t_pso_pending t_rec_draws t_ubc_wait t_thread_rt t_rt_comp t_pend_index
+	t_pso_pending t_rec_draws t_ubc_wait t_thread_rt t_rt_comp t_pend_index t_prog_bind_identity
 .PHONY: cpu-run cpu-tsan
 cpu-run: $(CPU_TESTS) t_perf_order check_t_thermal
 	./t_perf_order --cpu
@@ -507,6 +507,9 @@ check_t_ubp_running: t_ubp_running
 # CPU only (no Metal device), with AddressSanitizer and UBSan: lookups fill g_ubp_idx up to the bound pend_room keeps (CI runs it). Globals are not instrumented: hle_nvn.c walks its entry table across neighbouring globals
 t_pend_index: t_pend_index.m $(MTL_T_DEP)
 	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=address,undefined -mllvm -asan-globals=0 -o $@ t_pend_index.m $(MTL_T_SRC) $(RS_LIB) $(FW)
+# The program a bind records: unmapped guest pages, an address reused, 5,000 programs, a submission after the program's Finalize (CPU only)
+t_prog_bind_identity: t_prog_bind_identity.m $(MTL_T_DEP)
+	clang $(CFLAGS) -O1 -fobjc-arc -fsanitize=address,undefined -mllvm -asan-globals=0 -o $@ t_prog_bind_identity.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(RS_LIB) $(FW)
 t_direct_upload: t_direct_upload.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_direct_upload.m $(MTL_T_OBJ) $(FW)
 .PHONY: check_t_direct_upload

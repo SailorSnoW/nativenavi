@@ -1,6 +1,7 @@
 // Pool tables and residency (docs/reference/nvn-objects.md, Live pool tables written while the GPU reads them): the read scan writes into a copy of a live table, never the
 // buffer a submission may read; past POOL_SUB_MS a table changed since an earlier submission checked it is built again, one checked in this submission stands; res_check wants a
-// placed texture in the set beside its heap, and an automatic heap's texture only its heap
+// placed texture in the set beside its heap, and an automatic heap's texture only its heap; a pool's Finalize clears its magic and evicts its finalized textures' ghost
+// entries (docs/reference/nvn-objects.md, A finalized pool's textures resolved during its teardown); htab_gpu takes no gone ID, even with a view cached
 #define nvn_game_fps nvn_game_fps_mtl_default
 #include "../nvn/nvn_mtl.m"
 #undef nvn_game_fps
@@ -203,11 +204,76 @@ int main(void) { @autoreleasepool {
     res_remove(aheap); res_commit();
     g_res_check_on = 0;
 
-    mtl_reg_tex(10, NULL, NULL); mtl_reg_tex(11, NULL, NULL); mtl_reg_tex(20, NULL, NULL); mtl_reg_tex(21, NULL, NULL);
+    // 4. A pool's Finalize clears its magic and evicts the ghost entries of its finalized textures: one an alias takeover evicted, a packaged one no sharing table names
+    uint8_t *md = mmap(NULL, LEN, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (md == MAP_FAILED) abort();
+    memset(md, 0x33, 512 * 1024);
+    pool_t pd_pool = {0};
+    pool_builder_t pbd = {.mem = md, .size = LEN, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+    CHECK(h_nvnMemoryPoolInitialize((NVNmemoryPool *)&pd_pool, (const NVNmemoryPoolBuilder *)&pbd), "pool D initialized");
+    NVNtexture t30 = {0}, t30b = {0}, t31 = {0};
+    h_nvnTextureBuilderSetStorage(&rtb, (NVNmemoryPool *)&pd_pool, 0);
+    CHECK(h_nvnTextureInitialize(&t30, &rtb), "compressible t30 initialized on pool D");
+    mtl_reg_tex(30, (const tex_t *)&t30, NULL);
+    tex_t snap30 = *(const tex_t *)&t30;
+    uint64_t s30 = snap30.serial;
+    h_nvnTextureFinalize(&t30);   // out of g_pool_tex before it is made, as a replayed command's copy after its Finalize
+    mtl_sub_begin();
+    id<MTLTexture> mt30 = tex_mtl_(&snap30, NULL);
+    CHECK(mt30 != nil && tex_get(s30) != nil, "finalized t30 made into the ghost table");
+    NVNtextureBuilder rtb16 = rtb;
+    h_nvnTextureBuilderSetFormat(&rtb16, NVN_FORMAT_RGBA16F);
+    h_nvnTextureBuilderSetStorage(&rtb16, (NVNmemoryPool *)&pd_pool, 0);
+    CHECK(h_nvnTextureInitialize(&t30b, &rtb16), "overlapping t30b initialized on pool D");
+    g_sub_serial += ALIAS_IDLE + 2;
+    id<MTLTexture> mt30b = tex_mtl_((const tex_t *)&t30b, NULL);
+    CHECK(mt30b != nil && mt30b != mt30 && tex_get(s30) != nil, "an alias takeover replaced t30 in g_alias, and only g_ghost (and ID 30) still names it");
+    h_nvnTextureBuilderSetStorage(&tb, (NVNmemoryPool *)&pd_pool, 262144);
+    CHECK(h_nvnTextureInitialize(&t31, &tb), "packaged t31 initialized on pool D");
+    tex_t snap31 = *(const tex_t *)&t31;
+    uint64_t s31 = snap31.serial;
+    h_nvnTextureFinalize(&t31);
+    id<MTLTexture> mt31 = tex_mtl_(&snap31, NULL);
+    CHECK(mt31 != nil && [tex_get(s31) isKindOfClass:[NvPkg class]] && ((NvPkg *)tex_get(s31))->pool == &pd_pool, "finalized t31 made as an NvPkg ghost that records pool D");
+    { pthread_mutex_lock(&g_smu);
+      uint64_t pkey = (uint64_t)(uintptr_t)&pd_pool;
+      nvn_hmap *pm = nvn_hm_del(&g_pkg_share, &pkey);
+      if (pm) { for (uint32_t i = 0; i < pm->cap; i++) if (pm->vals[i]) CFRelease(pm->vals[i]); free(pm->keys); free(pm->vals); free(pm); }
+      pthread_mutex_unlock(&g_smu); }
+    CHECK(tex_get(s31) != nil, "t31's NvPkg ghost outlives its sharing table");
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "pool D's submission completed");
+    mt30 = nil; mt30b = nil; mt31 = nil;
+    h_nvnTextureFinalize(&t30b);
+    h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pd_pool);
+    CHECK(pd_pool.magic == 0, "nvnMemoryPoolFinalize clears the pool's magic");
+    CHECK(g_treg[30].gone && !g_treg[30].view, "pool D's Finalize marks ID 30 gone and drops its view");
+    CHECK(!tex_get(s30), "pool D's Finalize evicts the alias-evicted ghost of s30");
+    CHECK(!tex_get(s31), "pool D's Finalize evicts the NvPkg ghost of s31");
+    { char why[256] = {0}; pthread_mutex_lock(&g_smu); int ok = own_check_locked(why, sizeof why); pthread_mutex_unlock(&g_smu);
+      CHECK(ok, why[0] ? why : "own_check_locked holds after pool D's Finalize"); }
+
+    // 5. htab_gpu takes the dummy for a gone ID even while its view is cached
+    memset(ma + 131072, 0, 16);
+    *(uint32_t *)(ma + 131072) = 10u;
+    S.ubo[0][0] = (p_bind_buf){.addr = (uint64_t)(uintptr_t)(ma + 131072), .size = 16};
+    nvn_rbind hrb = {.kind = NVN_RB_TEXH, .reg = 0, .off = 0, .dtt = (uint8_t)MTLTextureType2D, .dpf = NVN_DPF_FLOAT};
+    mtl_sub_begin();
+    __unsafe_unretained id<MTLBuffer> htb = nil;
+    os_unfair_lock_lock(&g_rmu);
+    uint64_t hgpu0 = htab_gpu(0, &hrb, &htb);
+    CHECK(hgpu0 && htb && *(const uint32_t *)htb.contents == 1 && g_treg[10].view && entry(htb, 0) == g_treg[10].view_rid && entry(htb, 0) != dummy(htb), "htab_gpu resolves live ID 10 to its view");
+    g_treg[10].gone = 1; reg_bump(10, 0);
+    uint64_t hgpu1 = htab_gpu(0, &hrb, &htb);
+    CHECK(hgpu1 && htb && *(const uint32_t *)htb.contents == 1 && entry(htb, 0) == dummy(htb), "htab_gpu takes the dummy for gone ID 10 although its view is cached");
+    g_treg[10].gone = 0; reg_bump(10, 0);
+    os_unfair_lock_unlock(&g_rmu);
+    S.ubo[0][0] = (p_bind_buf){0};
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "htab_gpu submission completed");
+
+    mtl_reg_tex(10, NULL, NULL); mtl_reg_tex(11, NULL, NULL); mtl_reg_tex(20, NULL, NULL); mtl_reg_tex(21, NULL, NULL); mtl_reg_tex(30, NULL, NULL);
     h_nvnTextureFinalize(&t10); h_nvnTextureFinalize(&t11); h_nvnTextureFinalize(&t21);
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pa); h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pb);
     mtl_drain();
-    munmap(ma, LEN); munmap(mb, LEN); munmap(mc, LEN);
+    munmap(ma, LEN); munmap(mb, LEN); munmap(mc, LEN); munmap(md, LEN);
     printf("t_pool_cow_residency: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 } }

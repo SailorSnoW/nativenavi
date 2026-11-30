@@ -412,19 +412,20 @@ static inline const int8_t *s2_pad_map(const s2_pad_state *p, const s2_dev *dev)
     return dev == &p->left ? s2_map_left_alone : s2_map_right_alone;
 }
 // A Joy-Con 2 at rest reads about 1.3 dps off: a second of near-constant samples gives the offset; past 4 dps it is a slow turn.
+// need: the samples in that second at the link's rate (s2_clock_reports; 0: S2_REST_N, a second at 30 ms), read when a window starts
 #define S2_REST_N 33
-typedef struct { int n, have; int32_t sum[3]; int16_t gmin[3], gmax[3], amin[3], amax[3]; float bias[3]; } s2_rest;
+typedef struct { int n, have, need, want; int32_t sum[3]; int16_t gmin[3], gmax[3], amin[3], amax[3]; float bias[3]; } s2_rest;
 static inline void s2_rest_update(s2_rest *r, const int16_t raw[6]) {
-    if (!r->n) for (int i = 0; i < 3; i++) { r->sum[i] = 0; r->gmin[i] = r->gmax[i] = raw[3 + i]; r->amin[i] = r->amax[i] = raw[i]; }
+    if (!r->n) { r->want = r->need > 0 ? r->need : S2_REST_N; for (int i = 0; i < 3; i++) { r->sum[i] = 0; r->gmin[i] = r->gmax[i] = raw[3 + i]; r->amin[i] = r->amax[i] = raw[i]; } }
     for (int i = 0; i < 3; i++) {
         r->sum[i] += raw[3 + i];
         if (raw[3 + i] < r->gmin[i]) r->gmin[i] = raw[3 + i]; if (raw[3 + i] > r->gmax[i]) r->gmax[i] = raw[3 + i];
         if (raw[i] < r->amin[i]) r->amin[i] = raw[i]; if (raw[i] > r->amax[i]) r->amax[i] = raw[i];
         if (r->gmax[i] - r->gmin[i] > 100 || r->amax[i] - r->amin[i] > 300) { r->n = 0; return; }   // moving: start the second again
     }
-    if (++r->n < S2_REST_N) return;
+    if (++r->n < r->want) return;
     r->n = 0;
-    float m[3]; for (int i = 0; i < 3; i++) { m[i] = (float)r->sum[i] / S2_REST_N; if (fabsf(m[i]) > 60.f) return; }
+    float m[3]; for (int i = 0; i < 3; i++) { m[i] = (float)r->sum[i] / r->want; if (fabsf(m[i]) > 60.f) return; }
     for (int i = 0; i < 3; i++) r->bias[i] = r->have ? 0.5f * r->bias[i] + 0.5f * m[i] : m[i];
     r->have = 1;
 }
@@ -443,12 +444,33 @@ static inline int s2_gyro_cal_parse(const uint8_t *d, size_t n, float off[3]) {
 static inline int s2_gyro_cal_usable(uint16_t pid) { return pid == S2_PID_JOYCON_R; }
 
 // Sample times from the controller's ms clock plus an anchor near the smallest latency seen: arrivals come in bursts and a lost report shows
-// only in the clock. Never later than the arrival nor S2_CLOCK_LAG_NS before it; *lost: the reports the step skipped.
+// only in the clock. Never later than the arrival nor S2_CLOCK_LAG_NS before it; *lost: the reports the step skipped, in the link's interval
+// (one report a connection event: 30 ms by default, 15 ms on a low-latency link). The interval is the lower quartile of the last S2_CLOCK_WINDOW
+// steps of at least S2_CLOCK_MIN_MS: it follows a change within a window, and neither short bursts nor lost-report gaps move it.
 #define S2_CLOCK_LAG_NS 60000000ull
 #define S2_CLOCK_REPORT_MS 30u
+#define S2_CLOCK_MIN_MS 5u
+#define S2_CLOCK_WINDOW 16u
 #define S2_CLOCK_DECAY 0.001   // clocks up to 1000 ppm apart
 #define S2_CLOCK_LOW_RUN 2
-typedef struct { int have; uint32_t ms; uint64_t ns, dev; int64_t anchor, low; unsigned low_n; } s2_clock;   // dev: controller time unwrapped (ns); anchor: arrival - dev; low: the run's latest offset
+// dev: controller time unwrapped (ns); anchor: arrival - dev; low: the run's latest offset; iv: the report interval in ms, 0 until the first step
+typedef struct {
+    int have; uint32_t ms; uint64_t ns, dev; int64_t anchor, low; unsigned low_n;
+    uint32_t iv, win[S2_CLOCK_WINDOW]; unsigned win_n, win_i;
+} s2_clock;
+static inline uint32_t s2_clock_interval(const s2_clock *c) { return c->iv ? c->iv : S2_CLOCK_REPORT_MS; }
+static inline void s2_clock_learn(s2_clock *c, uint32_t step) {
+    if (step < S2_CLOCK_MIN_MS) return;
+    c->win[c->win_i] = step; c->win_i = (c->win_i + 1) % S2_CLOCK_WINDOW;
+    if (c->win_n < S2_CLOCK_WINDOW) c->win_n++;
+    uint32_t s[S2_CLOCK_WINDOW];
+    for (unsigned i = 0; i < c->win_n; i++) {
+        uint32_t v = c->win[i]; unsigned j = i;
+        while (j > 0 && s[j - 1] > v) { s[j] = s[j - 1]; j--; }
+        s[j] = v;
+    }
+    c->iv = s[c->win_n / 4];
+}
 static inline uint64_t s2_clock_sample(s2_clock *c, uint32_t ms, uint64_t arrival, unsigned *lost) {
     uint32_t step = ms - c->ms; uint64_t t;
     if (lost) *lost = 0;
@@ -467,11 +489,15 @@ static inline uint64_t s2_clock_sample(s2_clock *c, uint32_t ms, uint64_t arriva
         uint64_t floor = c->ns + step_ns / 2;   // half a step after the last: samples microseconds apart lose integrated rotation
         if (t < floor) t = floor < arrival ? floor : arrival;
         if (t <= c->ns) t = c->ns + 1000;
-        if (lost && step > S2_CLOCK_REPORT_MS + S2_CLOCK_REPORT_MS / 2) *lost = (step + S2_CLOCK_REPORT_MS / 2) / S2_CLOCK_REPORT_MS - 1;
+        s2_clock_learn(c, step);
+        uint32_t iv = s2_clock_interval(c);
+        if (lost && step > iv + iv / 2) *lost = (step + iv / 2) / iv - 1;
     }
     c->have = 1; c->ms = ms; c->ns = t;
     return t;
 }
+// reports in ms milliseconds at the link's interval, at least 1
+static inline unsigned s2_clock_reports(const s2_clock *c, uint32_t ms) { uint32_t iv = s2_clock_interval(c); return ms / iv ? ms / iv : 1; }
 // bias: gyro offset in counts, NULL none
 static inline void s2_motion(const int16_t raw[6], const int8_t map[6], const float *bias, float gyro_scale, float acc[3], float rot[3]) {
     for (int i = 0; i < 6; i++) {

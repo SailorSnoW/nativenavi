@@ -36,6 +36,7 @@ static int test_sleep(const struct timespec *ts, struct timespec *left) {
 #define nanosleep test_sleep
 #include "../hle_sdk16.c"
 void dm_mii_default_charinfo(void *out) { memset(out, 0, 0x58); }
+const char *dm_system_dir(char *buf, size_t n) { (void)buf; (void)n; return "/nonexistent"; }
 #undef pthread_create
 #undef pthread_detach
 #undef nanosleep
@@ -48,7 +49,7 @@ __thread _Atomic int dm_host_work;
 pthread_key_t g_key18;
 void crash_thread_init(void) {}
 void guest_thread_init(void) {}
-void guest_thread_set_id(uint64_t id) { (void)id; }
+void guest_thread_set_handle(uint32_t handle) { (void)handle; }
 void guest_gate_stack(int own_stack) { (void)own_stack; }
 void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp) { (void)entry; (void)arg; (void)sp; abort(); }
 uint64_t now_ns(void) { return clock_ns; }

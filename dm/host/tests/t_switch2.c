@@ -45,6 +45,29 @@ int main(void) {
         CHECK(s2_clock_sample(&c, 1210, base + 400 * ms, &lost) == base + 340 * ms);
         CHECK(s2_clock_sample(&c, 9000, base + 9000 * ms, &lost) == base + 9000 * ms && lost == 0);
         CHECK(s2_clock_sample(&c, 100, base + 9030 * ms, &lost) == base + 9030 * ms);
+        // a 15 ms link: a 30 ms step is one report lost, 45 ms two
+        s2_clock f = {0};
+        CHECK(s2_clock_interval(&f) == 30 && s2_clock_reports(&f, 1000) == 33);
+        s2_clock_sample(&f, 2000, base, &lost); s2_clock_sample(&f, 2015, base + 15 * ms, &lost);
+        CHECK(lost == 0 && s2_clock_interval(&f) == 15 && s2_clock_reports(&f, 1000) == 66);
+        s2_clock_sample(&f, 2045, base + 45 * ms, &lost); CHECK(lost == 1);
+        s2_clock_sample(&f, 2090, base + 90 * ms, &lost); CHECK(lost == 2);
+        s2_clock_sample(&f, 2093, base + 93 * ms, &lost); CHECK(lost == 0 && s2_clock_interval(&f) == 15);
+        // short outliers do not drag the interval down; 30 ms then 15 ms is followed within a window
+        { s2_clock b = {0}; uint32_t bt = 1000; s2_clock_sample(&b, bt, base, &lost);
+          const uint32_t bs[16] = {30, 30, 30, 7, 30, 30, 6, 30, 30, 30, 8, 30, 30, 30, 30, 30};
+          for (int i = 0; i < 16; i++) { bt += bs[i]; s2_clock_sample(&b, bt, base + (bt - 1000) * ms, &lost); }
+          CHECK(s2_clock_interval(&b) == 30 && s2_clock_reports(&b, 1000) == 33);
+          for (unsigned i = 0; i < S2_CLOCK_WINDOW; i++) { bt += 15; s2_clock_sample(&b, bt, base + (bt - 1000) * ms, &lost); }
+          CHECK(s2_clock_interval(&b) == 15 && s2_clock_reports(&b, 1000) == 66); }
+        for (unsigned i = 1; i <= S2_CLOCK_WINDOW; i++) s2_clock_sample(&f, 2093 + 30 * i, base + (93 + 30 * i) * ms, &lost);
+        CHECK(s2_clock_interval(&f) == 30 && lost == 0);
+        // a millisecond of clock jitter is no loss; a doubled step is
+        s2_clock j = {0}; const uint32_t steps[] = {15, 16, 14, 15, 16, 15};
+        uint32_t at = 3000; s2_clock_sample(&j, at, base, &lost); unsigned jl = 0;
+        for (int i = 0; i < 6; i++) { at += steps[i]; s2_clock_sample(&j, at, base + (at - 3000) * ms, &lost); jl += lost; }
+        CHECK(jl == 0 && s2_clock_interval(&j) == 15);
+        at += 30; s2_clock_sample(&j, at, base + (at - 3000) * ms, &lost); CHECK(lost == 1);
         // jittered arrivals still integrate a constant rotation exactly
         s2_clock d = {0}; uint64_t prev = 0; double deg = 0;
         for (int i = 0; i < 34; i++) {
@@ -230,6 +253,9 @@ int main(void) {
     s2_rest big; memset(&big, 0, sizeof big); int16_t z[6] = {0, 0, 4096, 200, 0, 0};
     for (int i = 0; i < S2_REST_N; i++) s2_rest_update(&big, z);
     CHECK(!big.have);
+    s2_rest fast; memset(&fast, 0, sizeof fast); fast.need = 66; int16_t still[6] = {0, 0, 4096, 18, -20, -4};   // 15 ms a report: a second is 66 samples
+    for (int i = 0; i < 65; i++) s2_rest_update(&fast, still);
+    CHECK(!fast.have); s2_rest_update(&fast, still); CHECK(fast.have && fabsf(fast.bias[0] - 18.f) < 0.01f);
     int8_t mp[6] = {1, 2, 3, 4, 5, 6};
     CHECK(s2_map_parse("3,-2,1,6,-5,4", mp) && mp[0] == 3 && mp[1] == -2 && mp[2] == 1 && mp[3] == 6 && mp[4] == -5 && mp[5] == 4);
     CHECK(!s2_map_parse("1,2,3,4,5", mp) && !s2_map_parse("1,2,3,4,5,7", mp) && !s2_map_parse("1,2,3,4,5,0", mp) && !s2_map_parse("1,2,3,4,5,6,7", mp) && !s2_map_parse("x", mp) && !s2_map_parse(NULL, mp) && mp[0] == 3);

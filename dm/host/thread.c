@@ -1,5 +1,5 @@
 // Guest thread slots: gate entry, x18 (cleared), tpidr_el0 = ELF TLS block, tpidrro_el0 = ThreadLocalRegion (0x200). The kernel owns
-// TLR[0x1f8] (the current thread object) and TLR[0x110] (the thread's ID).
+// TLR[0x1f8] (the current thread object) and TLR[0x110] (CurrentThreadHandle, Horizon 22).
 #include "dm.h"
 #include <sys/mman.h>
 #define TLS_SIZE 8192
@@ -31,8 +31,9 @@ void guest_thread_init(void) {
     if (prev) own_free(prev);
     pthread_setspecific(g_keyown, own);
 }
-// never 0 (an unlocked mutex's owner word): without it every unlocked SDK 22 mutex reads as the caller's (docs/reference/threads.md)
-void guest_thread_set_id(uint64_t id) { *(uint32_t *)((uint8_t *)pthread_getspecific(g_keytlr) + 0x110) = (uint32_t)id; }
+// never 0 (an unlocked mutex's owner word): without it every unlocked SDK 22 mutex reads as the caller's. A handle, not the thread ID: SDK 22 passes
+// the word to svcArbitrateLock as the owner handle (docs/reference/threads.md)
+void guest_thread_set_handle(uint32_t handle) { *(uint32_t *)((uint8_t *)pthread_getspecific(g_keytlr) + 0x110) = handle; }
 
 // Gate stacks: SVC frames and handlers run on a stack of the thread's own, never below the guest's sp, as Horizon leaves it untouched.
 // A guest thread's is its pthread stack below thread_main's frame; the main guest thread's is mapped once, kept for a reset.

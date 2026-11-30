@@ -1200,9 +1200,9 @@ static DmModsMenuDelegate *g_mods_menu;
     [menu removeAllItems];
     NSMenuItem *scan = [menu addItemWithTitle:@"Scan Amiibo…" action:@selector(scanAmiibo:) keyEquivalent:@"a"];
     scan.target = self; scan.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
-    const char *name = dm_amiibo_name();
-    NSMenuItem *rm = [menu addItemWithTitle:name ? [NSString stringWithFormat:@"Remove %@", @(name)] : @"No amiibo on the reader" action:name ? @selector(removeAmiibo:) : nil keyEquivalent:@""];
-    rm.target = self; rm.enabled = name != NULL;
+    char name[128]; int have = dm_amiibo_name(name, sizeof name);
+    NSMenuItem *rm = [menu addItemWithTitle:have ? [NSString stringWithFormat:@"Remove %@", @(name)] : @"No amiibo on the reader" action:have ? @selector(removeAmiibo:) : nil keyEquivalent:@""];
+    rm.target = self; rm.enabled = have != 0;
 }
 - (void)scanAmiibo:(NSMenuItem *)it {
     (void)it;
@@ -1210,9 +1210,11 @@ static DmModsMenuDelegate *g_mods_menu;
     panel.message = @"Choose an amiibo dump (.bin)"; panel.allowsMultipleSelection = NO; panel.canChooseDirectories = NO;
     [panel beginWithCompletionHandler:^(NSModalResponse r) {
         if (r != NSModalResponseOK || !panel.URL) return;
-        if (!dm_amiibo_scan(panel.URL.fileSystemRepresentation)) {
-            NSAlert *a = [NSAlert new]; a.messageText = @"Not an amiibo dump";
-            a.informativeText = @"The file is not a raw amiibo image (a .bin of 520 to 572 bytes).";
+        int rc = dm_amiibo_scan(panel.URL.fileSystemRepresentation);
+        if (rc <= 0) {
+            NSAlert *a = [NSAlert new]; a.messageText = rc < 0 ? @"An amiibo is already on the reader" : @"Not an amiibo dump";
+            a.informativeText = rc < 0 ? @"Remove it, or wait until the game has finished reading it, before scanning another."
+                                       : @"The file is not a raw amiibo image (a .bin of 520 to 572 bytes).";
             [a runModal];
         }
     }];
