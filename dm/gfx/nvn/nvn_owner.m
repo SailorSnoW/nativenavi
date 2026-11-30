@@ -818,6 +818,15 @@ void own_each_locked(void (^fn)(uint64_t serial, id o, int ghost)) {
         fn(k, (__bridge id)tables[j]->vals[i], j);
     }
 }
+void own_ghost_each_locked(void (^fn)(uint64_t serial, id o)) {
+    for (uint32_t i = 0; g_ghost.n && i < g_ghost.cap; i++) {
+        if (!g_ghost.vals[i]) continue;
+        uint64_t k;
+        memcpy(&k, g_ghost.keys + (size_t)i * 8, 8);
+        fn(k, (__bridge id)g_ghost.vals[i]);
+    }
+}
+const void *own_ghost_ref_locked(uint64_t k) { return g_ghost.n ? nvn_hm_get(&g_ghost, &k) : NULL; }
 uint32_t own_drop_where_locked(int (^gone)(id o), void (^each)(uint64_t serial)) {
     uint32_t n = 0;
     for (int j = 0; j < 2; j++) {   // keys first, then deletes (a delete moves entries)

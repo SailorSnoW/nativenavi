@@ -287,8 +287,8 @@ static id<MTLTexture> tbuf_rows_binding(int tid, id<MTLTexture> t, const nvn_rbi
     return tbuf_as_2d(tid, t, b->dpf, rid, bias);
 }
 void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *copy, uint64_t *copy_bytes) { *binds = g_tb2_binds; *made = g_tb2_made; *fail = g_tb2_fail; *copy = g_tb2_copy; *copy_bytes = g_tb2_copy_bytes; }
-// The ID stays registered but its storage is gone: nothing may make its texture until it is registered again. Set under g_rmu before nvnMemoryPoolFinalize tears anything down,
-// so a reader holding g_rmu sees a live pool for an unmarked ID. Every cached view goes behind the open submission's fence.
+// The ID stays registered but its storage is gone: nothing may make its texture until it is registered again. Set under g_rmu, held across nvnMemoryPoolFinalize's owner
+// teardown, so a reader holding g_rmu finds an unmarked ID's textures all there. Every cached view goes behind the open submission's fence.
 static void treg_gone(treg_t *r) {
     int was = r->gone;
     if (!was) { reg_bump((int)(r - g_treg), 0); bcp_idx((int)(r - g_treg), &r->t, 0); }
@@ -297,11 +297,22 @@ static void treg_gone(treg_t *r) {
     treg_drop_views(r);
     treg_drop_stand(r);
 }
-static void treg_drop_pool_views(const void *pool) {
+// drop_owner runs under g_rmu (taken before g_smu) with the serials of the pool's IDs
+static void treg_finalize_pool(const void *pool, void (^drop_owner)(const uint64_t *gone_sers, size_t ngone)) {
+    uint64_t *sers = NULL; size_t ns = 0, cap = 0;
     os_unfair_lock_lock(&g_rmu);
     vc_drop_pool(pool);
-    for (int i = 0; i < g_ntreg; i++) if (g_treg[i].ok && (const void *)g_treg[i].t.pool == pool) treg_gone(&g_treg[i]);
+    for (int i = 0; i < g_ntreg; i++) {
+        if (!g_treg[i].ok || (const void *)g_treg[i].t.pool != pool) continue;
+        if (g_treg[i].t.serial) {
+            if (ns == cap) { cap = cap ? cap * 2 : 64; sers = dm_realloc(sers, cap * sizeof *sers, "a finalized pool's texture serials"); }
+            sers[ns++] = g_treg[i].t.serial;
+        }
+        treg_gone(&g_treg[i]);
+    }
+    if (drop_owner) drop_owner(sers, ns);
     os_unfair_lock_unlock(&g_rmu);
+    free(sers);
 }
 // IDs shaders read through a pool (pool_arrays): a bitmap the shaders set, folded at each submission. Only the GPU knows which handles are read.
 enum { POOL_SEEN_WORDS = (1u << 20) / 32 };

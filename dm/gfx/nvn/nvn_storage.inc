@@ -962,7 +962,7 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, id<MTLTexture> __
             NvSparse *ps = sparse_make(t, 0, &made);
             if (ps) {
                 pk = [NvPkg new];
-                pk->ps = ps; pk->tex = made; pk->sparse = 1;
+                pk->pool = t->pool; pk->ps = ps; pk->tex = made; pk->sparse = 1;
                 sparse_sync(ps, t, 1);
                 tex_put(t->serial, pk);
                 return tex_mtl_result(pk->tex, owned);
@@ -1045,7 +1045,7 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, id<MTLTexture> __
         }
         pk = [NvPkg new];
         pk->sparse = t->pool && nvn_sparse_pool(t->pool); pk->vgen = pk->vseen = nvn_sparse_gen();
-        pk->used_tu = g_tu_now; pk->mem = (uintptr_t)t->mem; pk->size = t->L.size;
+        pk->used_tu = g_tu_now; pk->mem = (uintptr_t)t->mem; pk->pool = t->pool; pk->size = t->L.size;
         pk->lost_gen = atomic_load(&g_up_lost_gen);
         pk->sub = g_sub_serial; pk->own = nvn_dirty_own_writes();
         pk->tex = pkg_upload(t, &pk->stamp, nil, 0, nil, NULL, 0, NULL);

@@ -289,6 +289,22 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Check:** `make -C dm/gfx/tests check_t_pool_cow_residency` (both encoder modes, Metal validation): the scan leaves the earlier buffer as it was, the copy names the new texture and both read cleanly on the GPU; past `POOL_SUB_MS` in a new submission a table naming a retired placed texture is built again, and one checked in this submission stands; `res_check` flags a removed placed texture and passes an automatic heap's. `t_pool_notes`, `t_pool_standin` and `t_pool_typebridge` check that the scans write into a copy.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) in nxnative, by reading the code for its GPU address faults ([GitHub issue #1810](https://github.com/seedds/nxnative/issues/1810)); upstream nxnative `b6336876`. Open: whether it caused them; the reporter's retest is pending, and no fault was provoked here.
 
+### A finalized pool's textures resolved during its teardown
+
+- **Symptom:** none reproduced here. Expected: an intermittent GPU page fault in play, at loads that finalize memory pools while the submit or encoding thread resolves texture IDs.
+- **Cause:** three gaps of a memory pool's Finalize (`nvnMemoryPoolFinalize`, `mtl_alias_drop_pool`):
+  1. The owner's teardown (`own_pool_finalize_locked`, under `g_smu`) came before the pool's texture IDs were marked gone (`treg_gone`, under `g_rmu`), and the pool's magic was cleared after both. A pool walk or a handle table in between found an ID not gone over a live pool, and could make its texture again over the pool's storage and publish it.
+  2. A texture finalized before its pool leaves `g_pool_tex`, so its ghost entry (`g_ghost`) outlived the pool when no sharing table named it either: a texture an alias takeover had evicted, or an `NvPkg` whose pool's sharing map was gone. `tex_made` could still hand it out.
+  3. `htab_gpu` (a table of the handles in a uniform buffer) skipped the gone check for an ID with a cached view.
+- **Fix:** general, in the host:
+  1. `nvnMemoryPoolFinalize` clears the magic first. `treg_finalize_pool` (`nvn_descpool.inc`) marks the IDs gone and runs the owner's teardown in the same hold of `g_rmu`, taken before `g_smu` as everywhere.
+  2. An `NvPkg` records its pool. The teardown adds to what goes the ghost entries of the pool's IDs' serials (`own_ghost_ref_locked`) and every ghost `NvPkg` of the pool (`own_ghost_each_locked`).
+  3. `htab_gpu` takes no gone ID.
+
+  Upstream's fourth part, `DM_RES_CHECK=1` checks of gone views and of the current pool tables (`treg_res_check`, `pool_snap_res_check`), builds on a registry check this tree does not have (upstream `be172acd`, not taken).
+- **Check:** `make -C dm/gfx/tests check_t_pool_cow_residency` (both encoder modes, Metal validation): a pool's Finalize clears its magic, marks its ID gone and drops its view, and evicts a finalized texture's ghost after an alias takeover and a ghost `NvPkg` no sharing table names; `htab_gpu` takes the dummy for a gone ID with a cached view. Without the fix the `NvPkg` and `htab_gpu` checks fail.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) in nxnative, by reading the code for its GPU address faults ([GitHub issue #1810](https://github.com/seedds/nxnative/issues/1810)); upstream nxnative `6c402c40`. Open: whether it caused them; no fault was provoked here.
+
 ### The power line read the pool tables while they were rebuilt
 
 - **Symptom:** a crash (`SIGSEGV`) in `mtl_pool_stats` after minutes of play, every 10-15 minutes in one report.

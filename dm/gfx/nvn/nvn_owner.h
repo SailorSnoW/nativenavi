@@ -105,6 +105,8 @@ int own_note_at(uint64_t gen, uint64_t *serial);                 // 1 with the s
 typedef struct { uint32_t live, live_cap, ghost, retire_wait; uint64_t ghost_puts; } own_stats;
 own_stats own_stats_locked(void);
 void own_each_locked(void (^fn)(uint64_t serial, id o, int ghost));
+void own_ghost_each_locked(void (^fn)(uint64_t serial, id o));
+const void *own_ghost_ref_locked(uint64_t k);   // the ghost entry alone, not stamped as a use
 // Entries whose object gone() names go, each serial noted and passed to each(). → how many went
 uint32_t own_drop_where_locked(int (^gone)(id o), void (^each)(uint64_t serial));
 

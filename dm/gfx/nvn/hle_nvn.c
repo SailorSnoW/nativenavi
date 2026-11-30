@@ -270,9 +270,9 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);
 static void ft_drop_pool(const void *pool);
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) {
-    // dead to the replay first: a texture resolving on the submit thread must not find the page table or storage gone
+    // dead to the replay first (its magic, then its IDs): a texture resolving on the submit thread must not find the page table or storage gone, nor make one over the pool
     ft_drop_pool(p);
-    live_del(LV_POOL, p); mtl_alias_drop_pool(p); ((pool_t *)p)->magic = 0;
+    live_del(LV_POOL, p); ((pool_t *)p)->magic = 0; mtl_alias_drop_pool(p);
     if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // a virtual pool's storage is borrowed from a physical pool
  nvn_dirty_remove_range(((pool_t *)p)->mem); mtl_pool_del(((pool_t *)p)->mem); mtl_sp_phys_gone(((pool_t *)p)->mem, ((pool_t *)p)->size); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size);

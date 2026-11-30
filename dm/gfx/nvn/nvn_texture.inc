@@ -66,7 +66,7 @@ static void image_desc_drop_pool(const void *pool) {   // caller holds g_smu
         } else i++;
     }
 }
-static void treg_drop_pool_views(const void *pool);
+static void treg_finalize_pool(const void *pool, void (^drop_owner)(const uint64_t *gone_sers, size_t ngone));
 static void cpu_tex_drop_pool(const void *pool);
 static void gws_drop_pool(const pool_t *p);
 void own_hook_drop(id o, int keep_resident) { if (keep_resident) defer_obj_unref(o); else defer_obj_release(o); }   // released once the submission in flight completes
@@ -81,7 +81,7 @@ void mtl_tex_init(const tex_t *t) {
     pthread_mutex_unlock(&g_smu);
 }
 // spare: the texture the last re-upload replaced, rewritten by the next once the GPU has passed spare_fence, so a texture rewritten every frame alternates between two.
-@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, spare_t, vgen, vseen, sub, own, lost_gen, size; uintptr_t mem; uint32_t used_tu; const void *span; int sparse, vbase, part; uint8_t *edge[2]; uint32_t edge_n[2], stored; id ps; id<MTLBuffer> eb; uint64_t *ph, up_frame, up_sub; uint32_t nph, missed; } @end   // span: its tracked range (NULL = untracked)
+@interface NvPkg : NSObject { @public id<MTLTexture> tex, spare, view; uint64_t stamp, seen, hash, spare_fence, spare_t, vgen, vseen, sub, own, lost_gen, size; uintptr_t mem; const void *pool; uint32_t used_tu; const void *span; int sparse, vbase, part; uint8_t *edge[2]; uint32_t edge_n[2], stored; id ps; id<MTLBuffer> eb; uint64_t *ph, up_frame, up_sub; uint32_t nph, missed; } @end   // span: its tracked range (NULL = untracked)
 // ps: its placement sparse texture; edge: uploaded bytes of the storage's shared first and last host pages (in eb once the GPU stores into it).
 // Its release retires its textures (defer_obj_release): serials that took its texture over keep it resident.
 @implementation NvPkg
@@ -133,24 +133,29 @@ static void pkg_share_compact(nvn_hmap *pm) {   // caller holds g_smu
 }
 void mtl_alias_drop_pool(const void *pool) {
     if (!pool) return;
-    pthread_mutex_lock(&g_smu);
-    image_desc_drop_pool(pool);
-    NSMutableSet *pkgs = [NSMutableSet set];
-    { uint64_t pkey = (uint64_t)(uintptr_t)pool;   // a later pool at this address holds other bytes
-      nvn_hmap *pm = nvn_hm_del(&g_pkg_share, &pkey);
-      if (pm) {
-          for (uint32_t i = 0; i < pm->cap; i++) {
-              if (!pm->vals[i]) continue;
-              NvPkg *pk = ((NvPkgRef *)(__bridge id)pm->vals[i])->pkg;
-              if (pk) [pkgs addObject:pk];
-              CFRelease(pm->vals[i]);
-          }
-          free(pm->keys); free(pm->vals); free(pm);
-      } }
-    own_pool_finalize_locked(pool, (__bridge CFSetRef)pkgs);   // a new epoch: every texture ID takes the slow path once
-    pthread_mutex_unlock(&g_smu);
-    // The pool's texture IDs are marked gone first: a pool walk in between would find an ID not gone and no longer CPU-written, and hand out its NvPkg as the texture.
-    treg_drop_pool_views(pool);   // outside g_smu: g_rmu is taken before g_smu
+    // The pool's texture IDs are marked gone first, and g_rmu held across the owner's teardown: a pool walk in between would remake a texture over the pool, or find an ID
+    // not gone and no longer CPU-written and hand out its NvPkg as the texture.
+    treg_finalize_pool(pool, ^(const uint64_t *gone_sers, size_t ngone) { @autoreleasepool {
+        pthread_mutex_lock(&g_smu);
+        image_desc_drop_pool(pool);
+        NSMutableSet *pkgs = [NSMutableSet set];
+        { uint64_t pkey = (uint64_t)(uintptr_t)pool;   // a later pool at this address holds other bytes
+          nvn_hmap *pm = nvn_hm_del(&g_pkg_share, &pkey);
+          if (pm) {
+              for (uint32_t i = 0; i < pm->cap; i++) {
+                  if (!pm->vals[i]) continue;
+                  NvPkg *pk = ((NvPkgRef *)(__bridge id)pm->vals[i])->pkg;
+                  if (pk) [pkgs addObject:pk];
+                  CFRelease(pm->vals[i]);
+              }
+              free(pm->keys); free(pm->vals); free(pm);
+          } }
+        // finalized textures' ghost entries, which g_pool_tex no longer lists
+        for (size_t i = 0; i < ngone; i++) { id go = (__bridge id)own_ghost_ref_locked(gone_sers[i]); if (go) [pkgs addObject:go]; }
+        own_ghost_each_locked(^(uint64_t serial, id o) { (void)serial; if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->pool == pool) [pkgs addObject:o]; });
+        own_pool_finalize_locked(pool, (__bridge CFSetRef)pkgs);   // a new epoch: every texture ID takes the slow path once
+        pthread_mutex_unlock(&g_smu);
+    } });
     cpu_tex_drop_pool(pool);
     gws_drop_pool(pool);
 }
