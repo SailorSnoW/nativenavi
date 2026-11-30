@@ -350,9 +350,12 @@ int nvn_tex_level_range(const tex_t *t, unsigned level, unsigned layer, uint64_t
 // First 8 bytes of sha256(first 0x48 bytes of the NVN2 control section, +0x30 zeroed, + code area): at SetShaders (the section may be freed after), or at first use for code in no pool yet.
 // Keyed by the program's serial, so copies of the NVNprogram find them. 0 = no such stage
 int prog_key(const prog_t *p, unsigned stage, uint8_t key[8]);
+uint32_t prog_code_len(const prog_t *p, unsigned stage);   // its code area's length, saved at SetShaders (the control section may be gone)
 void nvn_ctl_lens(const void *control, uint32_t *nctl, uint32_t *ncode);   // a section of another form: its 8 bytes of magic and version, no code
 void mtl_reg_samp(int id, const samp_par *p);
 void mtl_prog_release(prog_t *p);
+const prog_t *own_prog_record(const prog_t *p);   // the immutable host copy of p a record holds (nvn_owner.m)
+const prog_t *own_prog_find(uint64_t serial);     // the one SetShaders or the first bind recorded, or NULL
 void mtl_prog_unpin(prog_t *p); // submit lock held
 void mtl_prog_snapshot(prog_t *copy, const prog_t *source); // submit lock held
 void mtl_prog_prefetch(const prog_t *p);

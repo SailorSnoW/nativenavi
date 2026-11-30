@@ -631,7 +631,7 @@ static NvShader *shader_get(NSString *pc, int stage) {
     g_bp_lib_n++; g_bp_lib_ns += bp_now() - bt;
     return o;
 }
-static void up_mfx_read_color(NvShader *cs, const NVNshaderData *sd);
+static void up_mfx_read_color(NvShader *cs, const prog_t *p, unsigned st);
 // A plain pointer (the serial table and lpr hold the object): a function returning an object hands it over retained and autoreleased, two runtime calls at each
 // of the calls a draw makes (docs/reference/frame-rate.md, "Retain and release in every draw's helpers").
 #define prog_get(cp) ((__bridge NvProg *)prog_get_ref(cp))
@@ -688,13 +688,14 @@ static void *prog_get_ref(const prog_t *cp) {   // the submit thread only
         NvShader *sh = shader_get([k stringByAppendingString:@"_b"], st);
         if (sh) o->sh[st] = sh;
         else MLOG("[RED] shader %s (%s) failed to load: build the shaders with dm/gfx/tools/dmsh_build.py first", k.UTF8String, stage.UTF8String);
-        if (sh && st == 5) up_mfx_read_color(sh, &p->sd[i]);
+        if (sh && st == 5) up_mfx_read_color(sh, p, i);
     }
     if (p->serial) { serial_put(p->serial, o); return (__bridge void *)o; }
     return (void *)CFAutorelease(CFBridgingRetain(o));   // no serial: alive until the caller's pool drains, as a returned object was
 }
 void mtl_prog_snapshot(prog_t *copy,const prog_t *source) {
-    (void)prog_get(source); *copy=*source;
+    *copy=*source;
     if(!source->serial) MDIE("cannot retain a program without an initialization serial");
-    own_prog_pin(source->serial);
+    own_prog_pin(source->serial);   // before prog_get: a released serial's rebuilt entry goes at its last unpin
+    (void)prog_get(copy);
 }

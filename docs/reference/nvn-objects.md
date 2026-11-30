@@ -601,6 +601,19 @@ Games read this count as a position in their own command memory and size their h
 - **Found on:** Fire Emblem Fortune's Weave, left on the title screen until the opening demo: 5 of 5 runs crashed before, 0 of 7 after, each logging one drop from the active queue.
 - **Check:** `t_queue_origin` finalizes a program bound in the active queue and in a saved one, poisons its memory and switches back: both lose it; finalizing the fragment program of a composite leaves the vertex stage alone as the effective program.
 
+### A recorded bind read the program at submit
+
+- **Symptom:** none here. In nxnative, Xenoblade Chronicles 2 (Nintendo Switch 2 Edition) stopped with `SIGBUS` in `mtl_prog_snapshot_pin` ← `nq_snapshot_object` ← `nvn_queue_submit`, about 900-1,200 frames after Torna – The Golden Country was chosen at the title menu.
+- **Cause:** NVN reads an `NVNprogram` when `nvnCommandBufferBindProgram` records the bind, so a game may finalize, reuse or unmap it before it submits the command buffer. `OP_BIND_PROGRAM` held the game's pointer, which `nq_snapshot_object` read at the submit (`mtl_prog_snapshot`): a fault when the page was gone, a newer program when the address had been reused. A program finalized before the submit had lost its retirement by then, so the entry the submission rebuilt for it stayed in `g_by_serial`. And the upscaler's colour check (`up_mfx_read_color`) read the stage's code length from the game's control section, which NVN lets the game free once `nvnProgramSetShaders` returns.
+- **Fix:** general, in the host:
+  1. `own_prog_record` (`nvn_owner.m`) keeps one immutable host copy of a program a serial, never freed (as its stage keys), made at `nvnProgramSetShaders` with the host's control copies. A bind records that copy in the same 24 bytes, found through a cache of one load. A program with no serial, or a copy changed without a new one, gets one copy a content (upstream made one at each bind).
+  2. Released serials stay in `g_prog_retired`: a later submission's pin is retired from the start, so the program it rebuilds from the copy and the stage keys goes at its last unpin. `mtl_prog_snapshot` pins before it resolves.
+  3. `prog_code_len` gives the code length SetShaders saved; `mtl_prog_forget` unbinds the host copy too.
+
+  Upstream's ray tracing part (`rtp_restore`) is not here: the host has no ray tracing.
+- **Check:** `t_prog_bind_identity` (CPU only, with sanitizers): the 24-byte record; the page unmapped and the address reused before the submit; 5,000 programs; a program finalized, its control section unmapped, before two later submissions that rebuild it and leave no entry; `own_prog_record` from four threads. Without the fix it faults in its first case. `t_queue_lifetime` draws the two programs bound at one reused address, and one whose page went before the submit; `t_serial_owner`; `t_nvn_prog_state` checks the bindings by serial.
+- **Found on:** Xenoblade Chronicles 2 – Nintendo Switch 2 Edition in nxnative (Torna, an M1 Pro, PR #3487); upstream nxnative `5cd94346`. [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) reaches the path; no crash of that kind was seen.
+
 ### Fence syncs recorded in command buffers
 
 - **Symptom:** `nvnCommandBufferFenceSync` unimplemented, every `SyncWait` timed out at once.

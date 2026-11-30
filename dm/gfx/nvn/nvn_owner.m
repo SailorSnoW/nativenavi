@@ -285,6 +285,7 @@ const void *own_live_ref(uint64_t k) {
     pthread_mutex_unlock(&g_smu);
     return o;
 }
+static void prog_retired_clear_unpinned(uint64_t serial);
 void serial_put(uint64_t k, id o) {
     pthread_mutex_lock(&g_smu);
     id old = hm_get_id(&g_by_serial, &k);
@@ -296,6 +297,7 @@ void serial_put(uint64_t k, id o) {
     held_add((__bridge void *)o, 1);
     own_note(k);
     pthread_mutex_unlock(&g_smu);
+    prog_retired_clear_unpinned(k);
 }
 static void live_del_locked(uint64_t k) {
     id old = hm_get_id(&g_by_serial, &k);
@@ -759,31 +761,90 @@ own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use
     return st;
 }
 
-// Pinned by the program's immutable serial: no serial aliases (they would invalidate texture tables and composite-program keys)
+// The program BindProgram records: NVN reads an NVNprogram at the bind, so the game may finalize, reuse or unmap it before it submits the command buffer. One immutable copy
+// a serial, never freed (as its stage keys), or a content for a program with no serial or a copy changed without a new one. The cache holds only such copies: one acquire load
+enum { PROG_SLAB_N = 256, PROG_CACHE_N = 4096 };
+typedef struct prog_slab { prog_t items[PROG_SLAB_N]; struct prog_slab *next; } prog_slab;
+static prog_slab *g_prog_slabs;
+static unsigned g_prog_slab_used = PROG_SLAB_N;
+static nvn_hmap g_prog_desc = {.klen = 8}, g_prog_desc_bytes = {.klen = sizeof(prog_t)};
+static _Atomic uintptr_t g_prog_desc_cache[PROG_CACHE_N];
+static os_unfair_lock g_prog_desc_lk = OS_UNFAIR_LOCK_INIT;
+static inline unsigned prog_desc_slot(uint64_t serial) { return (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 52); }
+static const prog_t *prog_desc_locked(nvn_hmap *m, const void *k, const prog_t *p) {
+    const prog_t *d = nvn_hm_get(m, k);
+    if (d) return d;
+    if (g_prog_slab_used == PROG_SLAB_N) {
+        prog_slab *s = calloc(1, sizeof *s);
+        if (!s) ODIE("program descriptor slab allocation failed");
+        s->next = g_prog_slabs; g_prog_slabs = s; g_prog_slab_used = 0;
+    }
+    prog_t *n = &g_prog_slabs->items[g_prog_slab_used++];
+    *n = *p;
+    nvn_hm_put(m, k, n);
+    return n;
+}
+const prog_t *own_prog_record(const prog_t *p) {
+    if (!p) return NULL;
+    _Atomic uintptr_t *slot = &g_prog_desc_cache[prog_desc_slot(p->serial)];
+    const prog_t *d = (const prog_t *)atomic_load_explicit(slot, memory_order_acquire);
+    if (__builtin_expect(d && !memcmp(d, p, sizeof *p), 1)) return d;
+    os_unfair_lock_lock(&g_prog_desc_lk);
+    d = p->serial ? prog_desc_locked(&g_prog_desc, &p->serial, p) : NULL;
+    if (!d || memcmp(d, p, sizeof *p)) d = prog_desc_locked(&g_prog_desc_bytes, p, p);
+    atomic_store_explicit(slot, (uintptr_t)d, memory_order_release);
+    os_unfair_lock_unlock(&g_prog_desc_lk);
+    return d;
+}
+const prog_t *own_prog_find(uint64_t serial) {
+    os_unfair_lock_lock(&g_prog_desc_lk);
+    const prog_t *d = serial ? nvn_hm_get(&g_prog_desc, &serial) : NULL;
+    os_unfair_lock_unlock(&g_prog_desc_lk);
+    return d;
+}
+
+// Pinned by the program's immutable serial: no serial aliases (they would invalidate texture tables and composite-program keys). Released serials stay in g_prog_retired, so
+// a command buffer submitted after its program's Finalize rebuilds the program and drops it again at its last unpin. Release, pin and unpin run under the submission lock;
+// the pin lock is for serial_put, which the present thread calls too
 typedef struct { unsigned refs, retired; } prog_pin;
-static nvn_hmap g_prog_pins = {.klen = 8};   // under the submission lock
+static nvn_hmap g_prog_pins = {.klen = 8}, g_prog_retired = {.klen = 8};
+static _Atomic unsigned g_prog_retired_n;
+static os_unfair_lock g_prog_pin_lk = OS_UNFAIR_LOCK_INIT;
+static void prog_retired_clear_unpinned(uint64_t serial) {   // an unpinned put: the serial is in use again
+    if (!atomic_load_explicit(&g_prog_retired_n, memory_order_relaxed)) return;
+    os_unfair_lock_lock(&g_prog_pin_lk);
+    if (!nvn_hm_get(&g_prog_pins, &serial) && nvn_hm_del(&g_prog_retired, &serial)) atomic_fetch_sub_explicit(&g_prog_retired_n, 1, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_prog_pin_lk);
+}
 void mtl_prog_release(prog_t *p) {
     if (!p->serial) return;
+    os_unfair_lock_lock(&g_prog_pin_lk);
+    if (!nvn_hm_put(&g_prog_retired, &p->serial, (void *)1)) atomic_fetch_add_explicit(&g_prog_retired_n, 1, memory_order_relaxed);
     prog_pin *pin = nvn_hm_get(&g_prog_pins, &p->serial);
     if (pin) pin->retired = 1;
-    else serial_del(p->serial);
+    os_unfair_lock_unlock(&g_prog_pin_lk);
+    if (!pin) serial_del(p->serial);
 }
 void mtl_prog_unpin(prog_t *p) {
+    os_unfair_lock_lock(&g_prog_pin_lk);
     prog_pin *pin = nvn_hm_get(&g_prog_pins, &p->serial);
-    if (pin && !--pin->refs) {
-        nvn_hm_del(&g_prog_pins, &p->serial);
-        if (pin->retired) serial_del(p->serial);
-        free(pin);
-    }
+    if (!pin || --pin->refs) { os_unfair_lock_unlock(&g_prog_pin_lk); return; }
+    nvn_hm_del(&g_prog_pins, &p->serial);
+    os_unfair_lock_unlock(&g_prog_pin_lk);
+    if (pin->retired) serial_del(p->serial);
+    free(pin);
 }
 void own_prog_pin(uint64_t serial) {
+    os_unfair_lock_lock(&g_prog_pin_lk);
     prog_pin *pin = nvn_hm_get(&g_prog_pins, &serial);
     if (!pin) {
         pin = calloc(1, sizeof *pin);
         if (!pin) ODIE("program retention allocation failed");
+        pin->retired = nvn_hm_get(&g_prog_retired, &serial) != NULL;
         nvn_hm_put(&g_prog_pins, &serial, pin);
     }
     pin->refs++;
+    os_unfair_lock_unlock(&g_prog_pin_lk);
 }
 
 own_alias_unheld own_alias_unheld_locked(void) {

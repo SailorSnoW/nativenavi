@@ -212,6 +212,23 @@ int main(void) { @autoreleasepool {
         serial_put(ps, pr); own_prog_pin(ps); mtl_prog_unpin(&p);
         CHECK(live(ps), "an unpin of a program never released leaves its entry");
         serial_del(ps);
+        // released before a later submission pins and rebuilds it: each last unpin drops the rebuilt entry
+        uint64_t ps2 = 93042; prog_t p2 = {.magic = MAGIC('P', 'R', 'O', 'G'), .nstage = 1, .serial = ps2};
+        const prog_t *h2 = own_prog_record(&p2);
+        CHECK(h2 && h2 != &p2 && h2->serial == ps2 && own_prog_find(ps2) == h2 && own_prog_record(&p2) == h2, "own_prog_record keeps one immutable copy a serial");
+        serial_put(ps2, pr); mtl_prog_release(&p2);
+        CHECK(!live(ps2), "an unpinned program's release removes its entry at once");
+        for (int rep = 0; rep < 2; rep++) {
+            own_prog_pin(ps2); serial_put(ps2, pr);
+            CHECK(serial_get(ps2) == pr, "a later submission rebuilds a released serial while pinned");
+            mtl_prog_unpin(&p2);
+            CHECK(!live(ps2), "and its last unpin drops the rebuilt entry");
+        }
+        prog_t p3 = p2; p3.nstage = 2;
+        const prog_t *h3 = own_prog_record(&p3);
+        CHECK(h3 && h3 != h2 && h3->nstage == 2 && own_prog_record(&p3) == h3 && own_prog_find(ps2) == h2, "a copy changed without a new serial gets one copy of its own");
+        prog_t p0 = {.magic = MAGIC('P', 'R', 'O', 'G')};
+        CHECK(own_prog_record(&p0) == own_prog_record(&p0) && !own_prog_find(0), "a program with no serial is kept once by its bytes");
         step("program pins");
     }
 
