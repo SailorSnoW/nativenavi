@@ -344,7 +344,7 @@ static void lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
 extern void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp);
 void crash_thread_init(void);
 void guest_thread_init(void);   // the single place that sets the TSD slots (x18, TLS, TLR)
-void guest_thread_set_id(uint64_t id);
+void guest_thread_set_handle(uint32_t handle);
 void guest_gate_stack(int own_stack);
 // Switch priority -> QoS class (DM_QOS_MAP=1, off by default); otherwise every guest thread is user-interactive. Bands: <= e1 (44, the main
 // thread) user-interactive, <= e2 user-initiated, else utility; DM_QOS_EDGES=e1,e2. Read once, before any other guest thread.
@@ -377,7 +377,7 @@ static void *thread_main(void *p) {
     t->mport = pthread_mach_thread_np(pthread_self()); t->host_work = &dm_host_work;
     g_unlock();
     crash_thread_init();
-    guest_thread_init(); guest_thread_set_id(t->id);
+    guest_thread_init(); guest_thread_set_handle(t->handle);
     guest_gate_stack(1);   // this pthread's stack below this frame is where its SVCs run
     // CloseHandle before StartThread destroys the thread, as on Horizon (closed_unstarted)
     g_lock(); while (!t->started && !t->closed && !atomic_load(&dm_reset_stop)) g_cond_wait(&t->cv, NULL);
@@ -702,7 +702,7 @@ uint32_t svc_thread_main_init(void) {
     g_all = t;
     g_unlock();
     pthread_setspecific(g_keythr, t);
-    guest_thread_set_id(t->id);
+    guest_thread_set_handle(t->handle);
     pthread_setname_np("0x1001 main thread");
     LOG("main guest thread QoS %#x (priority %d)", t->qos, t->prio);
     return t->handle;
