@@ -330,15 +330,18 @@ static void lock_handoff(uint64_t addr) {
     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
     wake(w, 0);
 }
-// G held
-static void lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
+// G held. Returns 0, or the word before the waiters bit was set when its owner names no thread: Horizon (KConditionVariable::SignalImpl)
+// then ends t's wait with InvalidState instead of queueing it behind no thread
+static uint32_t lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
     uint32_t v = ld32(addr);
     for (;;) {
-        if (v == 0) { if (cas32(addr, &v, tag)) { wake(t, 0); return; } continue; }
+        if (v == 0) { if (cas32(addr, &v, tag)) { wake(t, 0); return 0; } continue; }
         if (cas32(addr, &v, v | WAITERS_BIT)) break;
     }
+    if (!h_peek(v & ~WAITERS_BIT, O_THREAD)) { wake(t, R_BAD_STATE); return v; }   // never the pseudo handle, which has the waiters bit
     t->wkind = 1; t->waddr = addr; t->wtag = tag;
     t->wseq = ++g_wseq;                                  // requeued: at equal priority after the existing lock waiters, as the kernel does
+    return 0;
 }
 
 extern void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp);
@@ -1170,6 +1173,17 @@ int svc_thread(int num, uint64_t *regs) {
     if (me) { me->yield_pending = 0; me->hand_epoch++; }   // the handoff is complete
     return r;
 }
+// The first eight lock words whose owner names no thread (what writes one is not known: nxnative issue #872); without G
+static void lock_owner_red(const char *svc, uint64_t addr, uint32_t word, uint32_t owner, const char *role, uint32_t thread, const char *from, uint64_t lr, const char *answer) {
+    static _Atomic int n;
+    if (atomic_load_explicit(&n, memory_order_relaxed) >= 8) return;   // first, so the counter never wraps
+    int k = atomic_fetch_add_explicit(&n, 1, memory_order_relaxed);
+    if (k >= 8) return;
+    module_t *m = module_of((void *)lr); char at[48];
+    if (m) snprintf(at, sizeof at, "%s+%#llx", m->name, (unsigned long long)(lr - (uint64_t)m->base)); else snprintf(at, sizeof at, "%#llx", (unsigned long long)lr);
+    LOG("[RED] %s: the lock word %#x at %#llx names no thread (owner handle %#x, %s %#x): answered %s, as Horizon does; %s %s%s",
+        svc, word, (unsigned long long)addr, owner, role, thread, answer, from, at, k == 7 ? " (no more of these lines are logged)" : "");
+}
 static int svc_thread_impl(int num, uint64_t *regs) {
     { thr_t *me = pthread_getspecific(g_keythr); if (me) { me->last_svc = num; me->last_lr = regs[30]; me->nsvc++; } }
     if (g_flag.thr && num != 0x0B) {
@@ -1285,16 +1299,21 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     case 0x25: { g_lock(); thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? t->id : 0; g_unlock(); return 1; }   // under G: see 0x0E
 
     case 0x1A: {  // ArbitrateLock(w0 owner handle, x1 address, w2 tag)
-        thr_t *t = cur(); uint64_t addr = regs[1];
+        thr_t *t = cur(); uint64_t addr = regs[1]; uint32_t owner = (uint32_t)regs[0];
         g_lock();
-        int64_t r = 0;
-        if (ld32(addr) == ((uint32_t)regs[0] | WAITERS_BIT)) { t->waddr = addr; t->wtag = (uint32_t)regs[2];
-            // Under DM_QOS_MAP the owner takes the waiter's class until the handover, as the kernel lends priority
-            thr_t *o = g_qos_map ? h_peek((uint32_t)regs[0], O_THREAD) : NULL;
-            pthread_override_t ov = o && o->pt && !o->exited && t->qos > o->qos ? pthread_override_qos_class_start_np(o->pt, (qos_class_t)t->qos, 0) : NULL;
-            r = block(t, 1, -1);
-            if (ov) pthread_override_qos_class_end_np(ov); }
+        int64_t r = 0; int no_owner = 0;
+        if (ld32(addr) == (owner | WAITERS_BIT)) {
+            // Horizon (KConditionVariable::WaitForAddress) looks the owner up without the pseudo handle and answers InvalidHandle, with no wait, when it names no thread
+            thr_t *o = owner == H_CUR_THREAD ? NULL : h_peek(owner, O_THREAD);
+            if (!o) { r = R_BAD_HANDLE; no_owner = 1; }
+            else { t->waddr = addr; t->wtag = (uint32_t)regs[2];
+                // Under DM_QOS_MAP the owner takes the waiter's class until the handover, as the kernel lends priority
+                pthread_override_t ov = g_qos_map && o->pt && !o->exited && t->qos > o->qos ? pthread_override_qos_class_start_np(o->pt, (qos_class_t)t->qos, 0) : NULL;
+                r = block(t, 1, -1);
+                if (ov) pthread_override_qos_class_end_np(ov); }
+        }
         g_unlock();
+        if (no_owner) lock_owner_red("ArbitrateLock", addr, owner | WAITERS_BIT, owner, "thread", t->handle, "called from", regs[30], "InvalidHandle");
         regs[0] = (uint64_t)r; return 1;
     }
     case 0x1B: g_lock(); lock_handoff(regs[0]); g_unlock(); regs[0] = 0; return 1;
@@ -1325,11 +1344,16 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     }
     case 0x1D: {  // SignalProcessWideKey(x0 key, w1 count, <= 0 all)
         uint64_t key = regs[0]; int cnt = (int)regs[1], n = 0;
+        uint32_t bad = 0, bad_thread = 0; uint64_t bad_addr = 0;   // the first waiter whose lock word named no thread
         g_lock();
-        for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(2, key)); n++) lock_acquire_for(w, w->waddr, w->wtag);   // kernel order; a lock wait or a woken one is no longer kind 2
+        for (thr_t *w; (cnt <= 0 || n < cnt) && (w = pick(2, key)); n++) {   // kernel order; a lock wait or a woken one is no longer kind 2
+            uint64_t a = w->waddr; uint32_t v = lock_acquire_for(w, a, w->wtag);
+            if (v && !bad) { bad = v; bad_thread = w->handle; bad_addr = a; }
+        }
         int left = 0; for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) { left = 1; break; }
         if (!left) st32(key, 0);
         g_unlock();
+        if (bad) lock_owner_red("SignalProcessWideKey", bad_addr, bad, bad & ~WAITERS_BIT, "waiter", bad_thread, "signalled from", regs[30], "InvalidState to the waiter");
         regs[0] = 0; return 1;
     }
 
