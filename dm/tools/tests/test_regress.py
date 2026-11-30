@@ -66,6 +66,25 @@ class Regress(unittest.TestCase):
                     self.assertIn('set ' + missing + ':', result.stderr)
             self.assertEqual(list(Path(td).iterdir()), [])
 
+    def test_list_stops_without_games(self):   # as the game commands do, before the harness root is made; only list runs here, since they clean Metal's cache first
+        env = dict(regress.os.environ, REGRESS_ROOT='', REGRESS_GAMES='', REGRESS_BUILD='', REGRESS_SKIP='')
+        with tempfile.TemporaryDirectory() as td:
+            root, empty = Path(td) / 'harness', Path(td) / 'empty'; empty.mkdir()
+            (empty / 'no-build').mkdir()   # a game folder without a Mac build
+            command = [regress.sys.executable, REPO / 'scripts/regress.py', '--root', root]
+            for games in (Path(td) / 'mistyped', empty):
+                with self.subTest(games=games.name):
+                    result = regress.sh([*command, '--games-dir', games, 'list'], cwd=td, env=env)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr, f'[RED] regress.py: no game with a Mac build under {games}\n')
+                    self.assertEqual(result.stdout, '')
+            with self.subTest(build=empty.name):
+                result = regress.sh([*command, '--build', empty, 'list'], cwd=td, env=env)
+                self.assertEqual(result.returncode, 2)
+                self.assertRegex(result.stderr, r'^\[RED\] regress\.py: .*empty is not a Mac build of ')
+                self.assertEqual(result.stdout, '')
+            self.assertFalse(root.exists())
+
     def test_toolchain_fingerprint_survives_a_remount(self):   # InstalledDir: names the toolchain's mount, renamed at each boot
         def toolchain(suffix, version='32023.922'):
             out = {'metal': f'Apple metal version {version} (metalfe-{version}.4)\nTarget: air64-apple-darwin27.2.0\nThread model: posix\n'
