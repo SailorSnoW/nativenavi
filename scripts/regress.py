@@ -241,9 +241,12 @@ class Game:
 
     def profile_dir(self, tree):
         src = (self.build / 'profile' if self.derived else tree.path / 'dm/games') / self.id
-        key = digest(sorted(p for p in src.glob('*') if p.is_file() and p.name != VALIDATED))[:16]   # validated.tsv is a result, not an input
+        skip = {VALIDATED}   # validated.tsv is a result, not an input
+        # a shader-only derived profile links the checkout's patches.py (build_app.py derive_profile): a copy under DM_GAMES_DIR would claim the tree's builds a second time
+        if self.derived and (src / 'patches.py').is_symlink(): skip.add('patches.py')
+        key = digest(sorted(p for p in src.glob('*') if p.is_file() and p.name not in skip))[:16]
         dst = game_root(self) / 'profiles' / key / self.id
-        if not (dst / 'game.tsv').is_file(): shutil.copytree(src, dst, ignore=shutil.ignore_patterns(VALIDATED))
+        if not (dst / 'game.tsv').is_file(): shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*sorted(skip)))
         return dst
 
 
