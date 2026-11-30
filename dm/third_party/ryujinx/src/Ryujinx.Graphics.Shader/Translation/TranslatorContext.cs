@@ -352,6 +352,7 @@ namespace Ryujinx.Graphics.Shader.Translation
                         Options.TargetLanguage,
                         Definitions.Stage,
                         Options.Flags.HasFlag(TranslationFlags.Ampere),
+                        functions.Length == 1 && !rayTracing && !asCompute && Definitions.Stage == ShaderStage.Vertex && Options.TargetLanguage == TargetLanguage.Spirv,
                         ref usedFeatures);
 
                     Optimizer.RunPass(context);

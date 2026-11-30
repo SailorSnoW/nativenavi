@@ -108,7 +108,7 @@
 
 // Raw global memory: the table is a storage buffer under a slot no game has; the shader binary-searches pool starts and adds the pool's delta
 #define DMSH_GMEM_MAP_CB_SLOT 0xFF
-#define DMSH_GMEM_MAP_ENTRIES 8192       // sorted by start; entry 0 empty, unused entries start at ~0
+#define DMSH_GMEM_MAP_ENTRIES 8192       // sorted by start; entry 0 empty but for its delta, the table's own address (a raw twin's unconditional load reads there); unused entries start at ~0
 #define DMSH_GMEM_MAP_ENTRY 32           // start, end (exclusive), delta (Metal minus guest address), 64 bits each; u32 lookup hint; the byte span within one 4 GiB window, else 0
 #define DMSH_GMEM_HINT_SHIFT 21          // 2 MiB chunks: entry (chunk & (entries - 1))'s hint is chunk << 13 | entry index, 0 = none
 // Stores and atomics also set their entry's bit (bit i in word i / 32) in a write log at slot offset 1: the host learns the pools from it

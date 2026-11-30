@@ -759,6 +759,9 @@ def finish(key, w, j, c1):
     if j['stage'] == 'vs' and PAIRS.get(key):
         src, pad = vs_pad(key, src)
         if pad: open(msl, 'w').write(src)
+    if dmsh_rewrite.RAW_SLOW in src:   # after every rewrite of main0's one body, before its copies
+        src = dmsh_rewrite.raw_twin(src)
+        open(msl, 'w').write(src)
     discard = False
     if j['stage'] == 'vs':   # the analysis below uses the source with only main0
         plain_vs = src

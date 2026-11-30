@@ -117,7 +117,7 @@ static class Program
             Dominance.FindDominanceFrontiers(cfg.Blocks);
             Ssa.Rename(cfg.Blocks);
             TransformContext context = new(helpers, cfg.Blocks, definitions, resources, accessor,
-                TargetApi.Vulkan, TargetLanguage.Spirv, ShaderStage.Compute, true, ref features);
+                TargetApi.Vulkan, TargetLanguage.Spirv, ShaderStage.Compute, true, false, ref features);
             Optimizer.RunPass(context);
             TransformPasses.RunPass(context);
             functions[i] = new(cfg.Blocks, $"function{i}", false, 0, 0);

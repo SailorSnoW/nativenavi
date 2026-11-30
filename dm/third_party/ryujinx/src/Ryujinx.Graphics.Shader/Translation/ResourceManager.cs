@@ -191,6 +191,12 @@ namespace Ryujinx.Graphics.Shader.Translation
             return _rawCacheMemoryIds;
         }
 
+        // nxnative: a word of the raw twin (GlobalToStorage.TryGetRawSlot): a slot's five, or the miss flag
+        public int AddRawTwinMemory(string name)
+        {
+            return Properties.AddLocalMemory(new MemoryDefinition(name, AggregateType.U32, 1, zeroInit: true));
+        }
+
         // nxnative: words 1 to 3 of a raw vector load (GlobalToStorage.TryGenerateRawStorageOp), one for the shader: the helper writes them and the loads of those words read them
         // right after its call, before any other access
         private int _rawVectorMemoryId = -1;

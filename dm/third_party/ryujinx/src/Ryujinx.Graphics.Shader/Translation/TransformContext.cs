@@ -13,6 +13,7 @@ namespace Ryujinx.Graphics.Shader.Translation
         public readonly TargetLanguage TargetLanguage;
         public readonly ShaderStage Stage;
         public readonly bool Ampere;   // nxnative: the code is Ampere (NVN2) machine code (TranslationFlags.Ampere)
+        public readonly bool RawTwin;   // nxnative: a vertex shader's only function, which may get a raw twin (GlobalToStorage.TryGetRawSlot)
         public readonly ref FeatureFlags UsedFeatures;
 
         public TransformContext(
@@ -25,6 +26,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             TargetLanguage targetLanguage,
             ShaderStage stage,
             bool ampere,
+            bool rawTwin,
             ref FeatureFlags usedFeatures)
         {
             Hfm = hfm;
@@ -36,6 +38,7 @@ namespace Ryujinx.Graphics.Shader.Translation
             TargetLanguage = targetLanguage;
             Stage = stage;
             Ampere = ampere;
+            RawTwin = rawTwin;
             UsedFeatures = ref usedFeatures;
         }
     }

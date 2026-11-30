@@ -683,6 +683,26 @@ def raw_noinline(msl, stage='cs'):
     attr = 'inline __attribute__((always_inline))' if stage in RAW_INLINE_STAGES else '__attribute__((noinline))'
     return RAW_FIND.sub(lambda m: '\nstatic ' + attr + '\n' + m.group(1), msl) if 'dmsh_raw_find' in msl else msl
 
+# The raw twin (GlobalToStorage.TryGetRawSlot; docs/reference/shaders.md#raw-loads-of-a-vertex-shader-from-slots-found-at-its-pointers): the translator wrote main0 once,
+# each raw load of a slot taking the value of dmsh_raw_slow() (0: checked against its slot and read without a branch, 1: as without a twin), and a call of
+# dmsh_raw_missed() where main0 returns. Here main0's body is written twice: with 0, then, run only by a vertex one of whose loads missed its slot, with 1.
+# A main0 this cannot be done to (not one return at its end, or statements after the call that use the body's values) keeps the one body, with 1.
+RAW_MAIN = re.compile(r'\nvertex main0_out main0\([^\n]*\)\n\{\n    main0_out out = \{\};\n')
+RAW_MISSED = re.compile(r'    int (_\d+) = (dmsh_raw_missed\([^;\n]*\));\n(?:    int _\d+ = \1;\n)?')
+RAW_SLOW = '= dmsh_raw_slow()'
+def raw_twin(msl):
+    if RAW_SLOW not in msl: return msl
+    one = RAW_MISSED.sub('', msl).replace(RAW_SLOW, '= 1')
+    m = RAW_MAIN.search(msl)
+    if not m: return one
+    start, end = m.end(), msl.find('\n}\n', m.end())
+    marks = list(RAW_MISSED.finditer(msl, start, end + 1))
+    if end < 0 or len(marks) != 1 or msl.count('dmsh_raw_missed(', start, end) != 1 or msl.count('return ', start, end) != 1: return one
+    body, tail = msl[start:marks[0].start()], msl[marks[0].end():end + 1]
+    if not tail.endswith('    return out;\n') or re.search(r'\b_\d+\b', tail): return one
+    return (msl[:start] + '    bool dm_raw_redo;\n    {\n' + body.replace(RAW_SLOW, '= 0') + '    dm_raw_redo = ' + marks[0].group(2) + ' != 0;\n    }\n'
+            '    if (dm_raw_redo)\n    {\n' + body.replace(RAW_SLOW, '= 1') + '    }\n' + tail + msl[end + 1:])
+
 # A shuffle of a literal is the literal. Workaround, cause in Apple's M2 mesh compiler open: it crashes on some shuffles of a constant
 # (docs/reference/shaders.md#a-shuffle-of-a-constant-crashes-apples-m2-mesh-compiler)
 SHUFFLE_LITERAL = re.compile(r'\bspvSubgroupShuffle\(\s*(-?(?:0x[0-9a-fA-F]+|\d[\d.]*(?:[eE][+-]?\d+)?)[uUfFhH]?)\s*,\s*(?:\w+|\w+\(\w+\))\s*\)')

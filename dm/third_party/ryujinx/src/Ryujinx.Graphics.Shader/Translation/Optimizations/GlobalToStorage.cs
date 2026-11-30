@@ -100,6 +100,17 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             // nxnative: the function that finds a raw access's pool table entry past the last one it chose (GetRawFindFunction), -1 before the first
             public int RawFindFunction = -1;
 
+            // nxnative: the raw twin (TryGenerateRawTwinLoad): whether this function may have one, its pointers by (storage binding, word) with each one's slot
+            // (local memory of the entry's start low / high, span, delta low / high), its helpers by (slot, storage kind, words), and its three other functions
+            public bool RawTwin;
+            public readonly Dictionary<(int, int), int[]> RawSlots = [];
+            public readonly Dictionary<(int[], StorageKind, int), int> RawTwinFunctions = [];
+            public int RawSeekFunction = -1;
+            public int RawSlowFunction = -1;
+            public int RawMissMemory = -1;
+
+            public int AddHelper(Function function) => _hfm.AddFunction(function);
+
             public int AddRawFindFunction(Function function) => _hfm.AddFunction(function);
 
             // nxnative: the raw vector load helpers by word count (TryGenerateRawStorageOp), kept apart from _entries, where a scalar load would find them
@@ -248,7 +259,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             ResourceManager resourceManager,
             IGpuAccessor gpuAccessor,
             TargetLanguage targetLanguage,
-            bool ampere)
+            bool ampere,
+            bool rawTwin = false)
         {
             bool hasGlobalWrite = false;
             foreach (BasicBlock block in blocks)
@@ -269,6 +281,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             GtsContext gtsContext = new(hfm, ampere, gpuAccessor.QueryRawGlobalMemory(), hasGlobalWrite);
 
+            gtsContext.RawTwin = rawTwin && !hasGlobalWrite && CanRunTwice(blocks);
+
             foreach (BasicBlock block in blocks)
             {
                 for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
@@ -285,6 +299,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                             resourceManager,
                             gpuAccessor,
                             targetLanguage,
+                            blocks[0],
                             block,
                             node);
 
@@ -331,6 +346,56 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     }
                 }
             }
+
+            if (gtsContext.RawMissMemory >= 0)
+            {
+                // Where the function returns, what dmsh_rewrite.raw_twin replaces by its second run: a call that returns whether an access missed its slot
+                EmitterContext context = new();
+                context.Return(context.Load(StorageKind.LocalMemory, gtsContext.RawMissMemory));
+                int missed = gtsContext.AddHelper(new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_raw_missed", true, 0, 0));
+
+                foreach (BasicBlock block in blocks)
+                {
+                    for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
+                    {
+                        if (node.Value is Operation { Inst: Instruction.Return })
+                        {
+                            node.List.AddBefore(node, new Operation(Instruction.Call, Local(), Const(missed)));
+                        }
+                    }
+                }
+            }
+        }
+
+        // nxnative: whether running the function a second time, from its start, gives what one run gives: nothing it writes outlives it but its outputs, and it has
+        // no loop (a first run that read 0 where an access missed its slot ends; Ocarina of Time's culling task shaders turn two such zeros into 134 million turns)
+        private static bool CanRunTwice(BasicBlock[] blocks)
+        {
+            foreach (BasicBlock block in blocks)
+            {
+                if (block.HasBranch && block.Branch.Index <= block.Index)
+                {
+                    return false;
+                }
+
+                foreach (INode node in block.Operations)
+                {
+                    if (node is not Operation operation)
+                    {
+                        continue;
+                    }
+
+                    Instruction inst = operation.Inst & Instruction.Mask;
+
+                    if (inst.IsAtomic() || inst is Instruction.ImageStore or Instruction.ImageAtomic or Instruction.EmitVertex or Instruction.EndPrimitive or Instruction.Discard ||
+                        (inst == Instruction.Store && operation.StorageKind is not (StorageKind.LocalMemory or StorageKind.Output or StorageKind.OutputPerPatch)))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         private static bool IsGlobalMemory(StorageKind storageKind)
@@ -355,6 +420,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             ResourceManager resourceManager,
             IGpuAccessor gpuAccessor,
             TargetLanguage targetLanguage,
+            BasicBlock entry,
             BasicBlock block,
             LinkedListNode<INode> node)
         {
@@ -441,6 +507,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     return null;
                 }
 
+                bool vector = false;
+
                 if (raw &&
                     operation.Inst == Instruction.Load &&
                     operation.StorageKind == StorageKind.GlobalMemory &&
@@ -448,10 +516,26 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     operation.GlobalVectorWord == 0 &&
                     TryGetRawVectorFunction(gtsContext, resourceManager, gpuAccessor, operation, out int vectorFunctionId))
                 {
-                    return GenerateRawVectorLoad(resourceManager, node, operation, vectorFunctionId);
+                    vector = true;
+                    functionId = vectorFunctionId;
                 }
 
-                return GenerateCallStorageOp(node, operation, null, functionId);
+                Operand slow = null;
+
+                if (raw && gtsContext.RawTwin && operation.Inst == Instruction.Load &&
+                    TryGetRawSlot(gtsContext, resourceManager, gpuAccessor, entry, operation, out int[] slot))
+                {
+                    functionId = GetRawTwinFunction(gtsContext, resourceManager, operation, slot, vector ? operation.GlobalVectorCount : 1, functionId);
+                    slow = Local();
+                    node.List.AddBefore(node, new Operation(Instruction.Call, slow, Const(gtsContext.RawSlowFunction)));
+                }
+
+                if (vector)
+                {
+                    return GenerateRawVectorLoad(resourceManager, node, operation, functionId, slow);
+                }
+
+                return GenerateCallStorageOp(node, operation, null, functionId, slow);
             }
         }
 
@@ -459,12 +543,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // the other words in the shader's gmem_vec local memory; the loads of those words, which follow in the block, read them from there right after the call. A word whose
         // load is gone (unused) is not read. The scan stops at any other memory access or call, so nothing writes gmem_vec in between, and at a word of another LDG
         // (GlobalVectorGroup): with this load's later words unused and the next LDG's word 0 unused too, that LDG's word would otherwise read this one's gmem_vec
-        private static LinkedListNode<INode> GenerateRawVectorLoad(ResourceManager resourceManager, LinkedListNode<INode> node, Operation operation, int functionId)
+        private static LinkedListNode<INode> GenerateRawVectorLoad(ResourceManager resourceManager, LinkedListNode<INode> node, Operation operation, int functionId, Operand extra = null)
         {
             int count = operation.GlobalVectorCount;
             int vectorMemoryId = resourceManager.GetRawVectorMemory();
 
-            node = GenerateCallStorageOp(node, operation, null, functionId);   // the first word's load, now a copy of the call's result
+            node = GenerateCallStorageOp(node, operation, null, functionId, extra);   // the first word's load, now a copy of the call's result
 
             LinkedListNode<INode> insertAfter = node;
 
@@ -591,13 +675,18 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             return newNode;
         }
 
-        private static LinkedListNode<INode> GenerateCallStorageOp(LinkedListNode<INode> node, Operation operation, Operand offset, int functionId)
+        private static LinkedListNode<INode> GenerateCallStorageOp(LinkedListNode<INode> node, Operation operation, Operand offset, int functionId, Operand extra = null)
         {
             // Generate call to a helper function that will perform the storage buffer operation.
 
-            Operand[] sources = new Operand[operation.SourcesCount - 1 + (offset == null ? 2 : 1)];
+            Operand[] sources = new Operand[operation.SourcesCount - 1 + (offset == null ? 2 : 1) + (extra == null ? 0 : 1)];
 
             sources[0] = Const(functionId);
+
+            if (extra != null)
+            {
+                sources[^1] = extra;   // nxnative: a last argument of the helper's own (TryGenerateRawTwinLoad)
+            }
 
             if (offset != null)
             {
@@ -1238,6 +1327,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 return gtsContext.RawFindFunction;
             }
 
+            return gtsContext.RawFindFunction = gtsContext.AddRawFindFunction(NewRawFindFunction(mapBinding, "dmsh_raw_find"));
+        }
+
+        private static Function NewRawFindFunction(int mapBinding, string name)
+        {
             EmitterContext context = new();
 
             Operand addrLow = Argument(0);
@@ -1288,9 +1382,206 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 context.BitwiseAnd(context.ICompareEqual(addrHigh, endHigh), context.ICompareLessUnsigned(addrLow, endLow)));
             context.Return(context.ConditionalSelect(belowEnd, selected, Const(0)));
 
-            Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks, "dmsh_raw_find", true, 2, 0);
+            return new(ControlFlowGraph.Create(context.GetOperations()).Blocks, name, true, 2, 0);
+        }
 
-            return gtsContext.RawFindFunction = gtsContext.AddRawFindFunction(function);
+        // nxnative: the raw twin. A raw load is a pool table lookup, then a read through a pointer under "found"; Apple's GPUs pay for each such branch whether a
+        // vertex takes it or not (the read cannot be made unconditional by Metal's compiler): Ocarina of Time's skinned models' vertex shaders, 73 raw loads each, ran
+        // 3.7 times slower than with none (docs/reference/shaders.md, Raw loads of a vertex shader from slots found at its pointers). A vertex function that can run
+        // twice (CanRunTwice) therefore gets two ways through each raw load whose address is a pointer of a storage buffer plus an index (TryGetRawSlot), chosen by
+        // what dmsh_raw_slow() returns: 0, the load checks its address against the pointer's slot (the table entry of the pointer itself, found where the function
+        // loads the pointer) and reads without a branch, from the table's start when the address is outside it, which also sets gmem_miss and reads 0; 1, the load is
+        // as without a twin. dmsh_rewrite.raw_twin writes the function's body twice in the Metal source, with 0 and, run only when dmsh_raw_missed() says so, with 1
+        private const int MaxRawSlots = 8;
+
+        private static bool TryGetRawSlot(GtsContext gtsContext, ResourceManager resourceManager, IGpuAccessor gpuAccessor, BasicBlock entry, Operation operation, out int[] slot)
+        {
+            slot = null;
+
+            List<(int, int)> low = [];
+            List<(int, int)> high = [];
+            CollectPointerWords(operation.GetSource(0), 0, low, []);
+            CollectPointerWords(operation.GetSource(1), 0, high, []);
+
+            (int, int)? pick = null;
+
+            foreach ((int binding, int word) in low)
+            {
+                if (high.Contains((binding, word + 1)))
+                {
+                    if (pick != null && pick != (binding, word))
+                    {
+                        return false;
+                    }
+
+                    pick = (binding, word);
+                }
+            }
+
+            if (pick is not (int pb, int pw))
+            {
+                return false;
+            }
+
+            if (gtsContext.RawSlots.TryGetValue((pb, pw), out slot))
+            {
+                return slot != null;
+            }
+
+            gtsContext.RawSlots.Add((pb, pw), null);
+
+            // The pointer's two words as the function loads them before its first branch: nothing it runs is without them, and the slot is found right after
+            LinkedListNode<INode> after = null;
+            Operand pointerLow = null;
+            Operand pointerHigh = null;
+
+            for (BasicBlock block = entry; block != null && (pointerLow == null || pointerHigh == null); block = StraightSuccessor(block))
+            for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
+            {
+                if (node.Value is Operation { Inst: Instruction.Load, StorageKind: StorageKind.StorageBuffer, SourcesCount: 3 } load &&
+                    load.Dest != null &&
+                    load.GetSource(0).Type == OperandType.Constant &&
+                    load.GetSource(0).Value == pb &&
+                    ConstValue(load.GetSource(1), 0) == 0 &&
+                    ConstValue(load.GetSource(2), 0) is long word)
+                {
+                    if (word == pw && pointerLow == null)
+                    {
+                        pointerLow = load.Dest;
+                        after = node;
+                    }
+                    else if (word == pw + 1 && pointerHigh == null)
+                    {
+                        pointerHigh = load.Dest;
+                        after = node;
+                    }
+                }
+            }
+
+            int slots = 0;
+
+            foreach (int[] other in gtsContext.RawSlots.Values)
+            {
+                slots += other != null ? 1 : 0;
+            }
+
+            if (pointerLow == null || pointerHigh == null || slots >= MaxRawSlots ||
+                !resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, 0, write: false, out int mapBinding))
+            {
+                gpuAccessor.Log($"raw twin: no slot for the pointer at storage binding {pb} word {pw} ({(slots >= MaxRawSlots ? "too many" : "not loaded before the first branch")})");
+                return false;
+            }
+
+            gpuAccessor.Log($"raw twin: slot {slots} for the pointer at storage binding {pb} word {pw}");
+
+            if (gtsContext.RawSeekFunction < 0)
+            {
+                // The search under a name of its own: dmsh_rewrite.raw_noinline leaves it inline, and the few slots of a function cost nothing that way
+                gtsContext.RawSeekFunction = gtsContext.AddHelper(NewRawFindFunction(mapBinding, "RawSeek"));
+
+                EmitterContext zero = new();
+                zero.Return(Const(0));
+                gtsContext.RawSlowFunction = gtsContext.AddHelper(new Function(ControlFlowGraph.Create(zero.GetOperations()).Blocks, "dmsh_raw_slow", true, 0, 0));
+                gtsContext.RawMissMemory = resourceManager.AddRawTwinMemory("gmem_miss");
+            }
+
+            slot = new int[5];
+            string[] names = ["lo", "hi", "span", "dlo", "dhi"];
+            int[] words = [0, 1, 7, 4, 5];
+
+            // An address in no entry takes entry 0, which has no span: every load of the slot misses
+            EmitterContext context = new();
+            Operand found = context.IMultiply(context.Call(gtsContext.RawSeekFunction, true, Argument(0), Argument(1)), Const(GmemMapEntryWords));
+
+            for (int i = 0; i < slot.Length; i++)
+            {
+                slot[i] = resourceManager.AddRawTwinMemory($"gmem_s{slots}_{names[i]}");
+                context.Store(StorageKind.LocalMemory, slot[i], context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(found, Const(words[i]))));
+            }
+
+            context.Return();
+
+            int prime = gtsContext.AddHelper(new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "RawSlot", false, 2, 0));
+
+            after.List.AddAfter(after, new Operation(Instruction.Call, (Operand)null, Const(prime), pointerLow, pointerHigh));
+            gtsContext.RawSlots[(pb, pw)] = slot;
+
+            return true;
+        }
+
+        // The block that always runs after this one, and only after it
+        private static BasicBlock StraightSuccessor(BasicBlock block)
+        {
+            BasicBlock next = !block.HasBranch ? block.Next : block.Operations.Last?.Value is Operation { Inst: Instruction.Branch } ? block.Branch : null;
+
+            return next != null && next.Predecessors.Count == 1 ? next : null;
+        }
+
+        // The helper of a slot's loads of one kind: (address low, address high, dmsh_raw_slow()'s value). classic: the helper without a twin, which the second run calls
+        private static int GetRawTwinFunction(GtsContext gtsContext, ResourceManager resourceManager, Operation operation, int[] slot, int vectorCount, int classic)
+        {
+            if (gtsContext.RawTwinFunctions.TryGetValue((slot, operation.StorageKind, vectorCount), out int functionId))
+            {
+                return functionId;
+            }
+
+            EmitterContext context = new();
+
+            Operand addrLow = Argument(0);
+            Operand addrHigh = Argument(1);
+            Operand lblSlow = Label();
+
+            context.BranchIfTrue(lblSlow, context.ICompareNotEqual(Argument(2), Const(0)));
+
+            Operand hit = context.BitwiseAnd(
+                context.ICompareEqual(addrHigh, context.Load(StorageKind.LocalMemory, slot[1])),
+                context.ICompareLessUnsigned(context.ISubtract(addrLow, context.Load(StorageKind.LocalMemory, slot[0])), context.Load(StorageKind.LocalMemory, slot[2])));
+
+            context.Store(StorageKind.LocalMemory, gtsContext.RawMissMemory, context.ConditionalSelect(hit, context.Load(StorageKind.LocalMemory, gtsContext.RawMissMemory), Const(1)));
+
+            // A miss reads the table's own first words, which are 0 (entry 0's start and end; its delta is the table's address): the value of a load is never
+            // chosen after it, which Metal's compiler turns back into a read under a branch
+            resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, 0, write: false, out int mapBinding);
+
+            bool isSmall = IsSmallInt(operation.StorageKind);
+            Operand wordLow = isSmall ? context.BitwiseAnd(addrLow, Const(~3)) : addrLow;
+            Operand sumLow = context.IAdd(wordLow, context.Load(StorageKind.LocalMemory, slot[3]));
+            Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sumLow, wordLow), Const(1), Const(0));
+            Operand sumHigh = context.IAdd(context.IAdd(addrHigh, context.Load(StorageKind.LocalMemory, slot[4])), carry);
+            Operand hostLow = context.ConditionalSelect(hit, sumLow, context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), Const(4)));
+            Operand hostHigh = context.ConditionalSelect(hit, sumHigh, context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), Const(5)));
+            Operand value;
+
+            if (vectorCount > 1)
+            {
+                value = context.Add(Instruction.Load, StorageKind.GlobalMemoryVector, Local(), hostLow, hostHigh, Const(vectorCount), Const(resourceManager.GetRawVectorMemory()));
+            }
+            else
+            {
+                value = context.Load(StorageKind.GlobalMemory, hostLow, hostHigh);
+
+                if (isSmall)
+                {
+                    Operand bitOffset = HelperFunctionManager.GetBitOffset(context, addrLow);
+
+                    value = operation.StorageKind switch
+                    {
+                        StorageKind.GlobalMemoryS8 => context.BitfieldExtractS32(context.ShiftRightS32(value, bitOffset), Const(0), Const(8)),
+                        StorageKind.GlobalMemoryS16 => context.BitfieldExtractS32(context.ShiftRightS32(value, bitOffset), Const(0), Const(16)),
+                        StorageKind.GlobalMemoryU8 => context.BitwiseAnd(context.ShiftRightU32(value, bitOffset), Const(byte.MaxValue)),
+                        _ => context.BitwiseAnd(context.ShiftRightU32(value, bitOffset), Const(ushort.MaxValue)),
+                    };
+                }
+            }
+
+            context.Return(value);
+            context.MarkLabel(lblSlow);
+            context.Return(context.Call(classic, true, addrLow, addrHigh));
+
+            functionId = gtsContext.AddHelper(new Function(ControlFlowGraph.Create(context.GetOperations()).Blocks, "RawTwin", true, 3, 0));
+            gtsContext.RawTwinFunctions.Add((slot, operation.StorageKind, vectorCount), functionId);
+
+            return functionId;
         }
 
         // nxnative: the last entry of a multi-target helper's buffers whose misses go through the memory pool table (TryGenerateMultiTargetStorageOp); no constant buffer has slot 0xffff
