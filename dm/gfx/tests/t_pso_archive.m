@@ -226,6 +226,30 @@ static void compute_pipelines(void) {
         EXPECT(quit ? "queued capture, quit: written" : "queued capture, flush: written", files + 1, archive_files(@(kdir)).count);
         EXPECT(quit ? "queued capture, quit: nothing left" : "queued capture, flush: nothing left", 0, g_arch_new);
     }
+    // the prebuild tool captures on its worker, with the harvest queue held
+    {
+        NSString *st = [src stringByReplacingOccurrencesOfString:@"void k(" withString:@"void kt("];
+        id<MTLLibrary> lt = [g_dev newLibraryWithSource:st options:nil error:&err];
+        id<MTLFunction> ft = fn4_note([lt newFunctionWithName:@"kt"], lt, @"kt", nil);
+        dispatch_semaphore_t entered = dispatch_semaphore_create(0), release = dispatch_semaphore_create(0);
+        dispatch_async(arch_harvest_q(), ^{ dispatch_semaphore_signal(entered); dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER); });
+        EXPECT("compute, tool: harvest queue held", 0, dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+        int saved_tool = g_pre_tool; g_pre_tool = 1; arch_pkg_reset();
+        built = g_cps_built; pending = g_arch_new;
+        id<MTLComputePipelineState> pt = cps_new_b(ft, 0, &err);
+        EXPECT("compute, tool: a pipeline", 1, pt != nil);
+        EXPECT("compute, tool: counted as built", built + 1, g_cps_built);
+        EXPECT("compute, tool: captured without the harvest queue", pending + 1, g_arch_new);
+        EXPECT("compute, tool: its dispatch writes", 1, run_kernel(pt));
+        dispatch_semaphore_signal(release);
+        arch_flush_wait();
+        g_pre_tool = saved_tool; arch_pkg_reset();
+        NSArray<NSString *> *after = [archive_files(@(kdir)) sortedArrayUsingSelector:@selector(compare:)];
+        id<MTL4Archive> fa = after.count ? [g_dev newArchiveWithURL:[NSURL fileURLWithPath:[@(kdir) stringByAppendingPathComponent:after.lastObject]] error:&err] : nil;
+        g_arch4 = fa ? @[fa] : @[];
+        built = g_cps_built; run = g_cps_run;
+        EXPECT("compute, tool: the next start takes it from the archive", 1, cps_new_b(ft, 0, &err) != nil && g_cps_run == run + 1 && g_cps_built == built);
+    }
     [NSFileManager.defaultManager removeItemAtPath:@(kdir) error:nil]; g_arch_dir = saved; g_arch4 = @[];
 }
 // 1 when the centre pixel is the fragment's colour, or red with no fragment
@@ -325,6 +349,28 @@ static void mesh_pipelines(void) {
     dispatch_sync(arch_harvest_q(), ^{});
     EXPECT("mesh without a descriptor: not captured", pending, g_arch_new);
     EXPECT("mesh without a descriptor: its draw writes", 1, mesh_draw_ok(up, 1));
+    // the prebuild tool captures on its worker, with the harvest queue held
+    {
+        pso_key kt = k; kt.cfmt[0] = MTLPixelFormatRGBA16Float;
+        dispatch_semaphore_t entered = dispatch_semaphore_create(0), release = dispatch_semaphore_create(0);
+        dispatch_async(arch_harvest_q(), ^{ dispatch_semaphore_signal(entered); dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER); });
+        EXPECT("mesh, tool: harvest queue held", 0, dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)));
+        int saved_tool = g_pre_tool; g_pre_tool = 1; arch_pkg_reset();
+        built = g_mtk_built; pending = g_arch_new;
+        id<MTLRenderPipelineState> pt = mtk_build(&kt, nil, ms, fs, &err, NULL);
+        EXPECT("mesh, tool: a pipeline", 1, pt != nil && pt.maxTotalThreadgroupsPerMeshGrid > 0);
+        EXPECT("mesh, tool: counted as built", built + 1, g_mtk_built);
+        EXPECT("mesh, tool: captured without the harvest queue", pending + 1, g_arch_new);
+        dispatch_semaphore_signal(release);
+        arch_flush_wait();
+        g_pre_tool = saved_tool; arch_pkg_reset();
+        NSArray<NSString *> *after = [archive_files(@(mdir)) sortedArrayUsingSelector:@selector(compare:)];
+        id<MTL4Archive> fa = after.count ? [g_dev newArchiveWithURL:[NSURL fileURLWithPath:[@(mdir) stringByAppendingPathComponent:after.lastObject]] error:&err] : nil;
+        g_arch4 = @[]; g_arch4p = fa ? @[fa] : @[];
+        built = g_mtk_built; arch = g_mtk_arch; int hit = 0;
+        id<MTLRenderPipelineState> qt = mtk_build(&kt, nil, ms, fs, &err, &hit);
+        EXPECT("mesh, tool: the next start takes it from the archive", 1, qt != nil && hit && g_mtk_arch == arch + 1 && g_mtk_built == built);
+    }
     [NSFileManager.defaultManager removeItemAtPath:@(mdir) error:nil]; g_arch_dir = saved; g_arch4 = @[]; g_arch4p = @[];
 }
 // a flush that does not return leaves the compaction marker
@@ -626,6 +672,39 @@ static void compiler_death_notifications(void) {
     }
     nvn_hm_clear(&g_pbase, hm_rel);
     [NSFileManager.defaultManager removeItemAtPath:@(cdir) error:nil]; g_arch_dir = saved; g_arch4 = @[]; g_arch4p = @[];
+}
+// A write's wait for a plain compile under way (ser_begin): play gives up after g_ser_wait_ms and drops the period, the prebuild tool waits up to g_ser_tool_wait_ms
+static int plain_left_after(int tool, uint64_t compile_ms, uint64_t *waited_ms) {
+    g_pre_tool = tool; plain_compile_begin();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)compile_ms * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ plain_compile_end(); });
+    uint64_t t0 = now_ns(); int plain = ser_begin(); ser_end(); *waited_ms = (now_ns() - t0) / 1000000;
+    pthread_mutex_lock(&g_ser_mu); while (g_ser_compiles) { pthread_mutex_unlock(&g_ser_mu); usleep(10000); pthread_mutex_lock(&g_ser_mu); } pthread_mutex_unlock(&g_ser_mu);
+    g_pre_tool = 0; return plain;
+}
+static void tool_write_waits_for_compiles(void) {
+    EXPECT("ser_begin defaults: play 2 s, tool 120 s", 1, g_ser_wait_ms == SER_WAIT_MS && g_ser_tool_wait_ms == SER_TOOL_WAIT_MS);
+    int saved_play = g_ser_wait_ms, saved_tool = g_ser_tool_wait_ms;
+    g_ser_wait_ms = 120; g_ser_tool_wait_ms = 450;
+    uint64_t ms = 0;
+    EXPECT("play: a write leaves a plain compile past g_ser_wait_ms unresolved", 1, plain_left_after(0, 260, &ms));
+    EXPECT("play: the write gave up near g_ser_wait_ms", 1, ms >= 90 && ms < 240);
+    EXPECT("tool: the write waits past play's bound for that compile", 0, plain_left_after(1, 260, &ms));
+    EXPECT("tool: it waited until the compile returned", 1, ms >= 220 && ms < 430);
+    EXPECT("tool: the write still gives up past g_ser_tool_wait_ms", 1, plain_left_after(1, 620, &ms));
+    EXPECT("tool: it gave up near g_ser_tool_wait_ms", 1, ms >= 400 && ms < 600);
+    int saved_fn = g_fn_wait_ms; g_fn_wait_ms = 120;
+    const uint64_t fk = 0xfeedfaceULL;
+    for (int tool = 0; tool < 2; tool++) {
+        g_pre_tool = tool;
+        EXPECT("fn_wait: holder claimed", 1, fn_claim(&fk, 1, 0));
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 240 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ uint64_t k = fk; fn_release(&k, 1); });
+        int got = fn_claim(&fk, 1, fn_wait_ms());
+        EXPECT(tool ? "fn_wait: the tool waits past play's bound" : "fn_wait: play gives up at g_fn_wait_ms", tool, got);
+        if (got) fn_release(&fk, 1);
+        pthread_mutex_lock(&g_fn_mu); while (fn_busy(&fk, 1)) { pthread_mutex_unlock(&g_fn_mu); usleep(10000); pthread_mutex_lock(&g_fn_mu); } pthread_mutex_unlock(&g_fn_mu);
+    }
+    g_pre_tool = 0; g_fn_wait_ms = saved_fn;
+    g_ser_wait_ms = saved_play; g_ser_tool_wait_ms = saved_tool;
 }
 static void capture_preserves_foreign_folder(void) {
     arch_flush_wait();
@@ -1624,6 +1703,27 @@ int main(int argc, char **argv) { @autoreleasepool {
         nvn_hm_clear(&g_pbase, hm_rel); g_arch_period_max = ARCH_PERIOD_MAX;
         [NSFileManager.defaultManager removeItemAtPath:@(cdir) error:nil]; g_arch_dir = saved; g_arch4 = @[];
     }
+    // the timer writes nothing in the prebuild tool or the prepare step's prebuild: their pass's end writes the rest
+    {
+        char tdir[] = "/tmp/t_pso_timer.XXXXXX"; if (!mkdtemp(tdir)) abort();
+        NSString *saved = g_arch_dir; g_arch_dir = @(tdir); nvn_hm_clear(&g_pbase, hm_rel); g_arch4 = @[]; g_arch4p = @[];
+        for (int pass = 0; pass < 3; pass++) {
+            if (pass == 0) g_pre_tool = 1; else if (pass == 1) arch_batch_begin();
+            const char *what = pass == 0 ? "timer, tool" : pass == 1 ? "timer, prepare's prebuild" : "timer, play";
+            MTLRenderPipelineDescriptor *cd = desc(MTLPixelFormatRGBA8Unorm, 0, MTLPixelFormatRGBA8Unorm, MTLColorWriteMaskAll, 1);
+            cd.vertexDescriptor.layouts[16].stride = 16 * (pass + 90);
+            if (!pso_build(cd, 0, &err) || atomic_load(&g_arch_new) != 1) { fprintf(stderr, "%s: no capture\n", what); failed++; }
+            dispatch_sync(g_arch_q, ^{ arch_timer_flush(); });
+            dispatch_group_wait(g_arch_pending, DISPATCH_TIME_FOREVER);
+            if (pass < 2) EXPECT("timer in a bulk pass: nothing written", (NSUInteger)pass, archive_files(@(tdir)).count);
+            else EXPECT("timer in play: the capture written", 3, archive_files(@(tdir)).count);
+            arch_flush_wait();
+            EXPECT("timer: the pass's end writes the rest", (NSUInteger)pass + 1, archive_files(@(tdir)).count);
+            if (pass == 0) { g_pre_tool = 0; arch_pkg_reset(); } else if (pass == 1) arch_batch_end();
+        }
+        nvn_hm_clear(&g_pbase, hm_rel);
+        [NSFileManager.defaultManager removeItemAtPath:@(tdir) error:nil]; g_arch_dir = saved; g_arch4 = @[];
+    }
     mesh_pipelines();
     uint64_t legacy = g_pb_legacy;
     id<MTLRenderPipelineState> l = pso_build(desc(MTLPixelFormatRGBA8Unorm, 0, MTLPixelFormatRGBA8Unorm, MTLColorWriteMaskAll, 0), 0, &err);
@@ -1636,6 +1736,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     crashed_flush_race(0);
     crashed_flush_race(1);
     compiler_death_notifications();
+    tool_write_waits_for_compiles();
     pso_key k; memset(&k, 0, sizeof k); k.blend_en = 0x5; k.dfmt = MTLPixelFormatDepth32Float; k.sfmt = MTLPixelFormatStencil8;
     for (int i = 0; i < 8; i++) { k.cfmt[i] = MTLPixelFormatRGBA8Unorm; k.blend[i].src_rgb = 5; k.blend[i].dst_rgb = 6; }
     pso_key_norm(&k, 0);
