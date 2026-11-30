@@ -253,6 +253,49 @@ class IpaAtOffset(unittest.TestCase):
 
 
 @unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
+class PerspectiveDivide(unittest.TestCase):
+    """IPA reads a perspective attribute over w and the shader multiplies it by 1 / a[0x7c], as GLSLC does with FMUL.RZ.FTZ: the round trip folds to the
+    interpolated input (Optimizer.EliminateMultiplyByFragmentCoordW) whatever the rounding and the operand order, and the directed form keeps only its result's flush"""
+    run_job = PixelCovered.run_job
+    SPH = struct.pack('<32I', *([0x000c5482] + [0] * 4 + [0xb0000000] + [0xaa] + [0] * 11 + [0xf] + [0] * 13))   # attribute 0 perspective
+    W = (0x000ee200000e001f, 0x000000ff00007326)          # IPA R0, a[0x7c]
+    RCP = (0x000fe20000001000 | 0x3f << 52, 0x0000000000007308)   # MUFU.RCP R0, R0
+    ATTR = (0x000ee200000e0020, 0x000000ff00047326)       # IPA R4, a[0x80] (R0..R3 are the colour)
+    RZ = (0x000fe2000041c000 | 0x3f << 52, 0x0000000400007220)    # FMUL.RZ.FTZ R0, R0, R4
+    RZ_SWAP = (RZ[0], 0x0000000004007220)                  # FMUL.RZ.FTZ R0, R4, R0
+    RN = (0x000fe20000410000 | 0x3f << 52, 0x0000000400007220)    # FMUL.FTZ R0, R0, R4
+    RN_SWAP = (RN[0], 0x0000000004007220)                  # FMUL.FTZ R0, R4, R0, the order the fold took before
+    SQUARE = (RZ[0], 0x0000000404007220)                   # FMUL.RZ.FTZ R0, R4, R4
+    SIGNIFICAND = '1065353216'                             # the directed expansion's 0x3f800000
+    INPUT = r'float (_\d+) = in\.\w+\.x;\s+'
+    COPIED = INPUT + r'out\.\w+\.x = \1;'
+    FLUSHED = INPUT + (r'int (_\d+) = as_type<int>\(\1\) & 2147483647;\s+bool (_\d+) = uint\(\2\) < 8388608u;\s+'
+                       r'int (_\d+) = as_type<int>\(\1\) & int\(0x80000000\);\s+int (_\d+) = \3 \? \4 : as_type<int>\(\1\);\s+out\.\w+\.x = as_type<float>\(\5\);')
+
+    def folded(self, mul):
+        msl, log = self.run_job(self.W, self.RCP, self.ATTR, mul)
+        self.assertIsNotNone(msl, log)
+        return msl
+
+    def test_the_directed_divide_folds(self):
+        for mul in (self.RZ, self.RZ_SWAP):
+            with self.subTest(mul=hex(mul[1])):
+                msl = self.folded(mul)
+                self.assertNotIn(self.SIGNIFICAND, msl)
+                self.assertNotIn('gl_FragCoord', msl)
+                self.assertRegex(msl, self.FLUSHED)   # the input, with FTZ on the result
+
+    def test_the_nearest_divide_folds(self):
+        for mul in (self.RN, self.RN_SWAP):
+            with self.subTest(mul=hex(mul[1])):
+                msl = self.folded(mul)
+                self.assertNotIn('gl_FragCoord', msl)
+                self.assertRegex(msl, self.COPIED)
+
+    def test_another_directed_product_keeps_its_rounding(self):
+        self.assertIn(self.SIGNIFICAND, self.folded(self.SQUARE))
+
+@unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
 class ShadingRate(unittest.TestCase):
     """S2UR of SR 0x84, the fragment size (X bits 8..15, Y 16..23): the host shades every pixel, so 1 x 1, not 0 (a colour divided by the area would be NaN)"""
     run_job = PixelCovered.run_job

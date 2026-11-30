@@ -311,16 +311,26 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
         private static void EliminateMultiplyByFragmentCoordW(BasicBlock block)
         {
+            // nxnative: a directed FMUL's result first. Its product multiplies the flushed operands, and when they are not flushed, folding that product alone would
+            // leave the expansion around it in place
             foreach (INode node in block.Operations)
             {
-                if (node is Operation operation)
+                if (node is Operation operation && operation.DirectedProduct != null)
                 {
-                    EliminateMultiplyByFragmentCoordW(operation);
+                    EliminateMultiplyByFragmentCoordW(operation, operation.DirectedProduct, flushed: true);
+                }
+            }
+
+            foreach (INode node in block.Operations)
+            {
+                if (node is Operation operation && operation.DirectedProduct == null)
+                {
+                    EliminateMultiplyByFragmentCoordW(operation, operation, flushed: false);
                 }
             }
         }
 
-        private static void EliminateMultiplyByFragmentCoordW(Operation operation)
+        private static void EliminateMultiplyByFragmentCoordW(Operation operation, Operation product, bool flushed)
         {
             // We're looking for the pattern:
             //  y = x * gl_FragCoord.w
@@ -328,54 +338,90 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             // Then we transform it into:
             //  v = x
             // This pattern is common on fragment shaders due to the way how perspective correction is done.
-
-            // We are expecting a multiplication by the reciprocal of gl_FragCoord.w.
-            if (operation.Inst != (Instruction.FP32 | Instruction.Multiply))
+            // nxnative: either operand order (the Ampere compiler's FMUL.RZ.FTZ puts the reciprocal first), and v may be a directed multiply's result, whose
+            // operands went through FPFlushSigned
+            if (product.Inst != (Instruction.FP32 | Instruction.Multiply))
             {
                 return;
             }
 
-            Operand lhs = operation.GetSource(0);
-            Operand rhs = operation.GetSource(1);
+            Operand lhs = product.GetSource(0);
+            Operand rhs = product.GetSource(1);
 
-            // Check LHS of the main multiplication operation. We expect an input being multiplied by gl_FragCoord.w.
-            if (lhs.AsgOp is not Operation attrMulOp || attrMulOp.Inst != (Instruction.FP32 | Instruction.Multiply))
+            if (flushed)
             {
-                return;
+                lhs = ThroughSignedFlush(lhs);
+                rhs = ThroughSignedFlush(rhs);
+            }
+
+            Operand input = PerspectiveInput(lhs, rhs) ?? PerspectiveInput(rhs, lhs);
+
+            if (input != null)
+            {
+                operation.TurnIntoCopy(input);
+            }
+        }
+
+        // x for attrMul = x * gl_FragCoord.w (x any input) and reciprocal = 1.0 / gl_FragCoord.w, else null
+        private static Operand PerspectiveInput(Operand attrMul, Operand reciprocal)
+        {
+            if (attrMul.AsgOp is not Operation attrMulOp || attrMulOp.Inst != (Instruction.FP32 | Instruction.Multiply))
+            {
+                return null;
             }
 
             Operand attrMulLhs = attrMulOp.GetSource(0);
             Operand attrMulRhs = attrMulOp.GetSource(1);
 
-            // LHS should be any input, RHS should be exactly gl_FragCoord.w.
             if (!Utils.IsInputLoad(attrMulLhs.AsgOp) || !Utils.IsInputLoad(attrMulRhs.AsgOp, IoVariable.FragmentCoord, 3))
             {
-                return;
+                return null;
             }
 
-            // RHS of the main multiplication should be a reciprocal operation (1.0 / x).
-            if (rhs.AsgOp is not Operation reciprocalOp || reciprocalOp.Inst != (Instruction.FP32 | Instruction.Divide))
+            if (reciprocal.AsgOp is not Operation reciprocalOp || reciprocalOp.Inst != (Instruction.FP32 | Instruction.Divide))
             {
-                return;
+                return null;
             }
 
             Operand reciprocalLhs = reciprocalOp.GetSource(0);
             Operand reciprocalRhs = reciprocalOp.GetSource(1);
 
-            // Check if the divisor is a constant equal to 1.0.
-            if (reciprocalLhs.Type != OperandType.Constant || reciprocalLhs.AsFloat() != 1.0f)
+            if (reciprocalLhs.Type != OperandType.Constant || reciprocalLhs.AsFloat() != 1.0f || !Utils.IsInputLoad(reciprocalRhs.AsgOp, IoVariable.FragmentCoord, 3))
             {
-                return;
+                return null;
             }
 
-            // Check if the dividend is gl_FragCoord.w.
-            if (!Utils.IsInputLoad(reciprocalRhs.AsgOp, IoVariable.FragmentCoord, 3))
+            return attrMulLhs;
+        }
+
+        // nxnative: v for InstEmitAluHelper.FPFlushSigned's |v| < 2^-126 ? v & sign : v, else the operand itself
+        private static Operand ThroughSignedFlush(Operand operand)
+        {
+            if (operand.AsgOp is not Operation select || select.Inst != Instruction.ConditionalSelect)
             {
-                return;
+                return operand;
             }
 
-            // If everything matches, we can replace the operation with the input load result.
-            operation.TurnIntoCopy(attrMulLhs);
+            Operand v = select.GetSource(2);
+
+            bool IsAndOfV(Operand o, int mask) =>
+                o.AsgOp is Operation and && and.Inst == Instruction.BitwiseAnd && and.GetSource(0) == v && IsConst(and.GetSource(1), mask);
+
+            if (select.GetSource(0).AsgOp is not Operation compare ||
+                compare.Inst != Instruction.CompareLessU32 ||
+                !IsConst(compare.GetSource(1), 0x00800000) ||
+                !IsAndOfV(compare.GetSource(0), 0x7fffffff) ||
+                !IsAndOfV(select.GetSource(1), int.MinValue))
+            {
+                return operand;
+            }
+
+            return v;
+        }
+
+        private static bool IsConst(Operand operand, int value)
+        {
+            return operand.Type == OperandType.Constant && operand.Value == value;
         }
 
         public static void RemoveNode(BasicBlock block, LinkedListNode<INode> llNode)

@@ -221,8 +221,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
             Operand r = context.FPMultiply(scaledA, scaledB);
             Operand a1 = FPSignificand(context, a), b1 = FPSignificand(context, b);
             Operand err = context.FPFusedMultiplyAdd(a1, b1, context.FPNegate(context.FPMultiply(a1, b1)));
+            Operand res = FPRoundDirected(context, mode, r, err, FPAllFinite(context, a, b), null);
 
-            return FPRoundDirected(context, mode, r, err, FPAllFinite(context, a, b), null);
+            if (scale == null && res.AsgOp is Operation root && r.AsgOp is Operation product)
+            {
+                root.DirectedProduct = product;
+            }
+
+            return res;
         }
 
         // FFMA with a directed mode: a * b + c, rounded per mode. The error is Boldo and Muller's ErrFma (2011): the product split into its rounded value and its error, then two TwoSums;

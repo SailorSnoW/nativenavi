@@ -17,6 +17,9 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         // nxnative: which LDG the word belongs to, the same on all words of one access and different for each access of a function (EmitterContext.GlobalVectorGroups):
         // two LDG.128 of one block have the same count, so the word index alone does not tell their words apart
         public int GlobalVectorGroup { get; set; }
+        // nxnative: on the result of a directed FMUL's expansion (InstEmitAluHelper.FPMultiplyRounded), the multiply it rounds: Optimizer.EliminateMultiplyByFragmentCoordW
+        // folds the perspective divide through it
+        public Operation DirectedProduct { get; set; }
 
         private Operand[] _dests;
 
