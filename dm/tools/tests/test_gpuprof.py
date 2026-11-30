@@ -26,7 +26,7 @@ LOG = [
     f'{P}frame 600: render 0.71 ms, compute / copy 0.03 ms over 5 encoders (4 render passes, attachments load 5.5 MB store 49.0 MB), first start to last end 0.76 ms; clock proxy: x',
     'an unrelated line [gpuprof] that matches nothing',
     # frame 1200: the same with a slower G-buffer and no copy
-    rp(1200, 0, 600.0, 20, 1600, 900, 4, 1, 320, 0.0, 0, 28125, 70, 260),
+    rp(1200, 0, 600.0, 20, 1600, 900, 4, 1, 320, 0.0, 0, 28125, 70, 260) + ' vertex 250.0 us fragment 340.5 us',   # the stage times of a host that writes them
     rp(1200, 1, 100.0, 21, 1600, 900, 1, 0, 1, 600.0, 5625, 5625, 115, 0),
     rp(1200, 2, 200.0, 22, 2048, 2048, 0, 1, 500, 700.0, 0, 16384, 0, 252),
     rp(1200, 3, 10.0, 23, 32, 32, 1, 0, 1, 900.0, 4, 4, 70, 0),
@@ -56,6 +56,7 @@ class GpuProf(unittest.TestCase):
         self.assertEqual((old.load_kb, old.store_kb, old.cfmt), (0, 0, 0))
         self.assertEqual(self.flines[600], {'render_ms': 0.71, 'compute_ms': 0.03, 'encoders': 5, 'span_ms': 0.76})
         self.assertEqual(self.flines[1200]['span_ms'], 0.91)
+        self.assertEqual((self.frames[1200][0].vs_us, self.frames[1200][0].fs_us, g.vs_us, c.vs_us), (250.0, 340.5, None, None))
 
     def test_frame_stats(self):
         s = gpuprof.frame_stats(self.frames[600])
@@ -94,7 +95,7 @@ class GpuProf(unittest.TestCase):
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'log.txt'; p.write_text('\n'.join(LOG) + '\n')
-            for args, want in ((['--by', 'class'], 'full, 4 colours + depth'), (['--timeline', '600'], 'gap 20.0'), (['--ab'], 'BARRIER - base: GPU p50 +0.15 ms'),
+            for args, want in ((['--by', 'class'], 'full, 4 colours + depth'), (['--timeline', '600'], 'gap 20.0'), (['--timeline', '1200'], 'vertex 250.0 fragment 340.5'), (['--ab'], 'BARRIER - base: GPU p50 +0.15 ms'),
                                (['--frames', '600', '--top', '2'], 'other (3 groups)')):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out): rc = gpuprof.main([str(p)] + args)

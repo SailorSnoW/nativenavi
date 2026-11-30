@@ -182,10 +182,11 @@ static int barrier_game(void) {
 void mtl_barrier_stats(uint64_t *skip, uint64_t *full) { *skip = g_bar_skip; *full = g_bar_full; }
 uint64_t mtl_cut_count(void);
 // DM_NVN_GPUPROF: relaxed timestamps at each encoder's start and end, so nothing is serialized beyond the replay's own barriers. dm/tools/gpuprof.py sums the lines by pass shape.
+// Four slots an encoder: start, end, and for a render pass its vertex stage's end and its fragment stage's start (a tile-based GPU runs a pass's two stages apart).
 enum { GP_MAX = 4096 };   // the largest timestamp heap Metal makes
 typedef struct { char kind; uint16_t w, h; uint8_t nc, depth, loads; uint32_t draws, seg; uint64_t pass; uint32_t ld_kb, st_kb; uint16_t cfmt, dfmt; } gp_lab;
 static id<MTL4CounterHeap> g_gp_heap;
-static gp_lab g_gp_lab[GP_MAX / 2];
+static gp_lab g_gp_lab[GP_MAX / 4];
 static int g_gp_n, g_gp_state, g_gp_cur = -1;
 static long g_gp_f0 = -2, g_gp_f1, g_gp_every;
 static uint64_t g_gp_frame;
@@ -253,7 +254,7 @@ static void gp_begin(id e, char kind, MTL4RenderPassDescriptor *d) {
         g_gp_frame = atomic_load(&g_cur_frame);
         [g_gp_heap invalidateCounterRange:NSMakeRange(0, GP_MAX)];
     }
-    if (2 * g_gp_n + 2 > GP_MAX) return;
+    if (4 * g_gp_n + 4 > GP_MAX) return;
     gp_lab l = {kind, 0, 0, 0, 0, 0, kind == 'R' ? (uint32_t)g_stat_draw : g_gp_copies, g_seg, g_stat_pass, 0, 0, 0, 0};
     if (kind != 'R') { l.w = (uint16_t)g_gp_disp; l.h = (uint16_t)g_gp_ubd; l.ld_kb = (uint32_t)g_gp_bar; }
     if (d) {
@@ -274,8 +275,11 @@ static void gp_begin(id e, char kind, MTL4RenderPassDescriptor *d) {
         }
     }
     g_gp_lab[g_gp_n] = l; g_gp_cur = g_gp_n; g_gp_e = (__bridge const void *)e;
-    if (kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_gp_heap atIndex:2 * g_gp_n];
-    else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_gp_heap atIndex:2 * g_gp_n];
+    if (kind == 'R') {
+        [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_gp_heap atIndex:4 * g_gp_n];
+        [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_gp_heap atIndex:4 * g_gp_n + 3];
+    }
+    else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_gp_heap atIndex:4 * g_gp_n];
     g_gp_n++;
 }
 static void gp_end(id e) {
@@ -292,11 +296,14 @@ static void gp_end(id e) {
         g_gp_lab[k].h = (uint16_t)(g_gp_ubd - g_gp_lab[k].h);
         g_gp_lab[k].ld_kb = g_gp_bar - g_gp_lab[k].ld_kb;
     }
-    if (g_gp_lab[k].kind == 'R') [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_gp_heap atIndex:2 * k + 1];
-    else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_gp_heap atIndex:2 * k + 1];
+    if (g_gp_lab[k].kind == 'R') {
+        [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageVertex intoHeap:g_gp_heap atIndex:4 * k + 2];
+        [(id<MTL4RenderCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed afterStage:MTLRenderStageFragment intoHeap:g_gp_heap atIndex:4 * k + 1];
+    }
+    else [(id<MTL4ComputeCommandEncoder>)e writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed intoHeap:g_gp_heap atIndex:4 * k + 1];
 }
 static void gp_report(int n, gp_lab *lab, uint64_t frame) {
-    NSData *r = [g_gp_heap resolveCounterRange:NSMakeRange(0, 2 * n)];
+    NSData *r = [g_gp_heap resolveCounterRange:NSMakeRange(0, 4 * n)];
     const uint64_t *t = r.bytes;
     if (!t) {
         free(lab);
@@ -307,7 +314,7 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {
     uint64_t t0 = 0, t1 = 0, ld = 0, st = 0;
     int np = 0;
     for (int i = 0; i < n; i++) {
-        uint64_t a = t[2 * i], b = t[2 * i + 1];
+        uint64_t a = t[4 * i], b = t[4 * i + 1], ve = t[4 * i + 2], fb = t[4 * i + 3];
         if (!a || !b || b < a) continue;
         double us = (b - a) * tick_ns / 1e3;
         const gp_lab *l = &lab[i];
@@ -316,7 +323,7 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {
         if (b > t1) t1 = b;
         if (l->kind == 'R') {
             np++; ld += l->ld_kb; st += l->st_kb;
-            MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u load %u KB store %u KB fmt %u/%u", (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, (a - t[0]) * tick_ns / 1e3, l->seg, l->ld_kb, l->st_kb, l->cfmt, l->dfmt);
+            MLOG("[gpuprof] F%llu %4d %8.1f us render pass %llu %ux%u colors %u depth %u loads %u draws %u start %+.1f seg %u load %u KB store %u KB fmt %u/%u vertex %.1f us fragment %.1f us", (unsigned long long)frame, i, us, (unsigned long long)l->pass, l->w, l->h, l->nc, l->depth, l->loads, l->draws, (a - t[0]) * tick_ns / 1e3, l->seg, l->ld_kb, l->st_kb, l->cfmt, l->dfmt, ve >= a ? (ve - a) * tick_ns / 1e3 : -1.0, fb && b >= fb ? (b - fb) * tick_ns / 1e3 : -1.0);
         }
         else MLOG("[gpuprof] F%llu %4d %8.1f us compute / copy after pass %llu start %+.1f seg %u copies %u (uniform updates %u) dispatches %u barriers %u", (unsigned long long)frame, i, us, (unsigned long long)l->pass, (a - t[0]) * tick_ns / 1e3, l->seg, l->draws, l->h, l->w, l->ld_kb);
     }
