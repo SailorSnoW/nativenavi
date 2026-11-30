@@ -42,12 +42,18 @@ static int checks, failed;
 }
 @end
 // A draw pass answers only the render encoder's timestamp selector, an upload encoder only the compute one: a stamp sent to the wrong kind throws, as Metal 4's encoders do.
-@interface ProfileRender : NSObject
-@property int stamps; @property NSUInteger last;
+@interface ProfileRender : NSObject { @public NSUInteger slot[8]; MTLRenderStages stage[8]; }
+@property int stamps;
 @end
 @implementation ProfileRender
-- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)g afterStage:(MTLRenderStages)s intoHeap:(id)h atIndex:(NSUInteger)i { (void)g; (void)s; (void)h; _stamps++; _last = i; }
+- (void)writeTimestampWithGranularity:(MTL4TimestampGranularity)g afterStage:(MTLRenderStages)s intoHeap:(id)h atIndex:(NSUInteger)i {
+    (void)g; (void)h; if (_stamps < 8) { slot[_stamps] = i; stage[_stamps] = s; } _stamps++;
+}
 @end
+static MTLRenderStages stage_at(ProfileRender *p, NSUInteger i) {
+    for (int n = 0; n < p.stamps && n < 8; n++) if (p->slot[n] == i) return p->stage[n];
+    return 0;
+}
 @interface ProfileCompute : NSObject
 @property int stamps;
 @end
@@ -81,9 +87,10 @@ int main(void) { @autoreleasepool {
     // An upload flush ending its own encoder inside a profiled draw pass leaves the pass's label alone; the pass's own end still stamps it.
     ProfileRender *pass = [ProfileRender new]; ProfileCompute *upload = [ProfileCompute new];
     atomic_store(&g_cur_frame, 7); gp_begin(nil, 'C', nil); CHECK(g_gp_state == 0, "the frame after a report reopens the heap");
-    atomic_store(&g_cur_frame, 10); gp_begin(pass, 'R', nil); int k = g_gp_cur;
+    atomic_store(&g_cur_frame, 10); gp_begin(pass, 'R', nil); int k = g_gp_cur; NSUInteger s0 = 4 * (NSUInteger)k;
+    CHECK(pass.stamps == 2 && stage_at(pass, s0) == MTLRenderStageVertex && stage_at(pass, s0 + 3) == MTLRenderStageFragment, "a pass's start stamps its vertex and fragment stages' starts");
     @try { gp_end(upload); } @catch (NSException *x) { CHECK(0, "another queue's encoder got the open pass's timestamp"); }
     CHECK(upload.stamps == 0 && g_gp_cur == k, "another queue's encoder does not close the open pass");
-    gp_end(pass); CHECK(pass.stamps == 2 && pass.last == 2 * (NSUInteger)k + 1 && g_gp_cur < 0, "the pass's own end writes its end stamp");
+    gp_end(pass); CHECK(pass.stamps == 4 && stage_at(pass, s0 + 1) == MTLRenderStageFragment && stage_at(pass, s0 + 2) == MTLRenderStageVertex && g_gp_cur < 0, "the pass's own end writes its end and vertex-end stamps");
     printf("t_gpuprof: %d checks, %d failed\n", checks, failed); return failed != 0;
 } }
