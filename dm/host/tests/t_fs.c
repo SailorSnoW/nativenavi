@@ -467,6 +467,38 @@ int main(void) {
         t_guest_sym = NULL;
     }
 
+    printf("⑨ a second process on the same save quits before it touches it (<DM_SAVE>.lock); the first keeps its work directory\n");
+    {   char lock[1200], other[1200], wa[1300], tmp[1200]; int st = 0; pid_t pid;
+        snprintf(lock, sizeof lock, "%s.lock", save); snprintf(other, sizeof other, "%s/other", root); snprintf(wa, sizeof wa, "%s/a", work); snprintf(tmp, sizeof tmp, "%s/temp9", root);
+        g_nmnt = 0;
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK && !g_mnt[0].ro && !access(lock, F_OK), "the mount takes %s", lock);
+        CHECK(write_save("save:/a", "mine") == RES_OK && same(wa, "mine"), "an uncommitted write in this process's work directory");
+        fflush(NULL); pid = fork();
+        if (!pid) { g_nmnt = 0; h_fs_MountSave("save", k_user1); _exit(0); }   // a fork keeps the parent's tables, as a second host would not: the lock alone refuses it
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == EX_TEMPFAIL, "a second process mounting the same save exits with %d before the mount (status %#x)", EX_TEMPFAIL, st);
+        snprintf(p, sizeof p, "%s.new", save);
+        CHECK(same(wa, "mine") && access(p, F_OK), "the first's work directory is as it left it (a = mine) and no .new appeared");
+        snprintf(p, sizeof p, "%s/a", save); CHECK(h_fs_Commit("save") == RES_OK && same(p, "mine"), "the first's commit goes through");
+        mkdir(tmp, 0755); setenv("DM_TEMP", tmp, 1); dm_fs_reset(); unsetenv("DM_TEMP");
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK, "after a reset (⌘R) this process mounts its save again through the lock it holds");
+        fflush(NULL); pid = fork();
+        if (!pid) { g_nmnt = 0; h_fs_MountSave("save", k_user1); _exit(0); }
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == EX_TEMPFAIL, "the lock is still held after the reset");
+        mkdir(other, 0755);
+        fflush(NULL); pid = fork();
+        if (!pid) { setenv("DM_SAVE", other, 1); g_nmnt = 0; _exit(h_fs_MountSave("save", k_user1) == RES_OK ? 0 : 1); }
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a second process on another save mounts it");
+        fflush(NULL); pid = fork();
+        if (!pid) { setenv("DM_SAVE", other, 1); g_nmnt = 0; if (h_fs_MountSave("save", k_user1) == RES_OK) raise(SIGKILL); _exit(1); }
+        waitpid(pid, &st, 0);
+        setenv("DM_SAVE", other, 1); g_nmnt = 0;
+        CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && h_fs_MountSave("save", k_user1) == RES_OK, "a lock goes with its killed process: this one mounts that save after it");
+        setenv("DM_SAVE", save, 1);
+    }
+
     t_rmtree(root);
     printf("== %d checks, %d failed ==\n", checks, fails);
     return fails != 0;

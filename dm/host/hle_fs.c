@@ -7,7 +7,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sysexits.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -666,13 +668,46 @@ static int user_save_dir(char *dd, size_t cap, const char *save, int user) {
     }
     return 0;
 }
+// <DM_SAVE>.lock: a second host on this save would delete the work directory at its mount and race the commits on .new
+// (docs/reference/services.md#two-hosts-on-one-save). Taken at the first mount and held to the process's end: a reset mounts again in this
+// process, the reset's relaunch closes it at its exec (O_CLOEXEC). One store a process: DM_SAVE changes only in the unit tests.
+static pthread_mutex_t g_save_lock_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_save_lock_fd = -1;
+static pid_t g_save_lock_pid;
+static struct stat g_save_lock_st;
+// 1: another process holds it. 0: this one does, or it cannot be taken (a red line; the save mounts as it did before the lock)
+static int save_lock(const char *base) {
+    char lp[1100]; snprintf(lp, sizeof lp, "%s.lock", base);
+    pthread_mutex_lock(&g_save_lock_mu);
+    if (g_save_lock_fd >= 0 && g_save_lock_pid != getpid()) { close(g_save_lock_fd); g_save_lock_fd = -1; }   // a fork's copy: the lock stays the parent's
+    int busy = 0, fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) LOG("[RED] fs save lock %s cannot be opened (errno=%d): the save is mounted without it", lp, errno);
+    else if (g_save_lock_fd >= 0 && st.st_dev == g_save_lock_st.st_dev && st.st_ino == g_save_lock_st.st_ino) {}   // held: flock is per open file description, a second one would be refused
+    else if (flock(fd, LOCK_EX | LOCK_NB)) {
+        if (errno == EWOULDBLOCK) busy = 1;
+        else LOG("[RED] fs save lock %s cannot be taken (errno=%d): the save is mounted without it", lp, errno);
+    } else {
+        if (g_save_lock_fd >= 0) close(g_save_lock_fd);
+        g_save_lock_fd = fd; g_save_lock_pid = getpid(); g_save_lock_st = st; fd = -1;
+    }
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&g_save_lock_mu);
+    return busy;
+}
 HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; each registered account has its own host save transaction", Result, h_fs_MountSave, const char *name, const void *uid) { dm_thread_service_request();
     int user = dm_account_user(uid);   // an unknown UID never falls back to user 1
     if (user < 0) return 0x7d402u;
     // No default: runs use a fresh copy of save_ref.
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
-    char dd[1024]; if (user_save_dir(dd, sizeof dd, d, user)) return RES_FAIL;
+    char dd[1024], base[1024]; if (user_save_dir(dd, sizeof dd, d, user) || user_save_dir(base, sizeof base, d, 0)) return RES_FAIL;
+    // The game drops MountSaveData's result and would play on with no save: quit before touching it. _exit: atexit would empty the temporary
+    // storage, which the other copy may share
+    if (save_lock(base)) {
+        LOG("[RED] fs mount save data %s: another process holds %s.lock: another copy of the game is playing on this save. This one quits without touching it (exit code %d)", name, base, EX_TEMPFAIL);
+        _exit(EX_TEMPFAIL);
+    }
     return mount_ex(name, dd, 0, 1);
 }
 static _Atomic uint64_t g_save_commits;

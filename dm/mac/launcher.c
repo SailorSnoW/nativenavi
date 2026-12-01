@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sysexits.h>
 #include <unistd.h>
 #include "romfs_image.h"
 
@@ -230,5 +231,7 @@ int main(int argc, char **argv) {
     while (waitpid(g_child, &status, 0) < 0) if (errno != EINTR) return 1;
     if (WIFSIGNALED(status)) { fprintf(stderr, "launcher: the host stopped on signal %d\n", WTERMSIG(status)); return 128 + WTERMSIG(status); }
     fprintf(stderr, "launcher: the host exited with %d\n", WEXITSTATUS(status));
+    if (WEXITSTATUS(status) == EX_TEMPFAIL)   // the host found the save's lock held (hle_fs.c)
+        alert(name, "Another copy of the game is playing on this save. Quit it, then start the game again: this copy has stopped without touching the save, so that neither overwrites the other's progress.");
     return WEXITSTATUS(status);
 }
