@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A repeatable benchmark of the game in the Mac host along a route of dm/games/<id>/bench.tsv (docs/development.md#a-benchmark-on-the-mac).
 # Usage: python3 scripts/bench.py <id>_build folder [--route NAME] [--save DIR] [--variant 'label:KEY=VALUE,…'] [--runs N] [--fps N] [--env KEY=VALUE] [--headless] [--out DIR]
-#   Exit code 0 when every run gave frames, 1 otherwise, 130 when interrupted, 143 on SIGTERM (either way the host is stopped and --lock released first).
+#   Exit code 0 when every run gave frames and its host stayed up until the run ended, 1 otherwise, 130 when interrupted, 143 on SIGTERM (either way the host is stopped and --lock released first).
 #   Compare variants of one invocation, not invocations: load on the Mac moves the numbers.
 import argparse, contextlib, datetime, json, math, os, re, shutil, signal, statistics, subprocess, sys, threading, time
 from typing import NoReturn
@@ -12,6 +12,7 @@ sys.path.insert(0, str(REPO / 'dm/tools'))
 import romfs as rfs
 
 HOST_GRACE = 5.0   # seconds between the host's SIGTERM and its SIGKILL
+EXIT_TAIL = 2.0    # seconds the host runs after a timed window, for the screenshot after it
 
 
 class Stopped(BaseException):   # main's SIGTERM: not an Exception, so it unwinds through run_one's finally
@@ -175,7 +176,7 @@ def run_one(a, gid, build, var, route, out, lock):
         if k not in ('host', 'msl', 'shmap', 'patched', 'pso'): env[k] = v
     (out / 'ctl').write_text('')
     by_frame = route.get('frames', False)
-    end = route['from'] + route['secs'] + 2
+    end = route['from'] + route['secs'] + EXIT_TAIL
     # a capture can stall a frame: the default shot is after the window
     shots = sorted(a.shots) if a.shots else [route['from'] + route['secs'] + (20 if by_frame else 0.5)]
     if by_frame:
@@ -183,6 +184,7 @@ def run_one(a, gid, build, var, route, out, lock):
         last_shot, end_frame, shots = int(shots[-1]), int(max(shots[-1], route['from'] + route['secs'])), []
         end = getattr(a, 'timeout', None) or 600
     p = None
+    host_exit: int | None = None
     with hold_lock(lock):
         try:
             with open(out / 'log.txt', 'w') as log, _defer_stops():
@@ -195,7 +197,9 @@ def run_one(a, gid, build, var, route, out, lock):
                     with open(out / 'ctl', 'a') as c: c.write(f'shot {out}/shot_{int(shots.pop(0))}s.png\n')
                 time.sleep(0.2)
         finally:
-            stop_host(p)
+            if p is not None:
+                host_exit = p.poll()   # None when this script stops the host; its status when it ended on its own first
+                stop_host(p)
     budget = 1000.0 / (a.fps or 60)
     s = {'frames': 0}
     if (out / 'frames.tsv').is_file():
@@ -210,6 +214,7 @@ def run_one(a, gid, build, var, route, out, lock):
     m = re.findall(r'frame step: game time [\d.]+ s in [\d.]+ s \(([\d.]+) of real time\)', log_text)
     if m: s['game_speed'] = float(m[-1])
     s['red_lines'] = sum(1 for ln in log_text.splitlines() if '[RED]' in ln)
+    if host_exit is not None: s['host_exit'] = host_exit   # kept in results.json, left out of the medians (run_ok)
     return s
 
 
@@ -285,11 +290,16 @@ def wait_lock(lock, owner=''):   # taken atomically; a stale one is removed
         if not _drop_stale(lock): time.sleep(2)
 
 
+def run_ok(r):
+    """Frames, from a host that stayed up until this script stopped it: what the medians and exit status 0 count"""
+    return bool(r.get('frames')) and r.get('host_exit') is None
+
+
 def table(results, keys):
     head = ['variant', 'runs'] + keys
     rows = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
     for label, rs in results.items():
-        ok = [r for r in rs if r.get('frames')]
+        ok = [r for r in rs if run_ok(r)]
         def cell(k):
             values = [r[k] for r in ok if r.get(k) is not None]
             if not values: return '–'
@@ -359,11 +369,14 @@ def run_benchmark():
             d = out / f'{label}-{i + 1}'
             s = run_one(a, gid, build, var, route, d, lock); results[label].append(s)
             sub_note = f', submission {s["sub_cpu_p50"]} ms ({s["sub_us_draw"]} us a draw)' if s.get('sub_us_draw') is not None else ''
-            print(f'  {label} run {i + 1}: ' + (f'{s["fps"]} fps, frame p50 {s["frame_p50"]} / p99 {s["frame_p99"]} / max {s["frame_max"]} ms, GPU p50 {s["gpu_p50"]} / mean {s.get("gpu_mean")} ms, span p50 {s.get("span_p50")} ms{sub_note}' if s.get('frames') else f'no frames (see {d / "log.txt"})'), flush=True)
+            if s.get('host_exit') is not None: line = f'host exited early with {s["host_exit"]} (see {d / "log.txt"})'
+            elif s.get('frames'): line = f'{s["fps"]} fps, frame p50 {s["frame_p50"]} / p99 {s["frame_p99"]} / max {s["frame_max"]} ms, GPU p50 {s["gpu_p50"]} / mean {s.get("gpu_mean")} ms, span p50 {s.get("span_p50")} ms{sub_note}'
+            else: line = f'no frames (see {d / "log.txt"})'
+            print(f'  {label} run {i + 1}: {line}', flush=True)
     keys = ['fps', 'frame_p50', 'frame_p95', 'frame_p99', 'frame_max', 'frame_mean', 'shown_p99', 'shown_max', 'dropped', 'over_budget', 'gpu_p50', 'gpu_p95', 'gpu_mean', 'span_p50',
             'sub_cpu_mean', 'passes', 'draws']
     sub_keys = ['draws_p50', 'sub_cpu_p50', 'sub_us_draw', 'sub_minstr_p50', 'sub_kinstr_draw']
-    if any(r.get(k) is not None for rs_ in results.values() for r in rs_ for k in sub_keys): keys += sub_keys
+    if any(r.get(k) is not None for rs_ in results.values() for r in rs_ if run_ok(r) for k in sub_keys): keys += sub_keys
     keys += ['game_speed', 'red_lines']
     md = (f'{gid}, route `{a.route}` ({route["about"]}), window {route["secs"]:g} {unit}, fps target {a.fps or "profile"}; '
           f'medians over runs (range); times in ms; over_budget = frames longer than 1.5 frame times\n\n' + table(results, keys) + '\n')
@@ -371,7 +384,7 @@ def run_benchmark():
     options = {k: v for k, v in vars(a).items() if k not in ('build', 'save')}
     (out / 'results.json').write_text(json.dumps({'game': gid, 'route': a.route, **options, 'save': str(a.save), 'variants': variants, 'results': results}, indent=1, default=str))
     print('\n' + md)
-    sys.exit(0 if all(r.get('frames') for rs_ in results.values() for r in rs_) else 1)
+    sys.exit(0 if all(run_ok(r) for rs_ in results.values() for r in rs_) else 1)
 
 
 if __name__ == '__main__':
