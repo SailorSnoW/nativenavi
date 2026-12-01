@@ -52,7 +52,10 @@ static int pack(NSString *folder, NSArray<NSData *> *bytes) {
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
     for (NSUInteger i = 0; i < bytes.count; i++) [bytes[i] writeToFile:[folder stringByAppendingFormat:@"/lib%lu.metallib", (unsigned long)i] atomically:YES];
     NSString *packer = [[@(__FILE__) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"../../tools/shader_lib.py"];
-    return !system([NSString stringWithFormat:@"python3 '%@' pack '%@'", packer, folder].UTF8String) && ![NSFileManager.defaultManager fileExistsAtPath:folder];
+    NSTask *t = [NSTask new]; t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"]; t.arguments = @[@"python3", packer, @"pack", folder];
+    if (![t launchAndReturnError:nil]) return 0;
+    [t waitUntilExit];
+    return t.terminationStatus == 0 && ![NSFileManager.defaultManager fileExistsAtPath:folder];
 }
 // A new image: the next library read opens it and tries the whole mapping again
 static void image_forget(void) {
@@ -66,6 +69,7 @@ int main(void) { @autoreleasepool {
     NSString *lib0 = [folder stringByAppendingPathComponent:@"lib0.metallib"], *lib1 = [folder stringByAppendingPathComponent:@"lib1.metallib"];
     NSString *image = [folder stringByAppendingString:@".img"];
     NSMutableData *b0 = [NSMutableData dataWithLength:65537], *b1 = [NSMutableData dataWithLength:65537];   // the second one at an offset no page starts at
+    if (!b0 || !b1) return 2;
     for (NSUInteger i = 0; i < b0.length; i++) { ((uint8_t *)b0.mutableBytes)[i] = (uint8_t)(i * 17); ((uint8_t *)b1.mutableBytes)[i] = (uint8_t)(i * 31 + 7); }
     LibraryDevice *dev = [LibraryDevice new]; g_dev = (id)dev;
     g_msl_dir = folder;
@@ -76,6 +80,7 @@ int main(void) { @autoreleasepool {
     @autoreleasepool { for (int i = 0; i < 32; i++) {
         id l0 = lib_from_file(lib0, NULL), l1 = lib_from_file(lib1, NULL);
         CHECK(l0 && l1, "a library of the image loads");
+        if (!l0 || !l1) continue;
         CHECK([objc_getAssociatedObject(l0, &g_lib_tag) isEqual:lib_digest(b0.bytes, b0.length)] && [objc_getAssociatedObject(l1, &g_lib_tag) isEqual:lib_digest(b1.bytes, b1.length)],
               "a slice keeps its library's content digest");
     } }
