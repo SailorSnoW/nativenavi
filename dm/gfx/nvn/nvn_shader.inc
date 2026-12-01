@@ -287,6 +287,37 @@ static NSString *lib_digest(const void *p, size_t n) {
     char hex[33]; for (int i = 0; i < 16; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
     return @(hex);
 }
+// The image mapped whole, once, at the first library read from it: each library is a slice of that one mapping instead of a mapping of its own, which Metal kept while
+// the library's functions lived. A slice retains the whole data and the image's is kept for the run, so the mapping outlives every library made from it.
+// 0: not tried; 1: mapped; 2: not (the entries are mapped one by one)
+static _Atomic int g_msl_img_whole;
+static const uint8_t *g_msl_img_base;
+static size_t g_msl_img_len;
+static dispatch_data_t g_msl_img_data;
+static int msl_image_whole(const romfs_img *img) {
+    int st = atomic_load_explicit(&g_msl_img_whole, memory_order_acquire);
+    if (st) return st;
+    pthread_mutex_lock(&g_msl_img_lock);
+    st = atomic_load_explicit(&g_msl_img_whole, memory_order_relaxed);
+    struct stat fst;
+    if (!st && !fstat(img->fd, &fst) && fst.st_size > 0 && (uint64_t)fst.st_size <= SIZE_MAX) {
+        size_t len = (size_t)fst.st_size;
+        void *p = mmap(NULL, len, PROT_READ, MAP_SHARED, img->fd, 0);
+        dispatch_data_t d = p != MAP_FAILED ? dispatch_data_create(p, len, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ munmap(p, len); }) : nil;
+        if (d) {
+            g_msl_img_base = p; g_msl_img_len = len; g_msl_img_data = d; st = 1;
+            MLOG("shader library image: mapped whole (%.1f MiB), its libraries are slices of it", len / 1048576.0);
+        } else {
+            int e = errno;
+            if (p != MAP_FAILED) munmap(p, len);
+            MLOG("shader library image: not mapped whole (%.1f MiB, errno %d): its libraries are mapped one by one", len / 1048576.0, e);
+        }
+    }
+    if (!st) st = 2;
+    atomic_store_explicit(&g_msl_img_whole, st, memory_order_release);
+    pthread_mutex_unlock(&g_msl_img_lock);
+    return st;
+}
 // Mapped and closed at once: newLibraryWithURL keeps its file open for the library's life, and a run holds more libraries than the soft limit of 256 descriptors.
 static id<MTLLibrary> lib_from_file(NSString *path, NSError **err) {
     int fd = open(path.fileSystemRepresentation, O_RDONLY); struct stat st;
@@ -295,6 +326,10 @@ static id<MTLLibrary> lib_from_file(NSString *path, NSError **err) {
         romfs_img *img;
         const img_ent *x = msl_image_file(path, &img);
         msl_map f;
+        if (x && x->b && msl_image_whole(img) == 1 && x->a <= g_msl_img_len && x->b <= g_msl_img_len - x->a) {
+            dispatch_data_t d = dispatch_data_create_subrange(g_msl_img_data, (size_t)x->a, (size_t)x->b);
+            if (d) return lib_tag([g_dev newLibraryWithData:d error:err], lib_digest(g_msl_img_base + x->a, (size_t)x->b));
+        }
         if (x && msl_image_map(img, x, &f)) {
             void *base = f.base; size_t base_len = f.base_len;
             dispatch_data_t d = dispatch_data_create(f.data, f.size, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ munmap(base, base_len); });

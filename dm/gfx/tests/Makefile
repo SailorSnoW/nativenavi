@@ -540,6 +540,8 @@ check_t_pso_demand_record: t_pso_demand_record
 	MTL_DEBUG_LAYER=1 ./t_pso_demand_record
 	MTL_DEBUG_LAYER=1 ./t_pso_demand_record --off
 	MTL_DEBUG_LAYER=1 ./t_pso_demand_record --cap
+t_library_data: t_library_data.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_library_data.m $(MTL_T_OBJ) $(FW)
 t_shmap_warm: t_shmap_warm.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_shmap_warm.m $(MTL_T_OBJ) $(FW)
 t_tile_small: t_tile_small.m $(MTL_T_DEP)
