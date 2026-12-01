@@ -136,6 +136,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 ## Translation
 
+### Branch elimination keeps a branch whose target merges different values
+
+- **Symptom:** with `XLATE_DEBUG=0` (or comment-free IR), a conditional branch that skips an assignment whose copy folds into a target phi (for example `@!P0 SYNC; MOV32I R0, 1.0; SYNC` inside an `SSY` / `SYNC` region) is dropped, so every thread takes the skipped assignment and the predicate's comparison becomes dead code. Debug mode, which the chain translates with (`dmsh_chain.options`), keeps the branch: each instruction's `CommentNode` keeps its block from looking like a lone branch.
+- **Cause:** `BranchElimination` removed a conditional branch whenever `Next(block)` (skipping empty blocks) reached an unconditional branch to the same target, ignoring the target's `PhiNode`s. In Ryujinx's SSA form, `Ssa.InsertPhi` records each source under its defining dominator block and `PhiFunctions.Remove` later appends a copy to every phi source block. Without the branch, execution falls through `block.Next .. nextBlock`, so a phi copy on that path runs unconditionally and overwrites the value of the direct edge `block -> target`.
+- **Fix:** `BranchElimination.SamePhiSources` checks each block on the skipped path against each `PhiNode` of the target; when one is a phi source, it resolves `block`'s incoming operand along its `ImmediateDominator` chain (as `Ssa.FindDefinition` does) and keeps the branch unless `Utils.IsSameOperand` holds. No translation of this game changes (see Check).
+- **Check:** `DMSH_TEST_XLATE=dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate python3 dm/gfx/tests/test_dmsh_maxwell_branch_phi.py`: three synthetic Maxwell compute programs (a definition in the branching block, one in a dominator, an empty block between that `Next` skips), in normal and debug modes; the three normal-mode cases fail with the translator before the fix. On the game's 42,816 shaders of 1.0.0 (first translation pass of `dmsh_build.py`'s jobs, debug on), the translator before and after the fix write the same SPIR-V and reflection, byte for byte.
+- **Found on:** synthetic Maxwell compute programs (upstream nxnative b1c87155).
+
 ### Optimized shader calls and memory snapshots
 
 - **Symptom:** with shader job `debug = false`, SPIR-V generation throws `GetLocalPointer` / `KeyNotFoundException` or casts an `AstOperation` to an `AstOperand`. Other inputs compile but read a call's output before calling it, lose an unused-return call's side effects, or read local memory after an intervening store instead of preserving its earlier value.

@@ -1,5 +1,5 @@
 # Translation chain tool fingerprints (written by tool_lock.py --update-lock; regenerate after changing tools and commit it)
-dmsh_xlate	42637b2022c06c48
-xlate_source	a6e5c78e5f22cbbb
+dmsh_xlate	d1d459b5ba784732
+xlate_source	2ce6448059955302
 spirv-cross	76fd1e6829745948
 metal_macosx	Apple metal version 32023.922 (metalfe-32023.922.4)
