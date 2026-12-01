@@ -902,7 +902,137 @@ f765fbbd8259	2026-11-30	skip	-	game: run Overcooked! Special Edition at 60 fps	a
 f98b67038f42	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
 faadc6886691	2026-11-30	skip	-	game: add Overcooked! 2 support	another game's port or profile; no shared code this fork keeps
 fde1272eedc7	2026-11-30	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+0364916227f1	2026-12-01	skip	-	game: port Grand Theft Auto San Andreas 1.0.8	another game's profile only
+05eab4bb9149	2026-12-01	skip	-	host/tests: remove save-sync fixtures without a shell	t_save_sync.c removed
+07ff809071af	2026-12-01	skip	-	games: target 60 fps in SONIC X SHADOW GENERATIONS	fps_target.py removed
+08b2819f82d2	2026-12-01	no-op	-	gfx/nvn: wait for in-flight deferred drains and fix sparse tile test race	defer_settle already waits for the serial queues that drain; the 3D sparse test needs 6cba6201 (skipped)
+0d0f4b12ca56	2026-12-01	skip	-	game: port Rune Factory 3 Special 1.0.4	another game's profile only
+0e78241737df	2026-12-01	skip	-	tools/build: retire cached aoc outputs when source DLC is removed	the game has no DLC in its NUPs; no aoc outputs here
+0f65c9d0759c	2026-12-01	skip	-	host/vi: add Switch 2 docked TV resolution setting (DM_DISPLAY_RES)	the vi take-overs it answers were removed (6ddc6dc, not imported by the game); its 2160 tier renders above native
+10ad9df3b902	2026-12-01	skip	-	game: The Sokoban 1.0.0 boots and plays	another game's profile only
+13f6e12e8a06	2026-12-01	no-op	-	game: port Sonic Racing: CrossWorlds 1.41	rewriter.md entries absent (their code skipped); tex_dyn_slots not set by the game
+145a51ae509d	2026-12-01	skip	-	host/hid: fix sideways Joy-Con controls for Super Mario Party	builds on 4381b10c (single_joy_fold, not here); the game never asks for a single Joy-Con
+14b496e5e16b	2026-12-01	skip	-	tools/prewarm: import inbox seed lists	no Ocarina of Time seed rows
+1ca449bc9659	2026-12-01	skip	-	games: port CAPCOM FIGHTING COLLECTION	another game's profile only
+1cbaec1a1a45	2026-12-01	skip	-	gfx/gl: flush deferred clear before deleting framebuffer	OpenGL only
 1dae211a99e0	2026-12-01	ported	41b1ce0	host/audio: make AudioOutputUnitStop asynchronous on a worker	AudioOutputUnitStop on a worker off g_aos_lock; e30aca5e's conditions left out
+21d49e2dfcad	2026-12-01	skip	-	game: port Shovel Knight Dig 2.0.3	another game's profile only
+236f12c83a7e	2026-12-01	ported	023d88d	tools/prewarm: import inbox seed lists	17 new Ocarina of Time seed rows (with 3a9cfbde's 4: 21, 20 carried to 1.0.0)
+25322e1156a9	2026-12-01	skip	-	packing/unityfs: read prefixed UnityFS shader bundles	UnityFS reader removed
+2649ebf8a908	2026-12-01	ported	f9a69f9	tools/build: stamp RomFS format checks with full file identity atomically	RomFS format stamp keyed on file_identity, written atomically
+26c4514e2422	2026-12-01	partial	2d50dcf	nvn/shaders: map packed shader library image once and slice it	one mapping of the library image, sliced; no copy modes, no iOS VM reserve check
+26d1d9fd482f	2026-12-01	partial	15c9c6e	host/fs: prevent competing save writers with OS store lock	lock in MountSaveData only; the game drops its result, so a second host quits with 75 and the launcher alerts; save_sync, device and read-only mounts gone
+26e7a282e062	2026-12-01	skip	-	game: target 60 fps in Subnautica	another game's profile only
+2727c6f40aa8	2026-12-01	no-op	-	ci/tests: restore the host, shader and lint checks	prog_t has no padding and no descriptor cache here; dm_sdk_modules absent; parent-texture loops already safe
+2863bbd9d91a	2026-12-01	skip	-	host/net: store EventFd in network mode's socket table	network mode follow-up
+28a6459a8233	2026-12-01	skip	-	gfx/vk: convert D24 depth in buffer-image transfers	Vulkan only
+29a6e9e0766a	2026-12-01	skip	-	game: port Sonic Frontiers 1.4.1	another game's profile only
+2a8ad34698ec	2026-12-01	ported	f54065a	host/fs: cap repeated read-only mount write logs	read-only mount write logs capped at 8 a site
+2b67b381940b	2026-12-01	skip	-	game: port GRIME 1.3.9	another game's profile only
+2bd902bfaec5	2026-12-01	skip	-	game: LEGO MARVEL Super Heroes 1.0.1 port	another game's profile only
 2c70d9d3860e	2026-12-01	skip	-	packing/nro: default nro_optional to empty in capture_nro	build_ipa_from_nsp.py removed
+2c9db250736f	2026-12-01	skip	-	game: port PARANORMASIGHT: The Seven Mysteries of Honjo	UnityFS entry link; Unity reader removed
+3561022cc010	2026-12-01	skip	-	game: LEGO MARVEL Super Heroes at 60 fps	another game's profile only
+38f913d44867	2026-12-01	skip	-	game: Capcom Arcade Stadium port	another game's profile only
+3a9cfbde9113	2026-12-01	ported	023d88d	tools/prewarm: import inbox seed lists	4 new Ocarina of Time seed rows
+3d10586553dc	2026-12-01	skip	-	rewriter: enable the native 60 fps target in Sonic Frontiers	fps_target.py and hle_fpslock.c removed
+3d2cc32c1ff4	2026-12-01	skip	-	game: port Tetris Forever 1.0.7	another game's profile only
+3ea5059d63a6	2026-12-01	skip	-	nvn/keysnap: read the header before the snapshot bytes	follow-up of 91cddb42 (skipped)
+4448a49e10ce	2026-12-01	no-op	-	rewriter/totk: locate 1.4.x frame-step sites structurally and clear empty state pages	the game's frame-step rules are fingerprints, not anchored; its stub always writes its site
+457630720f67	2026-12-01	skip	-	tools/romfs: avoid buffered over-reads in RomFS header scans	the scans it fixes are in profile_guess.py (removed); the clamp only matters for buffering=0, unused here
+45ff1209c69d	2026-12-01	ported	66ab4f5	nvn/uniform: close completion and copy-thread races in uniform shadows	g_done read once before the copy; ub_padded waits for the copy thread
+46cb1d3ae54d	2026-12-01	skip	-	games: port CAPCOM BEAT 'EM UP BUNDLE	another game's profile only
+4ad8e52ddc49	2026-12-01	skip	-	ios/pack_ipa: close old IPA before replace and skip index without APFS	iOS only
+4bc1562591b9	2026-12-01	ported	490a6d3	tools/bench: exclude runs whose host exits before the route ends	early-exit runs left out of the medians
+50207da7b8e9	2026-12-01	skip	-	game: port Tactics Ogre: Reborn 1.0.6	another game's split reader
+569b5e48dfa1	2026-12-01	skip	-	tools/yaz0: fix lint for dynamic test state	lint follow-up of f316f3a2 (skipped); test_split_yaz0.py not here
+5727e09bcb7c	2026-12-01	skip	-	game: target 60 fps in Grand Theft Auto III	another game's profile only
+580b1751801e	2026-12-01	skip	-	game: target 60 fps in Core Keeper	another game's profile only
+584b153917ec	2026-12-01	skip	-	game: target 60 fps in Grand Theft Auto San Andreas	another game's profile only
+58cc78fcdfc4	2026-12-01	skip	-	tools/prewarm: import inbox seed lists	no Ocarina of Time seed rows
+5a855a5d51cd	2026-12-01	partial	616f1e0	nvn/fstep: isolate CPU-failed probes and bound GPU ratio suppression	no 120 fps tick / smax parts; FSTEP_MAX for KMIN_MAX / HOLD_TOP; no-op at DM_FPS_HOLD=off
+5b5877b032bd	2026-12-01	skip	-	host/net: share nn::socket errno with the game's C library in network mode	network mode follow-up; offline finding open: efd_read does not set the game's errno for gRPC's eventfd consume
+5ea094954af3	2026-12-01	skip	-	game: target 60 fps in Subnautica: Below Zero	another game's profile only
+5ee3f6d360b0	2026-12-01	skip	-	games: port Opus Magnum: Complete Edition	another game's profile only
+63ee2b6b712f	2026-12-01	skip	-	game: port Curious Expedition 2	another game's profile only
+65edb5af71ff	2026-12-01	no-op	-	nvn/memory: sweep idle uploaded textures under sustained OS pressure	on the Mac the sweep acts at critical pressure only; the game's logs on this Mac have 0 critical events (83 warn)
+669fce93b4a1	2026-12-01	skip	-	game: port Spelunky 2 1.28.0	another game's split reader and profile key
+67be198d173f	2026-12-01	skip	-	game: port DOOM + DOOM II 1.0.6	profile_guess.py removed; the game is NVN2 only
+6802c29359f5	2026-12-01	skip	-	host/swkbd: decode work-buffer offset from SDK and fail closed	swkbd removed; the game imports no nn::swkbd
+704baa81b543	2026-12-01	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are 236f12c8's once byte 509 is cleared
+729bf9435bcd	2026-12-01	ported	7868276	host/nfc: put the series and figure type where ModelInfo has them	ModelInfo series at +3, figure type at +6; the game calls GetModelInfo
+7426ef149c4b	2026-12-01	skip	-	nvn/present: preserve queued present texture lifetime through GPU completion	latent present texture lifetime hazard (nvn_display.inc lazy tex_mtl, unpin after commit); the game never finalizes its window textures in play
+771b1c07d69b	2026-12-01	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+7a2fe5508c7f	2026-12-01	skip	-	games: port Capcom Arcade 2nd Stadium	another game's profile only
+7d6b20c2a77c	2026-12-01	skip	-	game: port Avatar Legends: The Fighting Game 1.0.5	another game's profile only
+7e9333ff43a5	2026-12-01	skip	-	game: register the second SONIC FORCES release	another game's profile and engine_patches.py rule (absent)
+80ed471090eb	2026-12-01	skip	-	game: target 60 fps in Grand Theft Auto Vice City	another game's profile only
+80f4450bfa39	2026-12-01	ported	95fdacc	tools/nup: check image reuse before enumerating folder entries	stamp checked before the NUP walk
+8b4b57263655	2026-12-01	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+8bb6e0b0a0bb	2026-12-01	skip	-	gfx/gl: retain framebuffer texture and renderbuffer attachments	OpenGL only
+8f776047fde4	2026-12-01	no-op	-	game: port SUPER BOMBERMAN R 2	rewords a services.md entry absent here
+8fc54dc1e504	2026-12-01	skip	-	tools/prewarm: import inbox seed lists	no Ocarina of Time seed rows
+91cddb42c976	2026-12-01	skip	-	nvn/diag: add DM_NVN_KEYSNAP for shader- and format-filtered draw snapshots	diagnostic for another game's question; TEXSNAP / TEXRAW / KEYDUMP / CAPTURE cover the game's open needs
 936e65547a76	2026-12-01	skip	-	game: port Nintendo Switch Sports 1.5.0 with 60 fps support	found-on links only
+98852cc6f950	2026-12-01	partial	b146260	nvn/replay: reuse args across program switches and unify serial notes on SER_LOG	no IMGP / TEXQUERY, no geometry hunk; Spirit Temple close-up on the M2 Pro: about -1 % instructions a draw
+99fb309ce60c	2026-12-01	skip	-	games/phoenix-wright: port Ace Attorney Trilogy 1.1.0	another game's profile only
+9a2717d3e39a	2026-12-01	skip	-	gfx/gl: validate framebuffer completeness	OpenGL only
+9aed82d3321e	2026-12-01	skip	-	gfx/vk: clear all depth planes of 3D images	Vulkan only; nvn_exec.inc already clears each depth plane of a 3D image
+a167b5ecba90	2026-12-01	ported	3d57b14	chain/translator: apply Maxwell FMUL / FFMA .FMZ	no translation of the game's shaders changes; two GPU test cases adapted to this M2 Pro and to fast math
+a41e3d56e2f6	2026-12-01	skip	-	games/witcher3: record full macOS and iOS builds	another game's profile only
+a7fc643400ff	2026-12-01	skip	-	games: port SONIC X SHADOW GENERATIONS	PACx reader for another game; its ssl reference count serves that game's drain, the game reaches its title as is
+a8950fca078f	2026-12-01	skip	-	game: port SHINOBI: Art of Vengeance 1.21	another game's profile only
+aa6431a46175	2026-12-01	skip	-	game: target 60 fps in Frostpunk	Liquid Engine limiter (hle_fpslock.c, fps_target.py removed); its frame-step page refactor leaves the game's main byte-identical
+aac1c76b07d4	2026-12-01	skip	-	tools/prewarm: import inbox seed lists	no Ocarina of Time seed rows
+acc79240ed6f	2026-12-01	ported	eef538b,31772de	chain/discard: drop dead output writes and blend guards on discarded returns	9,269 of the game's 22,150 pixel shaders; chain 8d94bc2939df
+aeb71e1464ff	2026-12-01	skip	-	game: target 60 fps in Rune Factory: Guardians of Azuma	another game's profile only
+af1e51593323	2026-12-01	skip	-	game: port Grand Theft Auto Vice City 1.0.8	another game's profile only
+b1813293322d	2026-12-01	no-op	-	nvn/tests: reset the shader library mode in prewarm checks	resets 26c4514e's copy mode, not taken here
+b1c871552db2	2026-12-01	ported	1afe052	chain/translator: keep conditional branches whose target phis differ	no translation of the game's 42,816 shaders changes (debug-on comment nodes); kept in step with upstream's translator
+b1f95bdb9b25	2026-12-01	skip	-	ios/prewarm: scope upload receipts and skip repeated filtering	iOS only
+b35f4eb72334	2026-12-01	docs	d129c4d	docs/ocarina: record M2 Pro raw_noinline A/B results for #2909	upstream's M2 Pro crater A/B in the note; none of its builds was this tree's (ts+ms inline, no subgroup noinline): no chain change
+b51e9cb42403	2026-12-01	skip	-	gfx/shaders: keep NDSR HMMA operands out of scratch and shuffles (PR #3553)	dmsh_ndsr rewrites the 27 kernels the game dispatches docked and the NDVE engine runs the movie network; ported as is it would make dmsh_ndsr refuse every kernel
+bb18e3473602	2026-12-01	skip	-	game: port Ace Combat 7 cartridge release	another game's profile only
+bbf8e4353235	2026-12-01	skip	-	game: port Rune Factory: Guardians of Azuma 1.1.4	another game's profile only
+bce6c4cc7244	2026-12-01	skip	-	game/sonic-racing: select native 60 fps for one-player races	another game's profile only
+bde2e1a5cf21	2026-12-01	docs	98768df	gfx/nvn: bind typed zero 2D array for 3D descriptors and split tex_fit_view (PR #2311)	fixed here by ce05c4b; the game's two slots are float, so the typed zero array changes nothing for it
+beb6fa3874bf	2026-12-01	skip	-	game: port Tetris Effect: Connected 1.0.0	another game's profile only
+bf4c02612415	2026-12-01	skip	-	game: port Shovel Knight: Treasure Trove 4.2	another game's profile only
+c01f2964ec59	2026-12-01	skip	-	game: port Frostpunk 1.0.1	Liquid Engine reader; the dmsh_reflect slot fix answers a 'no resolved slot' the game never logs
+c317d8ab86ae	2026-12-01	skip	-	host/fps: pace GRIME II at a 60 fps target	Unity-only; hle_fpslock.c removed
 c3ff3e79a339	2026-12-01	skip	-	nvn/prewarm: bound iOS startup prewarm and copy-mode prefetch	iOS-only startup prewarm bound; the Mac stays unbounded and has no copy mode
+c4d9f4cb8dfe	2026-12-01	skip	-	games: port Cadence of Hyrule	another game's profile only
+c9e2b11e4376	2026-12-01	no-op	-	game: port Pokémon Friends 1.1.5	docs links to another game's new profile
+cb58c93e59d2	2026-12-01	ported	2bc3031	tools/regress: count route seconds from the first presented frame	route seconds from the first presented frame; kind 'game' only, no presents branch
+ceeb11de4655	2026-12-01	skip	-	game: port Super Mario Bros. 35 for offline practice	another game's profile only
+d7cb86367af6	2026-12-01	skip	-	game: target 60 fps in PARANORMASIGHT: The Seven Mysteries of Honjo	another game's profile only
+d882075e9e20	2026-12-01	no-op	-	tools/prewarm: import inbox seed lists	its Ocarina of Time seed rows are all in this tree's list already
+d8e3fe6ae80a	2026-12-01	deferred	-	gfx/nvn: capture large chunked pools whole and stream large regions sparsely (PR #1574)	capture only; the game's capture is refused (several logical queues); heavy conflicts with the reformatted capture code
+de4b832c37ff	2026-12-01	skip	-	game: port Ticket to Ride 1.10.0	another game's profile only
+df390bbcb897	2026-12-01	skip	-	host/net: RecvMsg and SendMsg in network mode	network mode follow-up
+df39b4b85545	2026-12-01	skip	-	game: port Curious Expedition	another game's profile only
+e1b77dda7a64	2026-12-01	no-op	-	gfx/nvn: size large-target render area to the pass's scissor union	the game's largest targets are 5.8 and 8.3 Mpx, under the 16 Mpx threshold
+e227582a50b4	2026-12-01	skip	-	nvn/present: lift the GPU clock when a lowered clock holds 30 fps (PR #3586)	the host's frame step chooses the hold and lifts the clock with its probes; at DM_FPS_HOLD=off it never starts; Hyrule Field is 100 % busy at the top clock
+e35b3cf2e60c	2026-12-01	skip	-	game: port Pokémon FireRed Version	another game's profile only
+e99010f452e2	2026-12-01	skip	-	host/audio: add opt-in legacy AudioIn capture over the Mac microphone core	the game imports only the SDK 21 OpenInputStream family, not AudioIn
+ed044282c341	2026-12-01	ported	e55d79b	tools/bench: lock output folder and clear stale run artifacts	plus stale shot_f<N>.png cleared, which ends this tree's frame routes early
+ef9ca1e7eaaf	2026-12-01	skip	-	game: target 60 fps in GRIME	another game's profile only
+efb6a1adabe8	2026-12-01	skip	-	game: add SEGA Genesis – Nintendo Switch Online	another game's profile only
+f0af6c80b3c4	2026-12-01	skip	-	host/movie: support AVC adaptive marking and keep POC order (#3547)	hle_movie_avc.c removed: the game's movies are AV1
+f0b07053e3dc	2026-12-01	skip	-	nvn/sampler: keep game anisotropy for single-level textures (PR #3592)	the anisotropy override was skipped (1cd57e6a); samp_by_id passes the game's own anisotropy
+f0eea779356e	2026-12-01	skip	-	host/mac: add opt-in DM_PAD_BACKGROUND for out-of-focus controllers	focus_follow keeps controllers in a fullscreen window nothing covers; the game pauses out of focus
+f316f3a2be4f	2026-12-01	skip	-	packing/shader_split: decode Yaz0 in C with pre-pool warmup and ASan/lint coverage (PR #3295)	the game's RomFS has no Yaz0 file; its shader sources are .zs, .sharcb, .bfsha, .pck
+f53f80cb332e	2026-12-01	skip	-	host/net: nifm reports the interface the default route leaves by	network mode follow-up
+f58dee3aa600	2026-12-01	skip	-	host/net: opt-in nn::socket network mode on the host's own IPv4 sockets	opt-in LAN network mode; the game's network use is Nintendo's online services
+f669c82a8d13	2026-12-01	skip	-	game: port GRIME II 1.3.19000	another game's profile only
+f720fd833580	2026-12-01	skip	-	tools/profile_guess: detect dynamic Vulkan alongside an EGL fallback	profile_guess.py removed
+f82adf92f30e	2026-12-01	skip	-	game: port The World Ends with You -Final Remix-	another game's profile only
+f9488bfb8170	2026-12-01	skip	-	game: port Pokémon LeafGreen Version	another game's profile only
+fa180acb03ae	2026-12-01	partial	0aa5fea	tools/rewrite: require complete module outputs on cache reuse and publish	patched.bin, fixups.tsv and gates.tsv checked on reuse and publish (rewrite_outputs.py), practice module too; nro.tsv and tool_inputs.py not here
+faa911ca63a9	2026-12-01	skip	-	host/fs: publish one atomic committed save snapshot	builds the snapshot for save_sync's send_save (removed in 93c193d)
+fcfb33034aa9	2026-12-01	skip	-	game: port Grand Theft Auto III 1.0.8	another game's profile only
+fef587afb4f0	2026-12-01	ported	e8ce158	gfx/tools: stream shader package writes per source group	NVN2 offsets only; the game's 14 packages byte-identical
+ffd304ee3efe	2026-12-01	skip	-	game: port Core Keeper 1.3.0.5	another game's profile only
+5b6180e05c99	2026-12-02	skip	-	game: add Uncharted Waters IV HD profile	another game's profile only
+5d7afcaf2fc0	2026-12-02	skip	-	game: port Green Hell 1.0	another game's profile only
+dcecd27d644d	2026-12-02	skip	-	game: port Wingspan 1.7.723	another game's profile only

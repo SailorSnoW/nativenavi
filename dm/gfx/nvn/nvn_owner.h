@@ -32,7 +32,7 @@ extern pthread_mutex_t g_smu;
 enum { NGHOST = 512,             // ghost entries kept once idle
        GHOST_IDLE = 16,          // frames without a use (a game makes many submissions a frame)
        GHOST_IDLE_SUBS = 1024,   // or submissions without one, for stretches with no present
-       GHOST_TRIM = 32 };        // at most per commit; each is a note, so under SER_NOTES
+       GHOST_TRIM = 32 };        // at most per commit; each is a note, so well under SER_LOG
 
 
 const void *own_live_ref(uint64_t k);
@@ -94,12 +94,10 @@ int own_tex_end_locked(tex_t *t);   // -1: t is a copy and the object it was ini
 void own_prog_pin(uint64_t serial);
 
 // g_ser_gen is read directly (atomic load on hot paths); only the owner's functions change it
-enum { SER_NOTES = 64,     // notes kept between two takes
-       SER_LOG = 4096 };   // by generation: a cache further behind rebuilds whole
+enum { SER_LOG = 4096 };   // notes kept by generation: a cache further behind rebuilds whole
 extern _Atomic uint64_t g_ser_gen;
 void own_note(uint64_t serial);                                  // +1, naming serial
 void own_epoch(void);                                            // +1, naming no serial
-unsigned own_notes_take(uint64_t out[SER_NOTES], uint64_t *gen); // at most SER_NOTES, else the count noted; *gen: the generation they reach
 int own_note_at(uint64_t gen, uint64_t *serial);                 // 1 with the serial noted at gen (0: a takeover); 0 when none was noted or the log moved past it: rebuild whole
 
 typedef struct { uint32_t live, live_cap, ghost, retire_wait; uint64_t ghost_puts; } own_stats;

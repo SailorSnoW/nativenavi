@@ -7,7 +7,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sysexits.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -520,13 +522,20 @@ static Result save_path_error(const char *op, const char *path) {
     if (!fs_guest_error(e)) save_poison_path(path, e);
     errno = e; return err_res(op, path);
 }
+// A save manager that retries refused writes in a tight loop would fill the log: name the first eight
+static _Atomic uint64_t g_ro_write_logs;
+static void log_ro_write(const char *path) {
+    uint64_t k = atomic_fetch_add(&g_ro_write_logs, 1);
+    if (k < 8) LOG("fs write to a read-only mount: %s", path);
+    else if (k == 8) LOG("fs write to a read-only mount: %s (suppressing further messages)", path);
+}
 // One lock for resolution, create, rename and enumeration: aliases and xattrs publish together.
 #define HP_ACCESS(path, create, mutating) PATH_LOCK(); char hp[1024]; int ro = 0; if (!host_path_ex(path, hp, sizeof hp, &ro, create)) return (mutating) ? save_path_error("path", path) : err_res("path", path)
 #define HP_EX(path, create) HP_ACCESS(path, create, 0)
 #define HP(path) HP_EX(path, 0)
-#define RW() if (ro) { LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW() if (ro) { log_ro_write(hp); return RES_FAIL; }
 // An existing target answers "already exists", the only failure the game understands (with a generic one it goes on with a null handle).
-#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; log_ro_write(hp); return RES_FAIL; }
 
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs8MountRomEPKcPvm", "fsp-srv; rom → host RomFS directory", Result, h_fs_MountRom, const char *name, void *cache, size_t sz) { dm_thread_service_request();
@@ -659,13 +668,46 @@ static int user_save_dir(char *dd, size_t cap, const char *save, int user) {
     }
     return 0;
 }
+// <DM_SAVE>.lock: a second host on this save would delete the work directory at its mount and race the commits on .new
+// (docs/reference/services.md#two-hosts-on-one-save). Taken at the first mount and held to the process's end: a reset mounts again in this
+// process, the reset's relaunch closes it at its exec (O_CLOEXEC). One store a process: DM_SAVE changes only in the unit tests.
+static pthread_mutex_t g_save_lock_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_save_lock_fd = -1;
+static pid_t g_save_lock_pid;
+static struct stat g_save_lock_st;
+// 1: another process holds it. 0: this one does, or it cannot be taken (a red line; the save mounts as it did before the lock)
+static int save_lock(const char *base) {
+    char lp[1100]; snprintf(lp, sizeof lp, "%s.lock", base);
+    pthread_mutex_lock(&g_save_lock_mu);
+    if (g_save_lock_fd >= 0 && g_save_lock_pid != getpid()) { close(g_save_lock_fd); g_save_lock_fd = -1; }   // a fork's copy: the lock stays the parent's
+    int busy = 0, fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) LOG("[RED] fs save lock %s cannot be opened (errno=%d): the save is mounted without it", lp, errno);
+    else if (g_save_lock_fd >= 0 && st.st_dev == g_save_lock_st.st_dev && st.st_ino == g_save_lock_st.st_ino) {}   // held: flock is per open file description, a second one would be refused
+    else if (flock(fd, LOCK_EX | LOCK_NB)) {
+        if (errno == EWOULDBLOCK) busy = 1;
+        else LOG("[RED] fs save lock %s cannot be taken (errno=%d): the save is mounted without it", lp, errno);
+    } else {
+        if (g_save_lock_fd >= 0) close(g_save_lock_fd);
+        g_save_lock_fd = fd; g_save_lock_pid = getpid(); g_save_lock_st = st; fd = -1;
+    }
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&g_save_lock_mu);
+    return busy;
+}
 HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; each registered account has its own host save transaction", Result, h_fs_MountSave, const char *name, const void *uid) { dm_thread_service_request();
     int user = dm_account_user(uid);   // an unknown UID never falls back to user 1
     if (user < 0) return 0x7d402u;
     // No default: runs use a fresh copy of save_ref.
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
-    char dd[1024]; if (user_save_dir(dd, sizeof dd, d, user)) return RES_FAIL;
+    char dd[1024], base[1024]; if (user_save_dir(dd, sizeof dd, d, user) || user_save_dir(base, sizeof base, d, 0)) return RES_FAIL;
+    // The game drops MountSaveData's result and would play on with no save: quit before touching it. _exit: atexit would empty the temporary
+    // storage, which the other copy may share
+    if (save_lock(base)) {
+        LOG("[RED] fs mount save data %s: another process holds %s.lock: another copy of the game is playing on this save. This one quits without touching it (exit code %d)", name, base, EX_TEMPFAIL);
+        _exit(EX_TEMPFAIL);
+    }
     return mount_ex(name, dd, 0, 1);
 }
 static _Atomic uint64_t g_save_commits;
@@ -762,7 +804,7 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     if (img_path(path, &mi, &k)) {
         if (k < 0) return err_res("open", path);
         if (!g_mnt[mi].img->e[k].type) return RES_PATH_NOT_FOUND;
-        if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
+        if (mode & (MODE_WRITE | MODE_APPEND)) { log_ro_write(path); return RES_FAIL; }
         *out = FH_OUT(IMG_HANDLE(mi, k));
         fslog_open(IMG_HANDLE(mi, k), path);
         if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → image entry %lld", (now_ns() - g_t0_ns) / 1e9, path, mode, (long long)k);

@@ -2451,7 +2451,7 @@ static void fstep_tick(const win_t *o, int c) {
     // A screen not a multiple of 60 Hz shows 1/60 s ticks on their nearest refreshes: a frame on time can show one refresh more than its hold
     int hz = front_screen_max_fps(); g_fs.shown_slack = hz > fstep_hz() && hz % fstep_hz() && mtl_link_active() ? (double)fstep_hz() / hz : 0;
     int gok = dm_thermal_now() <= 1 && !dm_low_power_now();   // same gates as the CPU's
-    int cslow = judged && fstep_cpu_slowed(o->presents), gslow = judged && nvn_fstep_gpu_slowed(&g_fg, gpu, &g_fs, kmin) && gok;
+    int cslow = judged && fstep_cpu_slowed(o->presents), graw = judged ? nvn_fstep_gpu_slowed(&g_fg, gpu, &g_fs, kmin) : FSTEP_SLOW_NONE, gslow = gok ? graw : FSTEP_SLOW_NONE;
     // a scene the failed probes' ratio says does not fit kmin may fit a hold between (nvn_fgpu_between)
     int gto = judged && gok ? nvn_fgpu_between(&g_fg) : 0;
     // Present snapshots: the game runs up to a frame ahead, so a long frame is absorbed and its cost is no evidence. Lateness is the on-screen interval 8 presents back
@@ -2471,7 +2471,7 @@ static void fstep_tick(const win_t *o, int c) {
     g_fs.gpu_on = gpu_on; g_fs.gpu = gpu;   // an idle GPU's late frames do not step up; a hold the GPU does not explain is probed
     g_fs.settle = settled;   // this frame and its grace are not the scene's cost, and the pause is not time owed
     g_fs.gpu_to = gto;
-    int n = judged ? nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed, cslow || gslow) : kmin;
+    int n = judged ? nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed, cslow ? FSTEP_SLOW_FAST : gslow) : kmin;
     if (!judged) { g_fs.screen = 0; g_fs.gpu_on = 0; g_fs.gpu = 0; g_fs.settle = 0; g_fs.gpu_to = 0; }   // reset for a call that did not come
     static double measured_sum;   // vsyncs the game stepped beyond the host's
     if (dm_fps_state && !fixed && __atomic_load_n((uint32_t *)(dm_fps_state + 0x3c), __ATOMIC_RELAXED) && !dm_detclock_enabled()) {   // a stub that steps by the frame time when longer (state +0x38; the profile's patches.py)
@@ -2498,20 +2498,22 @@ static void fstep_tick(const win_t *o, int c) {
         char why[256], held[48] = ""; int w = snprintf(why, sizeof why, "probe");
         if (cslow) w += snprintf(why + w, sizeof why - w, ", CPU %d%% on performance cores", g_fs_pshare);
         double gr = nvn_fgpu_ratio(&g_fg);   // failed probes' ratio: the scene's time at kmin is cur over it
-        if (gslow && gr > 0) w += snprintf(why + w, sizeof why - w, ", GPU %.2f at hold %d, %.2f at hold %d by the failed probes", g_fg.cur, g_fg.k, g_fg.cur / gr, kmin);
-        else if (gslow) w += snprintf(why + w, sizeof why - w, ", GPU %.2f× its time at hold %d", g_fg.cur / g_fg.ref, kmin);
+        int gfit = gslow == FSTEP_SLOW_FAST || gslow == FSTEP_SLOW_BACKOFF; const char *gcpu = gslow == FSTEP_SLOW_BACKOFF ? " (after a CPU-failed probe)" : "";
+        if (gfit && gr > 0) w += snprintf(why + w, sizeof why - w, ", GPU %.2f at hold %d, %.2f at hold %d by the failed probes%s", g_fg.cur, g_fg.k, g_fg.cur / gr, kmin, gcpu);
+        else if (gfit) w += snprintf(why + w, sizeof why - w, ", GPU %.2f× its time at hold %d%s", g_fg.cur / g_fg.ref, kmin, gcpu);
         if (w >= (int)sizeof why) w = sizeof why - 1;
         if (nvn_fstep_same(&g_fs)) w += snprintf(why + w, sizeof why - w, ", cost %.2f× the cost that held hold %d", g_fs.ccur / g_fs.cref, kmin);
         if (w >= (int)sizeof why) w = sizeof why - 1;
-        if (g_fs.uprobe == 1) snprintf(why + w, sizeof why - w, ", GPU fits a shorter hold, frames not waiting in the pacing");
+        if (g_fs.uprobe == 1 && nvn_fstep_unpaced(&g_fs)) snprintf(why + w, sizeof why - w, ", GPU fits a shorter hold, frames not waiting in the pacing");
         else if (g_fs.uprobe == 2 && gr > 0) snprintf(why + w, sizeof why - w, ", GPU %.2f at hold %d, %.2f at hold %d by the failed probes, which fits hold %d", g_fg.cur, g_fg.k, g_fg.cur / gr, kmin, g_fs.k);
+        else if (g_fs.uprobe == 3 && gr > 0) snprintf(why + w, sizeof why - w, ", GPU %.2f at hold %d, %.2f at hold %d by the failed probes (a re-check)", g_fg.cur, g_fg.k, g_fg.cur / gr, kmin);
         if (g_fs.k > k0 && g_fs.cref > 0) snprintf(held, sizeof held, "; hold %d held at %.2f", kmin, g_fs.cref);   // what a probe compares the longer hold's cost with
         LOG("[nvn] frame step: hold %d → %d %s at present %llu (%s; cost %.2f, GPU %.2f%s)%s", k0, g_fs.k, fps_high() ? "ticks of 1/120 s" : "vsyncs", (unsigned long long)o->presents,
             fixed ? "the game's own step" : kmin0 > FSTEP_MAX ? "the game's own step ended" : kmin != kmin0 ? "the cap changed" : g_fs.k > k0 ? (g_fs.up_idle ? "30 late frames, some with the GPU idle" : "3 late frames") : g_fs.probes != probes0 ? why : "trial", cost, gpu, held, ++nlog == 40 ? "; further changes only counted below" : "");
     }
     if (probe0 == 1 && g_fs.probe != 1 && !fixed && nlog < 40) {   // whether the clock rose for the shorter deadline, and the GPU time there
-        char gm[96] = "";
-        if (g_fg.pn >= FSTEP_GPU_PN) snprintf(gm, sizeof gm, "; GPU %.2f at hold %d after its grace", g_fg.post, kmin);   // against the longer hold before and after it
+        char gm[128] = "";
+        if (g_fg.pn >= FSTEP_GPU_PN) snprintf(gm, sizeof gm, "; GPU %.2f at hold %d after its grace%s", g_fg.post, kmin, !g_fs.probe && g_fg.post <= kmin ? ", which fits it: no ratio" : "");   // against the longer hold before and after it
         LOG("[nvn] frame step: the probe %s at present %llu (CPU %d%% on performance cores%s)%s", g_fs.probe == 2 ? "held" : "failed", (unsigned long long)o->presents, g_fs_pshare, gm, ++nlog == 40 ? "; further changes only counted below" : "");
     }
     else if (probe0 == 2 && !g_fs.probe && g_fs.failed != failed0 && nlog < 40)

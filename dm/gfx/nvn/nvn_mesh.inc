@@ -148,12 +148,12 @@ static int mtk_encode(id<MTL4RenderCommandEncoder> en) {
         draw_gpu = b.gpuAddress + o;
     }
     [en setArgumentTable:g_ot atStages:MTLRenderStageObject];
-    if (ts) { args_dirty(3); encode_args(en, ts, 3, 0); }
+    if (ts) encode_args(en, ts, 3, 0);
     if (g_enc != en) return 0;
     za_check(draw_gpu, "object table slot", DMSH_MESH_DRAW_SLOT);
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ot, draw_gpu, DMSH_MESH_DRAW_SLOT);
     else [g_ot setAddress:draw_gpu atIndex:DMSH_MESH_DRAW_SLOT];
-    args_dirty(4); encode_args(en, ms, 4, 1);
+    encode_args(en, ms, 4, 1);
     if (g_enc != en) return 0;
     // no task: object threadgroups are blocks of DMSH_MESH_GRID workgroups
     MTLSize to = MTLSizeMake(ts ? ts->mesh_threads : 1, 1, 1), tm = MTLSizeMake(ms->mesh_threads, 1, 1);
@@ -202,7 +202,7 @@ static void mesh_tasks_draw(const p_draw *dw) {
     g_mtk_raster = raster;
     p_draw triangle = {.prim = 4, .count = 3, .instances = 1};
     draw_(&triangle, NULL);
-    g_mtk_raster = nil; g_mtk.on = 0; args_dirty_all();
+    g_mtk_raster = nil; g_mtk.on = 0;
     if (g_mtk.miss) { g_mtk_wait++; return; }
     swrite_note(pr); g_wr_epoch++;
     if (!g_mtk_n++) MLOG("task / mesh: first draw, task %s mesh %s fragment %s, %u workgroups from %u%s", ts ? ts->key : "-", ms->key, pr->sh[1] ? pr->sh[1]->key : "-", g_mtk.count, g_mtk.first, ind ? " (indirect)" : "");

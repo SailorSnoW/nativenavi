@@ -385,6 +385,22 @@ int main(void) {
         CHECK(h_fs_MountSave("save", k_user1) == RES_OK && g_mnt[0].ro && g_nfail == nf1 + 1, "clonefile ENOTSUP: the committed save mounts read-only and the front end is told once");
         CHECK(read_fs("save:/a", got, sizeof got) && !strcmp(got, "ok3"), "the committed save still reads (a = %s)", got);
         CHECK(write_save("save:/a", "lost") != RES_OK, "a write is refused");
+        {   // Repeated writes to a read-only mount keep failing, while their log lines are capped at 8 + 1 suppression notice
+            char logp[1200], line[1024]; snprintf(logp, sizeof logp, "%s/ro_log.txt", root);
+            int saved_err = dup(STDERR_FILENO), logfd = open(logp, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+            int all_fail = 1, nlines = 0, nsup = 0;
+            atomic_store(&g_ro_write_logs, 0);
+            fflush(stderr); dup2(logfd, STDERR_FILENO); close(logfd);
+            for (int k = 0; k < 20; k++) if (write_save("save:/a", "lost") != RES_FAIL) all_fail = 0;
+            fflush(stderr); dup2(saved_err, STDERR_FILENO); close(saved_err);
+            FILE *lf = fopen(logp, "r");
+            while (lf && fgets(line, sizeof line, lf)) {
+                if (strstr(line, "fs write to a read-only mount:")) nlines++;
+                if (strstr(line, "(suppressing further messages)")) nsup++;
+            }
+            if (lf) fclose(lf);
+            CHECK(all_fail && nlines == 9 && nsup == 1, "20 read-only writes all fail and emit 8 lines + 1 suppression notice (got %d lines, %d notice)", nlines, nsup);
+        }
         snprintf(p, sizeof p, "%s/a", save); CHECK(same(p, "ok3"), "committed a is still ok3");
         g_clone_enotsup = 0; g_nmnt = 0;
         CHECK(h_fs_MountSave("save", k_user1) == RES_OK && !g_mnt[0].ro, "with cloning back, the save mounts writable");
@@ -449,6 +465,38 @@ int main(void) {
               "the host's own mounts never ask the SDK");
         CHECK(h_fs_GetEntryType(&et, "nowhere:/x") == RES_PATH_NOT_FOUND && g_vt_calls == calls, "a name in neither table is still not found");
         t_guest_sym = NULL;
+    }
+
+    printf("⑨ a second process on the same save quits before it touches it (<DM_SAVE>.lock); the first keeps its work directory\n");
+    {   char lock[1200], other[1200], wa[1300], tmp[1200]; int st = 0; pid_t pid;
+        snprintf(lock, sizeof lock, "%s.lock", save); snprintf(other, sizeof other, "%s/other", root); snprintf(wa, sizeof wa, "%s/a", work); snprintf(tmp, sizeof tmp, "%s/temp9", root);
+        g_nmnt = 0;
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK && !g_mnt[0].ro && !access(lock, F_OK), "the mount takes %s", lock);
+        CHECK(write_save("save:/a", "mine") == RES_OK && same(wa, "mine"), "an uncommitted write in this process's work directory");
+        fflush(NULL); pid = fork();
+        if (!pid) { g_nmnt = 0; h_fs_MountSave("save", k_user1); _exit(0); }   // a fork keeps the parent's tables, as a second host would not: the lock alone refuses it
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == EX_TEMPFAIL, "a second process mounting the same save exits with %d before the mount (status %#x)", EX_TEMPFAIL, st);
+        snprintf(p, sizeof p, "%s.new", save);
+        CHECK(same(wa, "mine") && access(p, F_OK), "the first's work directory is as it left it (a = mine) and no .new appeared");
+        snprintf(p, sizeof p, "%s/a", save); CHECK(h_fs_Commit("save") == RES_OK && same(p, "mine"), "the first's commit goes through");
+        mkdir(tmp, 0755); setenv("DM_TEMP", tmp, 1); dm_fs_reset(); unsetenv("DM_TEMP");
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK, "after a reset (⌘R) this process mounts its save again through the lock it holds");
+        fflush(NULL); pid = fork();
+        if (!pid) { g_nmnt = 0; h_fs_MountSave("save", k_user1); _exit(0); }
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == EX_TEMPFAIL, "the lock is still held after the reset");
+        mkdir(other, 0755);
+        fflush(NULL); pid = fork();
+        if (!pid) { setenv("DM_SAVE", other, 1); g_nmnt = 0; _exit(h_fs_MountSave("save", k_user1) == RES_OK ? 0 : 1); }
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a second process on another save mounts it");
+        fflush(NULL); pid = fork();
+        if (!pid) { setenv("DM_SAVE", other, 1); g_nmnt = 0; if (h_fs_MountSave("save", k_user1) == RES_OK) raise(SIGKILL); _exit(1); }
+        waitpid(pid, &st, 0);
+        setenv("DM_SAVE", other, 1); g_nmnt = 0;
+        CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && h_fs_MountSave("save", k_user1) == RES_OK, "a lock goes with its killed process: this one mounts that save after it");
+        setenv("DM_SAVE", save, 1);
     }
 
     t_rmtree(root);

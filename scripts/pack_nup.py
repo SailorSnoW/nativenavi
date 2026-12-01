@@ -326,9 +326,10 @@ def verified(n, ents, dst):
 def pack(n, d, img, say=print, step=lambda s: None):
     """Returns 'kept', 'verified' (another packer's stamp, but the bytes check against the container's hashes) or 'packed'"""
     img.parent.mkdir(parents=True, exist_ok=True)
-    ents, dst = entries(n, d), os.fspath(img)
+    dst = os.fspath(img)
     digest = hashlib.sha256(Path(romfs_image.__file__).read_bytes() + Path(__file__).read_bytes() + n.toc_sha + struct.pack('<I', d)).hexdigest()   # the TOC hash covers every name and file hash
     if romfs_image.reusable(dst, digest): return 'kept'
+    ents = entries(n, d)   # a walk of the container's whole tree, which an image its stamp keeps does not need
     if img.is_file():   # a packer update changes the digest, not the image: check its bytes before unpacking again
         step('checking the image'); say(f'checking {img} against {n.path.name}')
         if identity := verified(n, ents, dst):

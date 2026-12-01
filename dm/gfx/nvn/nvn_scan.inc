@@ -81,11 +81,11 @@ static inline void state_scissor(const void *a) { R.sc = *(const p_scissor *)a; 
 // docs/reference/rendering.md#compute-programs-bound-apart-from-graphics-programs
 static inline void state_bind_program(const void *a) {
     const p_bind_program *bp_ = a;
-    if ((bp_->stages & 0x20) && bp_->prog != S.cprog) { S.cprog = bp_->prog; args_dirty_all(); }
+    if ((bp_->stages & 0x20) && bp_->prog != S.cprog) { S.cprog = bp_->prog; args_dirty(5); }
     int gbits = gfx_stage_bits(bp_->stages);
     if (gbits) {
         const prog_t *np = bind_stages(bp_->prog, gbits);
-        if (np != S.prog) { S.prog = np; PSO_DIRTY_PROG(); args_dirty_all(); }
+        if (np != S.prog) { S.prog = np; PSO_DIRTY_PROG(); }
     }
 }
 static inline void state_bind_state(const void *a) {

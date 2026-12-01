@@ -355,6 +355,14 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Check:** `dm/gfx/tests/t_pso_admission.m` drives the real initialization and render/compute fallback with synthetic task maps: aggregate size across all three sources, sufficient total space fragmented into smaller gaps, an empty cache on a tight map, failed task/region queries, an exact fit and ample space, plus the Mac's real map. It checks that rejection never opens an archive or compiler, skips prebuild/hybrids and preserves valid files and stamps. `t_pso_bundle` and `t_pso_archive` cover usable archives and the existing reuse/fallback paths.
 - **Found on:** Breath of the Wild, issue #2444. The exact introducing commit has not been bisected.
 
+### A mapping for each shader library read from the image
+
+- **Symptom:** `vmmap` of a running game lists a region of `b-<chain>.img` for each shader library Metal still holds: thousands after startup's prewarm and the pipeline prebuild, each a separate VM region for the run.
+- **Cause:** `lib_from_file` (`nvn_shader.inc`) mapped each library's entry of the image on its own (`msl_image_map`) and handed Metal that mapping, released in the data's destructor; Metal keeps a library's data while its functions live.
+- **Fix:** for every game: the first library read from the image maps the whole file once, read-only and shared (`msl_image_whole`), and each library is a `dispatch_data_create_subrange` slice of it. A slice retains the whole data, which is also kept for the run, so the mapping outlives every library made from it and is never unmapped while one may read it; its pages are clean file pages the system can drop. An image that cannot be mapped whole, or a slice that cannot be made, falls back to the entry's own mapping. Loose files (a partial `dmsh_build.py` run's folder) are mapped one by one as before. Taken from upstream nxnative `26c4514e` without its copy modes (`DM_MSL_LIB_COPY`), its address-space admission and its iOS parts: a Mac task's map has room for the image.
+- **Check:** `t_library_data`: 64 libraries of a two-file image through one mapping, each with its own bytes and digest; the mapping lives on after the image file is removed and the host drops its reference, while Metal holds slices, and goes with the last; a failed slice and an image that does not fit the mapping budget fall back to one mapping per library; Metal's device makes a library from a slice at an offset no page starts at.
+- **Found on:** Tears of the Kingdom in nxnative (issue #2965: an iPhone's task map ran out of room for the mappings). Not measured on Ocarina of Time on this Mac.
+
 ### Pool tables and readback buffers made anew each frame
 
 - **Symptom:** the periodic `residency set up to frame` line shows hundreds of allocations added and removed per 300 frames in a scene where nothing loads: Ocarina of Time, 1,500 (`pool_gpu` 900 of 180 KB, `mrbuf_get` 600 of 0.5 MB), and 650 commits.

@@ -13,10 +13,14 @@ static nvn_hmap g_treg_serial = {.klen = 8};   // under g_rmu
 // ID views are valid for an epoch (view_ser): ser_sync sends only the IDs of noted serials down the slow path; a change without a note starts a new epoch. Under g_rmu.
 static uint64_t g_treg_ep = 1, g_ser_synced = 1;
 static void ser_sync(void) {
-    uint64_t s[SER_NOTES];
-    uint64_t sg; unsigned n = own_notes_take(s, &sg);
-    if (sg - g_ser_synced != n) g_treg_ep++;
-    else for (unsigned i = 0; i < n; i++) for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &s[i]); k; k = g_treg[k - 1].next) g_treg[k - 1].view_ser = 0;
+    uint64_t sg = atomic_load(&g_ser_gen);
+    int ok = sg - g_ser_synced <= SER_LOG;
+    for (uint64_t g = g_ser_synced + 1; ok && g <= sg; g++) {
+        uint64_t serial = 0;
+        if (!own_note_at(g, &serial)) { ok = 0; break; }
+        if (serial) for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &serial); k; k = g_treg[k - 1].next) g_treg[k - 1].view_ser = 0;
+    }
+    if (!ok) g_treg_ep++;
     g_ser_synced = sg;
 }
 static inline uint64_t treg_ep(void) { if (g_ser_gen != g_ser_synced) ser_sync(); return g_treg_ep; }

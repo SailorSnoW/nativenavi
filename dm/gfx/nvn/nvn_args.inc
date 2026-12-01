@@ -658,7 +658,10 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
             uint64_t a = e->lo > lo ? e->lo : lo, b = e->hi < hi ? e->hi : hi;
             if (a < b) memcpy(d + (a - lo), (const uint8_t *)e->buf.contents + e->off + (a - e->lo), (size_t)(b - a));
         }
-    } else memcpy(d, g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c) ? c : mem, (size_t)u->size);
+    } else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) {
+        ubc_wait(g_ubp_ready);   // as ubo_read: a shadow of 512 bytes or more is filled by dm-ub-copy
+        memcpy(d, c, (size_t)u->size);
+    } else memcpy(d, mem, (size_t)u->size);
     if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size));
     memset(d + live, 0, need - (size_t)live);
     uint64_t n = ++g_ub_short;
@@ -765,14 +768,15 @@ static inline void sblen_put(uint32_t *t, const nvn_rbind *b, uint64_t len, uint
     t[2 * (b->sbx - 1)] = (uint32_t)before; t[2 * (b->sbx - 1) + 1] = (uint32_t)total;
 }
 // Patchable when only uniform bindings changed: every binding is a plain CBUF slot, CBSIZE or TBIAS, and none is GMEM / GMEML. An allow-list, so a new kind is never patched.
+// A pool (TEXP / SAMPP) is kept: a base change dirties every stage, and encode_args checks g_psnap_gen before it patches.
 static int args_cbuf_only(__unsafe_unretained NvShader *sh) {
     if (__builtin_expect(g_res_check_on, 0)) return 0;
     if (sh->ab_cbuf_only) return sh->ab_cbuf_only == 1;
     int ok = 1, cb = 0;
     for (int i = 0; i < sh->rf.nb && ok; i++) switch (sh->rf.b[i].kind) {
         case NVN_RB_CBUF: cb = 1; break;
-        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_TEX: case NVN_RB_IMG: case NVN_RB_SBUFP: case NVN_RB_SUPPORT: case NVN_RB_C1:
-        case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_BORDER: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: break;
+        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_TEX: case NVN_RB_IMG: case NVN_RB_SBUFP: case NVN_RB_TEXP: case NVN_RB_SAMPP: case NVN_RB_SUPPORT:
+        case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_BORDER: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: break;
         default: ok = 0;
     }
     sh->ab_cbuf_only = ok && cb ? 1 : 2;

@@ -58,6 +58,7 @@ int main(int argc, char **argv) {
     char cwd[1024]; fprintf(f, "cwd=%s\n", getcwd(cwd, sizeof cwd)); fclose(f);
     printf("standin host output\n"); fflush(stdout);
     if (getenv("STANDIN_WAIT")) { signal(SIGTERM, term); for (;;) pause(); }
+    if (getenv("STANDIN_EXIT")) return atoi(getenv("STANDIN_EXIT"));
     return 7;
 }
 '''
@@ -909,6 +910,15 @@ class App(unittest.TestCase):
         time.sleep(0.2)
         p.send_signal(signal.SIGTERM); p.communicate(timeout=30)
         self.assertEqual(p.returncode, 3)
+
+    def test_save_in_use(self):   # the host's exit when another process holds the save's lock: the player is told
+        alert = self.tmp / 'home/alert.txt'; alert.unlink(missing_ok=True)
+        p = self.launch(STANDIN_EXIT='75'); p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 75)
+        self.assertIn('Another copy of the game is playing on this save', alert.read_text())
+        alert.unlink()
+        p = self.launch(); p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 7); self.assertFalse(alert.exists())
 
     def test_missing_data(self):
         broken = self.tmp / 'Broken.app'; shutil.rmtree(broken, ignore_errors=True)
