@@ -193,6 +193,7 @@ The replay of NVN on Metal (`dm/gfx/nvn/nvn_mtl.m`). Each entry: symptom, cause,
 - **Fix:** as for [a 2D texture in a 3D slot](#a-2d-texture-in-a-3d-slot-binds-the-zero-3d-texture), `tex_fit` binds the zero texture of the slot's type, a defined read, for a 3D texture in a 2D, 2D array, cube or cube array slot, and logs the first case (`3D texture binding fallback`).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (`49b2e53ad1d6f147`, compute slot 0; `9b310b3349825e9a`, slot 7).
 - **Check:** `make -C dm/gfx/tests GAME=<id> check_t_cube_placeholder` also covers a 3D texture in a `texture2d_array`, `texture2d` and `texturecube` argument: an unselected fallback leaves the real texture's output alone, a selected one reads zero.
+- **Upstream:** fixed independently (upstream nxnative `bde2e1a5`, PR #2311, on this game's UI merge shaders at slot 7) with a zero 2D array of the slot's declared pixel class. Here the fallbacks bind the float class's zero texture (`NVN_DPF_FLOAT`), which both of the game's slots declare: `texture2d_array<float>` at compute slot 0 of `49b2e53ad1d6f147_b` and pixel slot 7 of `9b310b3349825e9a_b` (their reflection in the app's 1.0.0 library, chain `a9de10b0e4cd`). An `int` or `uint` slot would need its class.
 
 ### Multisample texture slots
 
