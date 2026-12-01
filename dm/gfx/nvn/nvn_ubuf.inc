@@ -370,10 +370,9 @@ static void gw_commit(uint64_t fence) {
         } else gw_put(a, a + 16, fence, done);
     }
 }
-// ubp_get then copies that shadow here, since the overlay waits for its copy
-static int um_hits(uint64_t lo, uint64_t hi) {
+// done: g_done read before ubp_get copies memory. ubp_get then copies that shadow here, since the overlay writes over it at once
+static int um_hits(uint64_t lo, uint64_t hi, uint64_t done) {
     if (!g_um) return 0;
-    uint64_t done = g_done;
     for (uint64_t at = lo, end; at < hi; at = end) {
         uint64_t pg = at >> 12;
         end = MIN((pg + 1) << 12, hi);
@@ -383,21 +382,16 @@ static int um_hits(uint64_t lo, uint64_t hi) {
     }
     return 0;
 }
-// d holds [lo, hi); ready: the copy operations filling it, which come first. Not left to the copy worker: the next commit changes these bytes.
-static void um_overlay(uint64_t lo, uint64_t hi, uint8_t *d, uint64_t ready) {
+// d holds a synchronous copy of [lo, hi). done is the g_done read before that copy: a fence completing during it would otherwise skip the overlay on bytes copied
+// before its submission wrote them. Not left to the copy worker: the next commit changes these bytes.
+static void um_overlay(uint64_t lo, uint64_t hi, uint8_t *d, uint64_t done) {
     if (!g_um) return;
-    uint64_t done = g_done;
-    int waited = 0;
     for (uint64_t at = lo, end; at < hi; at = end) {
         uint64_t pg = at >> 12;
         end = MIN((pg + 1) << 12, hi);
         const um_ent *m = &g_um[um_slot(pg)];
         if (m->page != pg || m->fence <= done) continue;
-        for (uint64_t x = at; x < end; x++) {
-            if (m->f[x & 4095] <= done) continue;
-            if (!waited) { ubc_wait(ready); waited = 1; }
-            d[x - lo] = m->val[x & 4095];
-        }
+        for (uint64_t x = at; x < end; x++) if (m->f[x & 4095] > done) d[x - lo] = m->val[x & 4095];
     }
 }
 // -1 when they cannot all be told
@@ -518,14 +512,19 @@ static int ubp_get(uint64_t lo, uint64_t hi, uint64_t *gpu, const uint8_t **cpu)
     id<MTLBuffer> ab;
     size_t o = arena_alloc((size_t)len, &ab);
     uint8_t *d = (uint8_t *)ab.contents + o;
-    int defer = len >= 512 && ubc_on() && (c || !um_hits(lo, hi));   // small ones (bindless handles read on the CPU), and those um_overlay writes into, are copied here
+    uint64_t um_done = !c ? atomic_load_explicit(&g_done, memory_order_acquire) : 0;
+    int overlay = !c && um_hits(lo, hi, um_done);
+    int defer = len >= 512 && ubc_on() && !overlay;   // small ones (bindless handles read on the CPU), and those um_overlay writes into, are copied here
     uint64_t ready = 0;
     if (defer) ready = ubc_push(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len);   // the previous shadow's own copies are queued before these
     else {
         if (c) ubc_wait(c->ready);
         memcpy(d, c ? c->cpu : (const uint8_t *)(uintptr_t)lo, (size_t)len);
     }
-    if (!c) um_overlay(lo, hi, d, ready);   // a shadow made from the previous one has them already
+#ifdef UBP_T_AFTER_COPY
+    UBP_T_AFTER_COPY();
+#endif
+    if (overlay) um_overlay(lo, hi, d, um_done);   // a shadow made from the previous one has them already
     for (int i = nk - 1; i >= 0; i--) {   // oldest first: each byte ends with the newest write
         int e = g_ubp_idx[i];
         const upd_ent *u = &g_upd[g_pend_upd[e] - 1];

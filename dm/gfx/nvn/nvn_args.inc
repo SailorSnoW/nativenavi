@@ -658,7 +658,10 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
             uint64_t a = e->lo > lo ? e->lo : lo, b = e->hi < hi ? e->hi : hi;
             if (a < b) memcpy(d + (a - lo), (const uint8_t *)e->buf.contents + e->off + (a - e->lo), (size_t)(b - a));
         }
-    } else memcpy(d, g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c) ? c : mem, (size_t)u->size);
+    } else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) {
+        ubc_wait(g_ubp_ready);   // as ubo_read: a shadow of 512 bytes or more is filled by dm-ub-copy
+        memcpy(d, c, (size_t)u->size);
+    } else memcpy(d, mem, (size_t)u->size);
     if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size));
     memset(d + live, 0, need - (size_t)live);
     uint64_t n = ++g_ub_short;
