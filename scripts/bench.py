@@ -3,7 +3,7 @@
 # Usage: python3 scripts/bench.py <id>_build folder [--route NAME] [--save DIR] [--variant 'label:KEY=VALUE,…'] [--runs N] [--fps N] [--env KEY=VALUE] [--headless] [--out DIR]
 #   Exit code 0 when every run gave frames and its host stayed up until the run ended, 1 otherwise, 130 when interrupted, 143 on SIGTERM (either way the host is stopped and --lock released first).
 #   Compare variants of one invocation, not invocations: load on the Mac moves the numbers.
-import argparse, contextlib, datetime, json, math, os, re, shutil, signal, statistics, subprocess, sys, threading, time
+import argparse, contextlib, datetime, fcntl, json, math, os, re, shutil, signal, statistics, subprocess, sys, threading, time
 from typing import NoReturn
 from pathlib import Path
 
@@ -146,6 +146,46 @@ def last_frame(tsv):
     return -1
 
 
+def _clean_run_dir(out):
+    """The files a run writes, from an earlier run in a reused --out: its frames, log and shots would be read as this run's"""
+    for name in ('frames.tsv', 'log.txt', 'ctl'):
+        (out / name).unlink(missing_ok=True)
+    for p in out.iterdir():
+        # shot_f<N>.png too: a frame-keyed run stops once its last one exists
+        if re.fullmatch(r'shot_(\d+s|f\d+)\.png', p.name) and (p.is_file() or p.is_symlink()):
+            p.unlink(missing_ok=True)
+    shutil.rmtree(out / 'save', ignore_errors=True)
+    shutil.rmtree(out / 'temp', ignore_errors=True)
+
+
+def _write_atomic(path, text):
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def hold_out_lock(out):
+    """An exclusive flock on <out>/.bench.lock, not waited for: two invocations with one --out would write over each other's runs"""
+    out.mkdir(parents=True, exist_ok=True)
+    fh = open(out / '.bench.lock', 'a+')
+    locked = False
+    try:
+        try: fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); locked = True
+        except BlockingIOError: fail(f'another bench.py process is already writing to {out}')
+        fh.seek(0); fh.truncate(); fh.write(f'{os.getpid()}\n'); fh.flush()
+        yield
+    finally:
+        if locked:
+            try: fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError: pass
+        fh.close()
+
+
 def run_one(a, gid, build, var, route, out, lock):
     build, out = build.resolve(), out.expanduser().resolve()
     var = {k: str(Path(v).expanduser().resolve()) if k in ('host', 'patched', 'msl', 'shmap') else v for k, v in var.items()}
@@ -157,7 +197,8 @@ def run_one(a, gid, build, var, route, out, lock):
     if not romfs.is_dir(): romfs = rfs.source(newest(build.glob('extract/v*')))
     prof = build / 'profile' / gid if (build / 'profile' / gid / 'game.tsv').is_file() else REPO / 'dm/games' / gid
     out.mkdir(parents=True, exist_ok=True); save, temp = out / 'save', out / 'temp'
-    shutil.rmtree(save, ignore_errors=True); shutil.copytree(a.save, save); temp.mkdir(exist_ok=True)
+    _clean_run_dir(out)
+    shutil.copytree(a.save, save); temp.mkdir(exist_ok=True)
     env.update(DM_ROOT=str(build), DM_ROMFS=str(romfs), DM_SAVE=str(save), DM_TEMP=str(temp), DM_MSL_DIR=str(var.get('msl') or build / 'shader/cache'),
                DM_FONT_DIR=str(build / 'font'), DM_NVN_SHMAP=str(var.get('shmap') or prof / 'shader_map.tsv'), DM_AUDIO='0', DM_DISCORD='0', DM_KEYS=route['keys'],
                DM_NVN_TSV=str(out / 'frames.tsv'), DM_NVN_TSV_CALLS='0', DM_CTL=str(out / 'ctl'), DM_METAL_HUD='0' if a.no_hud else '1')
@@ -364,25 +405,27 @@ def run_benchmark():
     unit = 'frames' if route.get('frames') else 's'
     print(f'{gid}, route {a.route!r} ({route["about"]}): window {route["from"]:g}–{route["from"] + route["secs"]:g} {unit}; {len(variants)} variant(s) × {a.runs} run(s) → {out}', flush=True)
     results = {k: [] for k in variants}
-    for i in range(a.runs):
-        for label, var in variants.items():
-            d = out / f'{label}-{i + 1}'
-            s = run_one(a, gid, build, var, route, d, lock); results[label].append(s)
-            sub_note = f', submission {s["sub_cpu_p50"]} ms ({s["sub_us_draw"]} us a draw)' if s.get('sub_us_draw') is not None else ''
-            if s.get('host_exit') is not None: line = f'host exited early with {s["host_exit"]} (see {d / "log.txt"})'
-            elif s.get('frames'): line = f'{s["fps"]} fps, frame p50 {s["frame_p50"]} / p99 {s["frame_p99"]} / max {s["frame_max"]} ms, GPU p50 {s["gpu_p50"]} / mean {s.get("gpu_mean")} ms, span p50 {s.get("span_p50")} ms{sub_note}'
-            else: line = f'no frames (see {d / "log.txt"})'
-            print(f'  {label} run {i + 1}: {line}', flush=True)
-    keys = ['fps', 'frame_p50', 'frame_p95', 'frame_p99', 'frame_max', 'frame_mean', 'shown_p99', 'shown_max', 'dropped', 'over_budget', 'gpu_p50', 'gpu_p95', 'gpu_mean', 'span_p50',
-            'sub_cpu_mean', 'passes', 'draws']
-    sub_keys = ['draws_p50', 'sub_cpu_p50', 'sub_us_draw', 'sub_minstr_p50', 'sub_kinstr_draw']
-    if any(r.get(k) is not None for rs_ in results.values() for r in rs_ if run_ok(r) for k in sub_keys): keys += sub_keys
-    keys += ['game_speed', 'red_lines']
-    md = (f'{gid}, route `{a.route}` ({route["about"]}), window {route["secs"]:g} {unit}, fps target {a.fps or "profile"}; '
-          f'medians over runs (range); times in ms; over_budget = frames longer than 1.5 frame times\n\n' + table(results, keys) + '\n')
-    (out / 'results.md').write_text(md)
-    options = {k: v for k, v in vars(a).items() if k not in ('build', 'save')}
-    (out / 'results.json').write_text(json.dumps({'game': gid, 'route': a.route, **options, 'save': str(a.save), 'variants': variants, 'results': results}, indent=1, default=str))
+    with hold_out_lock(out):
+        for name in ('results.md', 'results.json'): (out / name).unlink(missing_ok=True)
+        for i in range(a.runs):
+            for label, var in variants.items():
+                d = out / f'{label}-{i + 1}'
+                s = run_one(a, gid, build, var, route, d, lock); results[label].append(s)
+                sub_note = f', submission {s["sub_cpu_p50"]} ms ({s["sub_us_draw"]} us a draw)' if s.get('sub_us_draw') is not None else ''
+                if s.get('host_exit') is not None: line = f'host exited early with {s["host_exit"]} (see {d / "log.txt"})'
+                elif s.get('frames'): line = f'{s["fps"]} fps, frame p50 {s["frame_p50"]} / p99 {s["frame_p99"]} / max {s["frame_max"]} ms, GPU p50 {s["gpu_p50"]} / mean {s.get("gpu_mean")} ms, span p50 {s.get("span_p50")} ms{sub_note}'
+                else: line = f'no frames (see {d / "log.txt"})'
+                print(f'  {label} run {i + 1}: {line}', flush=True)
+        keys = ['fps', 'frame_p50', 'frame_p95', 'frame_p99', 'frame_max', 'frame_mean', 'shown_p99', 'shown_max', 'dropped', 'over_budget', 'gpu_p50', 'gpu_p95', 'gpu_mean', 'span_p50',
+                'sub_cpu_mean', 'passes', 'draws']
+        sub_keys = ['draws_p50', 'sub_cpu_p50', 'sub_us_draw', 'sub_minstr_p50', 'sub_kinstr_draw']
+        if any(r.get(k) is not None for rs_ in results.values() for r in rs_ if run_ok(r) for k in sub_keys): keys += sub_keys
+        keys += ['game_speed', 'red_lines']
+        md = (f'{gid}, route `{a.route}` ({route["about"]}), window {route["secs"]:g} {unit}, fps target {a.fps or "profile"}; '
+              f'medians over runs (range); times in ms; over_budget = frames longer than 1.5 frame times\n\n' + table(results, keys) + '\n')
+        _write_atomic(out / 'results.md', md)
+        options = {k: v for k, v in vars(a).items() if k not in ('build', 'save')}
+        _write_atomic(out / 'results.json', json.dumps({'game': gid, 'route': a.route, **options, 'save': str(a.save), 'variants': variants, 'results': results}, indent=1, default=str))
     print('\n' + md)
     sys.exit(0 if all(run_ok(r) for rs_ in results.values() for r in rs_) else 1)
 
