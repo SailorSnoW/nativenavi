@@ -462,6 +462,59 @@ def pooled(ex, jobs, total, start=0, chunk=1):
     return [r for f in futures for r in f.result()]
 
 
+def write_packages(pkg, keys):
+    """<stage>_<group>.bin, each record written as it is made: the packages are not held in memory a second time. → (map rows, facts, records per stage).
+    Only one source group's files are open at a time; on a failure the files written so far are removed"""
+    os.makedirs(pkg, exist_ok=True)
+    for f in os.listdir(pkg):
+        if f.endswith('.bin'): os.unlink(os.path.join(pkg, f))
+    counts = collections.Counter()
+    rows = []
+    facts = {}
+    stat = collections.Counter()
+    active, writers, written = None, {}, []
+    def close_writers():
+        for fh in writers.values(): fh.close()
+        writers.clear()
+    try:
+        for key in sorted(keys, key=lambda k: (group(keys[k][0]), keys[k][0], k)):   # the same input gives byte-identical output; a group's records are contiguous
+            where, st, ctl, code = keys[key]
+            grp = group(where)
+            if grp != active:
+                close_writers()
+                active = grp
+            name = f'{st}_{grp}.bin'
+            rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28))
+            struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
+            rec += code + ctl
+            if rec.find(CTL_MAGIC, 0x38) != 0x38 + len(code): red(f'key {key}: the control magic appears in the code area, dmsh_build would split the record wrongly')
+            if rec.count(b'BTCDBTCD') != 1: red(f'key {key}: the record separator appears inside the record')
+            if st == 'cs':
+                # shared memory from +0x64: not yet seen nonzero (unverified)
+                at = (0x58, 0x64)
+                x, y, z = struct.unpack_from('<3I', ctl, at[0])
+                sh = struct.unpack_from('<I', ctl, at[1])[0]
+                if not x * y * z: red(f'compute shader {key}: control +{at[0]:#x} thread group is 0 ({where})')
+                facts[key] = {'local': [x, y, z], 'shared': (sh + 15) // 16 * 16}
+            fh = writers.get(name)
+            if fh is None:
+                path = os.path.join(pkg, name)
+                fh = writers[name] = open(path, 'wb')
+                written.append(path)
+            fh.write(rec)
+            rows.append((name, counts[name], STAGE_NAME[st], key, where))
+            counts[name] += 1
+            stat[st] += 1
+    except BaseException:   # red() exits: no package is left half written
+        close_writers()
+        for path in written:
+            try: os.unlink(path)
+            except OSError: pass
+        raise
+    close_writers()
+    return rows, facts, stat
+
+
 def main():
     args = sys.argv[1:]
     as_json = args[:1] == ['--json-paths']
@@ -494,33 +547,7 @@ def main():
     keys, pairs, per_src = merge_keys(results)
     prog = {(a, b) for a, b, *t in pairs if t} - pairs
     pairs = {x for x in pairs if len(x) == 2}
-    os.makedirs(pkg, exist_ok=True)
-    for f in os.listdir(pkg):
-        if f.endswith('.bin'): os.unlink(os.path.join(pkg, f))
-    recs = collections.defaultdict(list)
-    rows = []
-    facts = {}
-    stat = collections.Counter()
-    for key in sorted(keys, key=lambda k: (group(keys[k][0]), keys[k][0], k)):   # the same input gives byte-identical output
-        where, st, ctl, code = keys[key]
-        name = f'{st}_{group(where)}.bin'
-        rec = bytearray(b'BTCDBTCD' + bytes.fromhex(key) + bytes(0x28))
-        struct.pack_into('<2I', rec, 0x28, len(ctl), len(code))
-        rec += code + ctl
-        if rec.find(CTL_MAGIC, 0x38) != 0x38 + len(code): red(f'key {key}: the control magic appears in the code area, dmsh_build would split the record wrongly')
-        if rec.count(b'BTCDBTCD') != 1: red(f'key {key}: the record separator appears inside the record')
-        rows.append((name, len(recs[name]), STAGE_NAME[st], key, where))
-        recs[name].append(bytes(rec))
-        stat[st] += 1
-        if st == 'cs':
-            # shared memory from +0x64: not yet seen nonzero (unverified)
-            at = (0x58, 0x64)
-            x, y, z = struct.unpack_from('<3I', ctl, at[0])
-            sh = struct.unpack_from('<I', ctl, at[1])[0]
-            if not x * y * z: red(f'compute shader {key}: control +{at[0]:#x} thread group is 0 ({where})')
-            facts[key] = {'local': [x, y, z], 'shared': (sh + 15) // 16 * 16}
-    for name, rr in recs.items():
-        with open(os.path.join(pkg, name), 'wb') as f: f.write(b''.join(rr))
+    rows, facts, stat = write_packages(pkg, keys)
     with open(mapout, 'w') as f:
         f.write(f'# kind: evidence  {NOTE} (BNSH / BAHS in RomFS + main) → control section + code area keys (dm/gfx/tools/shader_split.py)\n')
         f.write('# column 5 records where each key first appears, a copy in the game before one in an add-on; no PC shader pairing supplied\n')
