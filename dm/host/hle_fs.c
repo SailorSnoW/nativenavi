@@ -520,13 +520,20 @@ static Result save_path_error(const char *op, const char *path) {
     if (!fs_guest_error(e)) save_poison_path(path, e);
     errno = e; return err_res(op, path);
 }
+// A save manager that retries refused writes in a tight loop would fill the log: name the first eight
+static _Atomic uint64_t g_ro_write_logs;
+static void log_ro_write(const char *path) {
+    uint64_t k = atomic_fetch_add(&g_ro_write_logs, 1);
+    if (k < 8) LOG("fs write to a read-only mount: %s", path);
+    else if (k == 8) LOG("fs write to a read-only mount: %s (suppressing further messages)", path);
+}
 // One lock for resolution, create, rename and enumeration: aliases and xattrs publish together.
 #define HP_ACCESS(path, create, mutating) PATH_LOCK(); char hp[1024]; int ro = 0; if (!host_path_ex(path, hp, sizeof hp, &ro, create)) return (mutating) ? save_path_error("path", path) : err_res("path", path)
 #define HP_EX(path, create) HP_ACCESS(path, create, 0)
 #define HP(path) HP_EX(path, 0)
-#define RW() if (ro) { LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW() if (ro) { log_ro_write(hp); return RES_FAIL; }
 // An existing target answers "already exists", the only failure the game understands (with a generic one it goes on with a null handle).
-#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; log_ro_write(hp); return RES_FAIL; }
 
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs8MountRomEPKcPvm", "fsp-srv; rom → host RomFS directory", Result, h_fs_MountRom, const char *name, void *cache, size_t sz) { dm_thread_service_request();
@@ -762,7 +769,7 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     if (img_path(path, &mi, &k)) {
         if (k < 0) return err_res("open", path);
         if (!g_mnt[mi].img->e[k].type) return RES_PATH_NOT_FOUND;
-        if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
+        if (mode & (MODE_WRITE | MODE_APPEND)) { log_ro_write(path); return RES_FAIL; }
         *out = FH_OUT(IMG_HANDLE(mi, k));
         fslog_open(IMG_HANDLE(mi, k), path);
         if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → image entry %lld", (now_ns() - g_t0_ns) / 1e9, path, mode, (long long)k);
