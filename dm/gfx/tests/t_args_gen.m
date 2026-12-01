@@ -208,5 +208,80 @@ int main(void) { @autoreleasepool {
         CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "ub_padded rollover submission completed"); mtl_drain();
         CHECK(x[0] == 49, "GPU read the zero-padded UBO copy from the old arena");
     }
+    // A program switch keeps the other programs' blocks (they are valid by their stage's generation), a compute switch dirties stage 5 only, and a texture pool shader's block
+    // is patched on a uniform-only change but written again when the pool tables change (g_psnap_gen)
+    {
+        id<MTLLibrary> lib4 = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+            "struct ArgsP { device uint *p [[id(0)]]; constant uint *c [[id(1)]]; const device uint64_t *pool [[id(2)]]; };\n"
+            "struct V { float4 pos [[position]]; float size [[point_size]]; };\n"
+            "fragment float4 fs() { return float4(1); }\n"
+            "vertex V vp(constant ArgsP &a [[buffer(0)]]) { a.p[0] = a.c[0] + (uint)(a.pool[0] != 0); return V{float4(0, 0, 0, 1), 1}; }\n"
+            "vertex V vp2(constant ArgsP &a [[buffer(0)]]) { a.p[0] = a.c[0] + 2u; return V{float4(0, 0, 0, 1), 1}; }\n" options:nil error:&error];
+        CHECK(lib4 != nil, "synthetic texture pool shader compiles");
+        NvShader *vp = [NvShader new]; vp->stage = 0; vp->fn = [lib4 newFunctionWithName:@"vp"]; vp->rf.nb = 3; vp->rf.pool = 1; vp->rf.bindless = 1;
+        snprintf(vp->key, sizeof vp->key, "72000000000000fd_p");
+        vp->ae = [vp->fn newArgumentEncoderWithBufferIndex:0]; vp->arg_len = vp->ae.encodedLength;
+        vp->rf.b[0] = (nvn_rbind){.kind = NVN_RB_SBUFP, .rw = 1, .reg = 0, .aid = 0};
+        vp->rf.b[1] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 1};
+        vp->rf.b[2] = (nvn_rbind){.kind = NVN_RB_TEXP, .dtt = MTLTextureType2D, .dpf = NVN_DPF_FLOAT, .aid = 2};
+        NvShader *vp2 = [NvShader new]; vp2->stage = 0; vp2->fn = [lib4 newFunctionWithName:@"vp2"]; vp2->rf.nb = 2;
+        snprintf(vp2->key, sizeof vp2->key, "72000000000000fc_p");
+        vp2->ae = [vp2->fn newArgumentEncoderWithBufferIndex:0]; vp2->arg_len = vp2->ae.encodedLength;
+        vp2->rf.b[0] = (nvn_rbind){.kind = NVN_RB_SBUFP, .rw = 1, .reg = 0, .aid = 0};
+        vp2->rf.b[1] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 1};
+        NvShader *cs = [NvShader new]; cs->stage = 5;
+        prog_t p1 = {.magic = MAGIC('P', 'R', 'O', 'G'), .serial = 940001}, p2 = {.magic = MAGIC('P', 'R', 'O', 'G'), .serial = 940002}, pc = {.magic = MAGIC('P', 'R', 'O', 'G'), .serial = 940003};
+        NvProg *np1 = [NvProg new]; np1->sh[0] = vp; serial_put(p1.serial, np1);
+        NvProg *np2 = [NvProg new]; np2->sh[0] = vp2; serial_put(p2.serial, np2);
+        NvProg *npc = [NvProg new]; npc->sh[5] = cs; serial_put(pc.serial, npc);
+        id<MTLRenderPipelineState> pvp = lib4 ? pipeline(lib4, vp) : nil, pvp2 = lib4 ? pipeline(lib4, vp2) : nil;
+        CHECK(pvp && pvp2, "texture pool pipelines"); if (!pvp || !pvp2) return 1;
+
+        // the pools join the uniform-only patch; handles read from uniform buffers do not
+        static const uint8_t ok_kinds[] = {NVN_RB_TEXP, NVN_RB_SAMPP};
+        for (size_t k = 0; k < sizeof ok_kinds / sizeof ok_kinds[0]; k++) {
+            NvShader *s = [NvShader new]; s->rf.nb = 2;
+            s->rf.b[0] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 0};
+            s->rf.b[1] = (nvn_rbind){.kind = ok_kinds[k], .aid = 1};
+            CHECK(args_cbuf_only(s) == 1, "a texture or sampler pool binding allows the uniform-only patch");
+        }
+        static const uint8_t no_kinds[] = {NVN_RB_TEXH, NVN_RB_SAMPH, NVN_RB_TEXU, NVN_RB_IMGU};
+        for (size_t k = 0; k < sizeof no_kinds / sizeof no_kinds[0]; k++) {
+            NvShader *s = [NvShader new]; s->rf.nb = 2;
+            s->rf.b[0] = (nvn_rbind){.kind = NVN_RB_CBUF, .reg = 0, .aid = 0};
+            s->rf.b[1] = (nvn_rbind){.kind = no_kinds[k], .aid = 1};
+            CHECK(args_cbuf_only(s) == 0, "a handle read from a uniform buffer stays out of the uniform-only patch");
+        }
+
+        x[0] = 0;
+        mtl_sub_begin(); state_reset();
+        id<MTL4RenderCommandEncoder> en4 = pass_open(); if (!en4) return 1;
+        args_dirty_all();
+        bind_ssbo(x); bind_ubo(u1);
+        p_bind_program bp1 = {&p1, 0x1f}, bp2 = {&p2, 0x1f}, bpc = {&pc, 0x20};
+        uint64_t ep0 = enc_n(), pp0 = patch_n(), rp0 = reuse_n();
+        state_op(OP_BIND_PROGRAM, &bp1);
+        DRAW(en4, vp, pvp);
+        state_op(OP_BIND_PROGRAM, &bp2);
+        DRAW(en4, vp2, pvp2);
+        uint64_t g0 = g_args_gen[0], g1 = g_args_gen[1], g2 = g_args_gen[2], g3 = g_args_gen[3], g4 = g_args_gen[4], g5 = g_args_gen[5];
+        state_op(OP_BIND_PROGRAM, &bpc);
+        CHECK(g_args_gen[0] == g0 && g_args_gen[1] == g1 && g_args_gen[2] == g2 && g_args_gen[3] == g3 && g_args_gen[4] == g4 && g_args_gen[5] != g5, "a compute program switch dirties stage 5 only");
+        state_op(OP_BIND_PROGRAM, &bp1);
+        CHECK(g_args_gen[0] == g0, "a graphics program switch leaves the stage's generation");
+        DRAW(en4, vp, pvp);
+        CHECK(enc_n() == ep0 + 2 && reuse_n() == rp0 + 1, "back on the first program with the same bindings, its block is reused");
+        bind_ubo(u2);
+        DRAW(en4, vp, pvp);
+        CHECK(enc_n() == ep0 + 2 && patch_n() == pp0 + 1, "a texture pool shader's block is patched when only a uniform buffer changed");
+        g_psnap_gen++;
+        bind_ubo(u1);
+        DRAW(en4, vp, pvp);
+        CHECK(enc_n() == ep0 + 3 && patch_n() == pp0 + 1, "a pool table change writes the block whole instead of patching it");
+        rp_end();
+        CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "texture pool submission completed"); mtl_drain();
+        CHECK(x[0] == 2, "the last draw read the uniform buffer and the pool table bound at the time");
+        serial_del(p1.serial); serial_del(p2.serial); serial_del(pc.serial);
+    }
     printf("t_args_gen: %d checks, %d failed\n", checks, failed); return failed != 0;
 } }

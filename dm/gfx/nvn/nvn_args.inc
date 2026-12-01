@@ -768,14 +768,15 @@ static inline void sblen_put(uint32_t *t, const nvn_rbind *b, uint64_t len, uint
     t[2 * (b->sbx - 1)] = (uint32_t)before; t[2 * (b->sbx - 1) + 1] = (uint32_t)total;
 }
 // Patchable when only uniform bindings changed: every binding is a plain CBUF slot, CBSIZE or TBIAS, and none is GMEM / GMEML. An allow-list, so a new kind is never patched.
+// A pool (TEXP / SAMPP) is kept: a base change dirties every stage, and encode_args checks g_psnap_gen before it patches.
 static int args_cbuf_only(__unsafe_unretained NvShader *sh) {
     if (__builtin_expect(g_res_check_on, 0)) return 0;
     if (sh->ab_cbuf_only) return sh->ab_cbuf_only == 1;
     int ok = 1, cb = 0;
     for (int i = 0; i < sh->rf.nb && ok; i++) switch (sh->rf.b[i].kind) {
         case NVN_RB_CBUF: cb = 1; break;
-        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_TEX: case NVN_RB_IMG: case NVN_RB_SBUFP: case NVN_RB_SUPPORT: case NVN_RB_C1:
-        case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_BORDER: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: break;
+        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_TEX: case NVN_RB_IMG: case NVN_RB_SBUFP: case NVN_RB_TEXP: case NVN_RB_SAMPP: case NVN_RB_SUPPORT:
+        case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_PUSH: case NVN_RB_BORDER: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: break;
         default: ok = 0;
     }
     sh->ab_cbuf_only = ok && cb ? 1 : 2;

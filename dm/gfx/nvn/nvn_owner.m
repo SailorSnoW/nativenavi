@@ -10,31 +10,20 @@
 
 pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 
-// Generation of what serials resolve to, +1 per change; caches record it and reuse what they fetched while unchanged. own_note names the serial (ser_sync, pool_gpu); a change
-// without a note (own_epoch) or one the ring lost resyncs everything. Under g_snote_lk (taken under g_smu or alone, never the other way)
+// Generation of what serials resolve to, +1 per change; caches record it and reuse what they fetched while unchanged. own_note names the serial in g_ser_log, which the
+// texture ID cache (ser_sync) and the pool tables (pool_gpu) walk; a change without a note (own_epoch) or one the ring lost resyncs everything. Under g_snote_lk (taken under
+// g_smu or alone, never the other way)
 _Atomic uint64_t g_ser_gen = 1;
 static os_unfair_lock g_snote_lk = OS_UNFAIR_LOCK_INIT;
-static uint64_t g_snote[SER_NOTES];
-static unsigned g_nsnote;
 typedef struct { uint64_t gen, serial; } ser_lnote;
 static ser_lnote g_ser_log[SER_LOG];
 void own_note(uint64_t serial) {
     os_unfair_lock_lock(&g_snote_lk);
-    if (g_nsnote < SER_NOTES) g_snote[g_nsnote++] = serial;
     uint64_t g = atomic_fetch_add(&g_ser_gen, 1) + 1;
     g_ser_log[g % SER_LOG] = (ser_lnote){g, serial};
     os_unfair_lock_unlock(&g_snote_lk);
 }
 void own_epoch(void) { atomic_fetch_add(&g_ser_gen, 1); }
-unsigned own_notes_take(uint64_t out[SER_NOTES], uint64_t *gen) {
-    os_unfair_lock_lock(&g_snote_lk);
-    *gen = g_ser_gen;
-    unsigned n = g_nsnote;
-    memcpy(out, g_snote, n * sizeof *out);
-    g_nsnote = 0;
-    os_unfair_lock_unlock(&g_snote_lk);
-    return n;
-}
 int own_note_at(uint64_t gen, uint64_t *serial) {
     os_unfair_lock_lock(&g_snote_lk);
     const ser_lnote *sn = &g_ser_log[gen % SER_LOG];
