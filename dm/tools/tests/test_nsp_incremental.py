@@ -562,12 +562,39 @@ class RewriteWorkers(Base):
             with self.subTest(value=value):
                 out = self.tmp / f'patched-{value or "auto"}'
                 env = {'DM_GAME': str(self.src), 'DM_REWRITE_J': value}
+                def fake_rewrite(cmd, **kw):
+                    dst, mod = Path(cmd[3]), cmd[4]
+                    (dst / f'{mod}.patched.bin').write_bytes(b'rewritten')
+                    (dst / f'{mod}.fixups.tsv').write_text('# BUILD_ID\taaa\n')
+                    (dst / f'{mod}.gates.tsv').write_text('')
+                    return mock.Mock(p=mock.Mock(returncode=0, poll=lambda: 0), finish=lambda: 0, stragglers=[])
                 with mock.patch.object(nsp, 'patch_files', return_value=[]), \
                      mock.patch.object(nsp.os, 'cpu_count', return_value=14), mock.patch.object(nsp.time, 'sleep'), \
-                     mock.patch.object(nsp.proc_group, 'Group', return_value=mock.Mock(p=mock.Mock(returncode=0, poll=lambda: 0), finish=lambda: 0, stragglers=[])) as popen:
+                     mock.patch.object(nsp.proc_group, 'Group', side_effect=fake_rewrite) as popen:
                     nsp.rewrite(Path(sys.executable), REPO, self.ex / 'ExeFS', out, env, self.tmp / 'logs', g)
                 self.assertEqual(popen.call_args.kwargs['env']['DM_REWRITE_J'], expected)
                 self.assertEqual(env['DM_REWRITE_J'], value)
+
+    def test_incomplete_outputs_are_neither_reused_nor_published(self):   # the host stops without a fixups.tsv and registers no gate without a gates.tsv
+        g = game.Game(self.src); out = self.tmp / 'patched'; env = {'DM_GAME': str(self.src)}
+        writes = {'all': ('patched.bin', 'fixups.tsv', 'gates.tsv'), 'some': ('patched.bin', 'fixups.tsv')}
+        def rewrite(files):
+            def fake(cmd, **kw):
+                for ext in writes[files]: (Path(cmd[3]) / f'{cmd[4]}.{ext}').write_text(ext)
+                return mock.Mock(p=mock.Mock(returncode=0, poll=lambda: 0), finish=lambda: 0, stragglers=[])
+            return mock.patch.object(nsp.proc_group, 'Group', side_effect=fake)
+        with mock.patch.object(nsp, 'patch_files', return_value=[]), mock.patch.object(nsp.time, 'sleep'):
+            with rewrite('some'), self.assertRaisesRegex(nsp.BuildError, r'without writing main\.gates\.tsv'):
+                nsp.rewrite(Path(sys.executable), REPO, self.ex / 'ExeFS', out, env, self.tmp / 'logs', g)
+            self.assertFalse(out.exists())
+            with rewrite('all') as spawn:
+                nsp.rewrite(Path(sys.executable), REPO, self.ex / 'ExeFS', out, env, self.tmp / 'logs', g)
+                nsp.rewrite(Path(sys.executable), REPO, self.ex / 'ExeFS', out, env, self.tmp / 'logs', g)
+                self.assertEqual(spawn.call_count, len(g.modules_in(self.ex / 'ExeFS')))   # the second reused
+                (out / 'main.gates.tsv').unlink()
+                nsp.rewrite(Path(sys.executable), REPO, self.ex / 'ExeFS', out, env, self.tmp / 'logs', g)
+                self.assertEqual(spawn.call_count, 2 * len(g.modules_in(self.ex / 'ExeFS')))
+            self.assertTrue((out / 'main.gates.tsv').is_file())
 
     def test_invalid_workers_fail_before_reading_the_modules(self):
         for value in ('0', '-1', 'many'):

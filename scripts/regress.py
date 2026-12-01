@@ -56,6 +56,7 @@ proc_group = load_module('proc_group', REPO / 'dm/tools/proc_group.py')
 tree_tar = load_module('tree_tar', REPO / 'dm/tools/tree_tar.py')
 shader_cache = load_module('shader_cache', REPO / 'dm/tools/shader_cache.py')
 shader_lib = load_module('shader_lib', REPO / 'dm/tools/shader_lib.py')
+rewrite_outputs = load_module('rewrite_outputs', REPO / 'dm/tools/rewrite_outputs.py')
 rfs = shader_lib.romfs
 ROOT = Path(os.environ.get('REGRESS_ROOT', ''))
 GAMES = Path(os.environ.get('REGRESS_GAMES', ''))
@@ -649,7 +650,7 @@ def build_modules_key(patched):
 
 
 def modules_complete(dst, names):
-    return (dst / '.done').is_file() and all((dst / f'{m}.{ext}').is_file() for m in names for ext in ('patched.bin', 'fixups.tsv', 'gates.tsv'))
+    return (dst / '.done').is_file() and not rewrite_outputs.missing(dst, names)
 
 
 def modules_for(tree, g, rewrite, jobs):
@@ -709,6 +710,9 @@ def modules_for(tree, g, rewrite, jobs):
         try: proc_group.stop_all([grp for grp, _ in groups.values()], stop_sig)
         finally:
             for _, f in groups.values(): f.close()
+    if missing := rewrite_outputs.missing(tmp, src):
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise HarnessError(f'{g.id}: patch_nso.py of {tree.id} finished without writing {", ".join(missing)}')
     (tmp / '.done').write_text('')
     # another harness may have finished the same key meanwhile
     if dst.exists():

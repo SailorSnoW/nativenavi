@@ -14,6 +14,7 @@ import shader_lib
 import shader_cache
 import vol_space
 import pso_carry
+import rewrite_outputs
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_nup
 
@@ -845,7 +846,7 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
     except OSError: own = []
     key = fingerprint(('files', [repo / 'dm/tools' / f for f in REWRITER_FILES] + patch_files(repo, exe_dir, mods, env.get('DM_GAME')) + list(src.values())), mods, capstone.__version__,
                       {k: env.get(k) for k in ('DM_PATCH_FRONT', 'DM_GAME')}, own)
-    if all((out / f'{m}.patched.bin').is_file() for m in mods) and reused(kf, key) is not None:
+    if not rewrite_outputs.missing(out, mods) and reused(kf, key) is not None:
         PROG.end(f'{", ".join(mods)}, reused (inputs unchanged)'); return
     tmp = out.with_name(out.name + '.partial'); rmtree(tmp); tmp.mkdir(parents=True); logs.mkdir(parents=True, exist_ok=True)
     PROG.set(step=', '.join(mods), done=0, total=len(mods), unit='modules')
@@ -894,6 +895,8 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
         stop_sig = signal.SIGINT; raise
     finally:
         stop_remaining()
+    if missing := rewrite_outputs.missing(tmp, mods):
+        PROG.end(ok=False); raise BuildError(f'patch_nso.py finished without writing {", ".join(missing)}')
     rmtree(kf); swap_in(tmp, out); kf.write_text(f'{key}\n')
     PROG.end(', '.join(mods))
 
@@ -1468,13 +1471,14 @@ def practice_tools(py, repo, work, game, patched, host, env, logs, g, on=True):
     key = fingerprint(pin['sha256'], bid, ('files', [repo / 'dm/tools' / f for f in REWRITER_FILES] + patch_files(repo, src, [PRACTICE_MODULE], env.get('DM_GAME')) + [host]),
                       capstone.__version__, {k: env.get(k) for k in ('DM_PATCH_FRONT', 'DM_GAME')})
     note = f'sloperinaGZ {pin["release"]}, {PRACTICE_MODULE} and {ipsname}'
-    if (out / f'{PRACTICE_MODULE}.fixups.tsv').is_file() and (out / ipsname).is_file() and reused(kf, key) is not None:
+    if not rewrite_outputs.missing(out, [PRACTICE_MODULE]) and (out / ipsname).is_file() and reused(kf, key) is not None:
         PROG.end(f'{note}, reused (inputs unchanged)'); return out, None
     rmtree(kf)
     tmp = patched / f'{PRACTICE_DIR}.partial'; rmtree(tmp); tmp.mkdir()
     PROG.set(step=f'rewriting {PRACTICE_MODULE}')
     rc = run([py, repo / 'dm/tools/patch_nso.py', src / PRACTICE_MODULE, tmp, PRACTICE_MODULE], logs / f'rewrite_{PRACTICE_MODULE}.log', env=env, fatal=False)
     if rc: rmtree(tmp); return failed(f'patch_nso.py exit code {rc} on {PRACTICE_MODULE} ({logs / f"rewrite_{PRACTICE_MODULE}.log"})')
+    if missing := rewrite_outputs.missing(tmp, [PRACTICE_MODULE]): rmtree(tmp); return failed(f'patch_nso.py finished without writing {", ".join(missing)}')
     for n in (ipsname, 'LICENSE'): shutil.copyfile(src / n, tmp / n)
     PROG.set(step=f'the host checks {ipsname}')
     if why := practice_check(host, patched, tmp, ipsname, work, env, logs): rmtree(tmp); return failed(why)
