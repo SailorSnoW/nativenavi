@@ -28,7 +28,7 @@
 #    (DM_NVN_TSV), peak footprint, screenshot hashes. Full mode runs the pipeline prebuild first (DM_PSO_PREBUILD=tool); --quick does not.
 #    Route, dm/games/<id>/smoke.tsv, key <TAB> value: save (a folder of the game folder, `run` = <id>_build/run/save, `new` = empty), keys (DM_KEYS), secs (full run),
 #    quick (default 60), reach (<frame>@<seconds>), window (<start> <TAB> <length>: the frame-time window), shots (seconds, comma-separated), hang (seconds without
-#    a frame, default 20), prebuild (on / off, default on), capture (the frame `capture` records).
+#    a frame, default 20); secs, quick, reach, window and shots are seconds of play, counted from the first frame, prebuild (on / off, default on), capture (the frame `capture` records).
 # 3. Baselines: `baseline` records a revision's runs in regress/baselines/<commit>/; `check` records a missing one first.
 # 4. Replay (GPU only): the capture (DM_NVN_CAPTURE, wall clock, DM_PSO_HYBRID=0, no prebuild) replayed --repeat times by each revision's nvn_replay with its libraries.
 #    `capture` stores its noise (most pixels a fresh replay differs from the live frame) in regress/captures/. A candidate beyond TOL replay_noise_x × noise while the
@@ -903,8 +903,8 @@ def save_digest(d):
 
 def smoke_context(g, art, route, a, hardware):
     env = {k: v for k, v in os.environ.items() if k.startswith(('DM_', 'DMSH_', 'XLATE_'))}
-    # checks 2: a cached run of an earlier number cannot tell whether the profile's depth matched
-    return json.loads(json.dumps({'checks': 2, 'route': route, 'save': save_digest(save_source(g, route)), 'host': art['host_key'], 'modules': art['modules_key'], 'chain': art['manifest']['key'],
+    # checks 2: whether the profile's depth matched; 3: route seconds count from the first frame (a cached run of an earlier number is recorded again)
+    return json.loads(json.dumps({'checks': 3, 'route': route, 'save': save_digest(save_source(g, route)), 'host': art['host_key'], 'modules': art['modules_key'], 'chain': art['manifest']['key'],
                                  'profile': digest(sorted(art['profile'].glob('*.tsv'))), 'machine': hardware, 'tools': a.tools_fp, 'env': env, 'overrides': a.env,
                                  'no_hud': a.no_hud, 'runs': a.runs, 'prebuild_limit': a.prebuild_limit, 'prebuild_hang': a.prebuild_hang}))
 
@@ -942,8 +942,9 @@ def smoke_run(g, tree, art, route, quick, outdir, a):
     env['DM_KEYS'] = route['keys']
     if not prebuild: env['DM_PSO_PREBUILD'] = '0'
     shots = [t for t in route['shots'] if t < secs - 1]
+    # a cold start prepares pipelines before its first frame (265 s on an M4), which the route's seconds of play leave out
     r = run_watched([host, modules], env, outdir, outdir / 'log.txt', a, limit=secs, hang=route['hang'], kind='game', what=f'{g.id} smoke', shots=shots,
-                    frames=outdir / 'frames.tsv')
+                    frames=outdir / 'frames.tsv', start_limit=max(secs, a.prebuild_limit))
     text = (outdir / 'log.txt').read_text(errors='replace')
     red, crash_line, prep, _ = read_log(text)
     res['pipeline'] = pipeline_status(text, g.get_depth_zero)
@@ -956,11 +957,13 @@ def smoke_run(g, tree, art, route, quick, outdir, a):
         res['reached'] = (r['frame_at'](t) >= n) if t <= secs else None
     else: res['reached'] = r['max_frame'] > 0
     if (outdir / 'frames.tsv').is_file():
+        shift = r['first_frame_s'] or 0.0   # the frame rows count from the process start, a route from the first frame
         w0, wl = route['window'] or (secs / 2, secs / 2 - 2)
-        w1 = min(w0 + wl, secs - 1)
+        w0 += shift
+        w1 = min(w0 + wl, shift + secs - 1)
         if w1 > w0:
             s = bench.summary(*bench.frames(outdir / 'frames.tsv', w0, w1), w1 - w0, 1000.0 / 60)
-            res.update({k: s.get(k) for k in ('fps', 'frame_p50', 'frame_p99', 'frame_max', 'dropped', 'over_budget')}, window=[w0, w1])
+            res.update({k: s.get(k) for k in ('fps', 'frame_p50', 'frame_p99', 'frame_max', 'dropped', 'over_budget')}, window=[round(w0, 1), round(w1, 1)])
     res['shots'] = {}
     for t in shots:
         p = outdir / f'shot_{t:g}s.png'
@@ -979,8 +982,8 @@ def hang_evidence(p, cwd):
     return out.name if r.returncode == 0 and out.is_file() else None
 
 
-def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames=None, until=None):
-    """kind: what counts as progress, 'prebuild' (the log grows) or 'game' (a new row in the DM_NVN_TSV file)"""
+def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames=None, until=None, start_limit=None):
+    """kind: what counts as progress, 'prebuild' (the log grows) or 'game' (a new row in the DM_NVN_TSV file). A game's limit and shots count from its first frame; start_limit (default limit) bounds the start before it"""
     check_disk(a.min_free_gb)
     busy = not wait_idle(a.wait_idle)
     take_lock(a.lock, what)
@@ -991,16 +994,21 @@ def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames
         with open(log, 'w') as lf: p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)
         caf = subprocess.Popen(['caffeinate', '-d', '-i', '-w', str(p.pid)])
         todo = list(shots); last_fp = 0
+        start_cap = limit if start_limit is None else start_limit
         while p.poll() is None:
             el = time.monotonic() - t0
-            if el >= limit: break
+            # a game's limit is seconds of play: the prepare before its first frame (prepare_s) varies by minutes; start_cap bounds a start that never presents one
+            if kind == 'prebuild':
+                if el >= limit: break
+            elif st['first'] is None:
+                if el >= start_cap: break
+            elif el - st['first'] >= limit:
+                break
             if until and log.is_file():
                 with open(log, errors='replace') as fh:
                     fh.seek(st['upos']); chunk = fh.read(); cut = chunk.rfind('\n') + 1; st['upos'] += len(chunk[:cut].encode())
                 m = re.search(until, chunk[:cut])
                 if m: st['until'] = m.group(0); break
-            while todo and el >= todo[0]:
-                with open(cwd / 'ctl', 'a') as c: c.write(f'shot {cwd}/shot_{todo.pop(0):g}s.png\n')
             new = False
             if frames is not None and frames.is_file():
                 with open(frames, errors='replace') as fh:
@@ -1014,6 +1022,10 @@ def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames
             if new:
                 st['last_new'] = el; st['frame_t'].append((el, st['max_frame']))
                 if st['first'] is None and kind != 'prebuild': st['first'] = el
+            # from the first frame too: timed from the process start, a shot lands elsewhere on the title's moving camera when the prepare's length varies
+            base = 0.0 if kind == 'prebuild' else st['first']
+            while base is not None and todo and el - base >= todo[0]:
+                with open(cwd / 'ctl', 'a') as c: c.write(f'shot {cwd}/shot_{todo.pop(0):g}s.png\n')
             if (st['first'] is not None or kind == 'prebuild') and st['last_new'] is not None and el - st['last_new'] > hang:
                 st['hang'] = round(st['last_new'], 1); break
             if el - last_fp >= 1:
@@ -1035,10 +1047,11 @@ def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames
         if a.lock and bench.lock_holder(a.lock) == os.getpid(): a.lock.unlink(missing_ok=True)
     rc = None if stopped or p is None else p.returncode
     ft = st['frame_t']
+    t0f = st['first'] or 0.0
     def frame_at(t):
         best = -1
         for e, n in ft:
-            if e <= t: best = n
+            if e - t0f <= t: best = n
         return best
     return {'exit': rc, 'hang_at_s': st['hang'], 'first_frame_s': round(st['first'], 1) if st['first'] is not None else None, 'max_frame': st['max_frame'],
             'peak_mb': round(st['peak'] / 1048576) if st['peak'] else None, 'frame_at': frame_at, 't0': t0w, 'wall': round(time.monotonic() - t0, 1), 'busy': busy,
@@ -1581,7 +1594,7 @@ def main():
     p = sub.add_parser('chain', help='the static checks only'); p.add_argument('--baseline'); p.add_argument('--candidate', default='worktree'); common(p, smoke=False)
     p = sub.add_parser('capture', help='capture one frame per game (the route\'s capture frame) and measure its replay noise'); p.add_argument('--rev', default='main')
     p.add_argument('--repeat', type=int, default=8, help='fresh replays that measure the capture\'s noise (default 8)')
-    p.add_argument('--capture-limit', type=float, default=600, help='seconds the game may take to reach the frame and write it (default 600: a covered window runs at a third of the rate)'); common(p)
+    p.add_argument('--capture-limit', type=float, default=600, help='seconds of play from the first frame the game may take to reach the frame and write it, and the most the start before it may take (default 600: a covered window runs at a third of the rate)'); common(p)
     p = sub.add_parser('replay', help='replay each game\'s capture against a baseline and a candidate'); p.add_argument('--baseline'); p.add_argument('--candidate', default='worktree')
     p.add_argument('--repeat', type=int, default=3, help='fresh replays per revision (default 3)')
     p.add_argument('--wait-idle', type=float, default=900, help='seconds to wait for other builds to end before replaying (default 900)'); common(p, smoke=False)
