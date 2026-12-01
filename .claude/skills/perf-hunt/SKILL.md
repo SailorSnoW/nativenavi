@@ -121,7 +121,10 @@ file changes the chain, comments too.
 - **The slow state**: about one headless run in six or seven is 13–18 % slower
   in GPU time for its whole visit, with the same draws, passes and counters,
   on every chain; the cause is open (game note). Never conclude from a single
-  run. Drop such a run from an A/B, say that you did, and count it.
+  run. Drop such a run from an A/B, say that you did, and count it. To see
+  the GPU's clock beside a run, start `scripts/gpufreq.m` (IOReport, no root;
+  build line in its header) with it: normal runs sit at the top state in the
+  field, so a slow run's samples say whether that state is a clock state.
 - Measure the settings players use as well as the defaults (the note's
   "player's settings": render scale 0.70, MetalFX, `DM_NVN_BARRIER=game`). A
   gain can vanish there: MetalFX replaces the NDSR network, so a faster
