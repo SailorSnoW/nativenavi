@@ -883,6 +883,146 @@ static inline __attribute__((always_inline)) void dm_blend0(thread main0_out& dm
 BLEND_ZERO_PARAM = f'constant dm_blend_state& dm_blend [[buffer({abi.BLEND_BUFFER})]]'
 
 
+# A workaround of Apple's GPU compiler (docs/reference/shaders.md#a-discarded-path-that-writes-its-outputs): on an M2 Pro (applegpu_g14s, macOS 27.2) at -O1, output writes
+# and blend guards on a return already discarded (Maxwell's KIL, then a branch to EXIT: `if (c) { discard_fragment(); }` ... `if (c) { out.<m> = ...; return out; }`, or the
+# same after an unconditional discard) corrupted pixels around the discarded ones. They are dead and go; the control flow stays, so derivatives keep their helper lanes.
+_DISCARD_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/', re.S)
+_DISCARD_COND = re.compile(r'^([ \t]*)if \((!?_\d+)\)$')
+_DISCARD_CASE = re.compile(r'^[ \t]*(?:case\b[^:]*:|default\s*:)')
+_OUT_WRITE = re.compile(r'^out\.\w+(?:\.[xyzw]{1,4})? = ([^;\n]+);$')
+_PURE_OUT_CALLS = frozenset({
+    'as_type', 'static_cast',
+    'float', 'float2', 'float3', 'float4', 'half', 'half2', 'half3', 'half4',
+    'int', 'int2', 'int3', 'int4', 'uint', 'uint2', 'uint3', 'uint4',
+    'short', 'short2', 'short3', 'short4', 'ushort', 'ushort2', 'ushort3', 'ushort4',
+    'bool', 'bool2', 'bool3', 'bool4',
+})
+
+
+def _pure_out_rhs(rhs):   # no assignment, increment or call other than a cast or constructor
+    if re.search(r'(?<![=!<>])=(?!=)|\+\+|--', rhs): return False
+    return all(m.group(1) in _PURE_OUT_CALLS for m in re.finditer(r'\b([A-Za-z_]\w*)\s*(?:<[A-Za-z0-9_ ,]+>)?\s*\(', rhs))
+
+
+def _is_dead_output_stmt(s):
+    if s == 'dm_blend0(out, dm_blend);': return True
+    m = _OUT_WRITE.match(s)
+    return bool(m and _pure_out_rhs(m.group(1)))
+
+
+def _immutable_bools(masked_body, full_msl):
+    """`_N` bools of main0's body declared with an initializer, assigned only there, and never taken by address or reference"""
+    if re.search(r'\bthread\s+bool\s*[&*]', full_msl): return set()
+    decls = set(re.findall(r'\bbool\s+(_\d+)\s*=', masked_body))
+    if not decls: return set()
+    writes = collections.Counter(re.findall(r'\b(_\d+)\s*(?:[+\-*/%&|^]?=(?!=)|\+\+|--)', masked_body))
+    addr = set(re.findall(r'(?<![&\w])&\s*(_\d+)\b', masked_body))
+    return {v for v in decls if writes[v] == 1 and v not in addr}
+
+
+def _prev_nonempty_line(m_lines, idx):
+    for j in range(idx - 1, -1, -1):
+        s = m_lines[j].strip()
+        if s: return s
+    return '{'
+
+
+def _discard_outputs(body, full_msl):   # main0's body with its braces → (body, returns cleaned)
+    masked = _DISCARD_COMMENT.sub(lambda m: re.sub(r'[^\n]', ' ', m.group(0)), body)
+    if re.search(r'\bgoto\b', masked): return body, 0
+    immut = _immutable_bools(masked, full_msl)
+    raw_lines = body.splitlines(True)
+    m_lines = masked.splitlines()
+    # a block: [all of the rest discarded, conditions discarded, its statements' indent, the first line a return's writes may be dropped from]
+    stack = [[False, set(), None, 0]]
+    drop, k = set(), 0
+    prev_nonempty = '{'
+    i, n = 0, len(m_lines)
+    while i < n:
+        ml = m_lines[i]
+        mlr = ml.rstrip()
+        ms = mlr.strip()
+        dm = _DISCARD_COND.match(mlr)
+        if dm and i + 3 < n:   # `if (c) { discard_fragment(); }` on four lines: c holds discarded in the rest of this block
+            ind, cond = dm.group(1), dm.group(2)
+            if (m_lines[i + 1].rstrip() == ind + '{' and
+                    m_lines[i + 2].rstrip() == ind + '    discard_fragment();' and
+                    m_lines[i + 3].rstrip() == ind + '}'):
+                if cond.lstrip('!') in immut: stack[-1][1].add(cond)
+                stack[-1][3] = i + 4
+                prev_nonempty = '}'
+                i += 4
+                continue
+        if dm and i + 1 < n:   # `if (c) {` on a condition already discarded: the whole block is
+            ind, cond = dm.group(1), dm.group(2)
+            if m_lines[i + 1].rstrip() == ind + '{':
+                killed = stack[-1][0] or (cond in stack[-1][1])
+                stack.append([killed, set(stack[-1][1]), ind + '    ', i + 2])
+                prev_nonempty = '{'
+                i += 2
+                continue
+        if _DISCARD_CASE.match(mlr) and len(stack) >= 2:   # a case label is entered without passing the cases before it
+            parent = stack[-2]
+            stack[-1][0], stack[-1][1], stack[-1][2], stack[-1][3] = parent[0], set(parent[1]), None, i + 1
+            prev_nonempty = ms
+            i += 1
+            continue
+        if ms == 'discard_fragment();' and prev_nonempty[-1] in ';{}:':   # not the body of an unbraced if, else or loop
+            cur_ind = ml[:len(ml) - len(ml.lstrip(' \t'))]
+            if stack[-1][2] is None or cur_ind == stack[-1][2]:
+                stack[-1][0] = True
+                stack[-1][3] = i + 1
+                prev_nonempty = ms
+                i += 1
+                continue
+        if ms == 'return out;' and stack[-1][0] and prev_nonempty[-1] in ';{}:':
+            cur_ind = ml[:len(ml) - len(ml.lstrip(' \t'))]
+            if stack[-1][2] is None or cur_ind == stack[-1][2]:
+                j, stripped = i - 1, []
+                while j >= stack[-1][3]:
+                    jm = m_lines[j]
+                    js = jm.strip()
+                    if not js: break
+                    j_ind = jm[:len(jm) - len(jm.lstrip(' \t'))]
+                    if j_ind != cur_ind or '/*' in raw_lines[j] or '*/' in raw_lines[j] or not _is_dead_output_stmt(js): break
+                    if _prev_nonempty_line(m_lines, j)[-1] not in ';{}:': break   # the single statement of an unbraced if, else or loop
+                    stripped.append(j)
+                    j -= 1
+                if stripped:
+                    drop.update(stripped)
+                    k += 1
+            stack[-1][3] = i + 1
+            prev_nonempty = ms
+            i += 1
+            continue
+        if '{' in ml or '}' in ml:
+            for ch in ml:
+                if ch == '{':
+                    blk_ind = (ml[:len(ml) - len(ml.lstrip(' \t'))] + '    ') if ms == '{' else None
+                    stack.append([stack[-1][0], set(stack[-1][1]), blk_ind, i + 1])
+                elif ch == '}':
+                    if len(stack) == 1: return body, 0
+                    stack.pop()
+                    stack[-1][3] = i + 1
+        elif ms and stack[-1][2] is None:
+            stack[-1][2] = ml[:len(ml) - len(ml.lstrip(' \t'))]
+        if ms: prev_nonempty = ms
+        i += 1
+    if len(stack) != 1 or not k: return body, 0
+    return ''.join(ln for idx, ln in enumerate(raw_lines) if idx not in drop), k
+
+
+def discard_outputs(msl):
+    """→ (msl without the pure output writes and dm_blend0 calls just before a `return out;` that a discard dominates in main0's blocks, the number of returns cleaned).
+    Unchanged (0) when main0 has no discard, does not return main0_out, has its body shared already, uses goto, or has unbalanced braces"""
+    if 'discard_fragment();' not in msl or dmsh_side.body(msl): return msl, 0
+    try: e = dmsh_side.entry(msl, 'main0')
+    except ValueError: return msl, 0
+    if not e or e['ret'] != 'main0_out': return msl, 0
+    body, k = _discard_outputs(msl[e['head']:e['end']], msl)
+    return (msl[:e['head']] + body + msl[e['end']:], k) if k else (msl, 0)
+
+
 def blend_zero(msl):
     """→ (msl, returns guarded). Unchanged (0) when main0 has no float4 colour output, an unknown shape, a shared body, or a return not on a line of its own"""
     st = re.search(r'struct main0_out\s*\{(.*?)\};', msl, re.S)

@@ -712,6 +712,7 @@ def finish(key, w, j, c1):
     except ValueError as e: return 'uniform tests rewrite failed', str(e)[:160], None
     blend0 = 0
     if j['stage'] == 'ps': src, blend0 = dmsh_rewrite.blend_zero(src)   # before the entry points that share main0's body
+    if j['stage'] == 'ps': src = dmsh_rewrite.discard_outputs(src)[0]   # after blend_zero, whose guards on discarded returns it drops too; before late_discard (ps_libraries)
     open(msl, 'w').write(src)
     if j['stage'] != 'vs':   # Apple GPU compiler workarounds (KK3 ballots behind DMSH_MWA_FC, KK9 loop breaks), before the mesh stage, compute_loops and the side libraries
         try: t = dmsh_metalwa.apply(src)[0]
