@@ -304,11 +304,12 @@ HLE_FORCE("_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", "tag inf
     memcpy(out + 0x24, &type, 4);
     pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
-// character ID (as on the tag), variant, figure type, model number (big-endian), series
+// The tag's model block: character ID, variant, figure type, model number (big-endian), series. ModelInfo has the character ID as on the tag at +0, the variant at +2,
+// the series at +3, the model number in the console's byte order at +4 and the figure type at +6 (libnx NfpModelInfo, Ryujinx; yuzu has the two bytes the other way round)
 HLE_FORCE("_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", "model info: the dump's model block", Result, h_nfp_ModelInfo, uint8_t *out, const NfpDeviceHandle *h) { (void)h;
     Result r = nfp_need("GetModelInfo", 1); if (r) return r;
     const uint8_t *m = g_tag.dump + 0x54;
-    memset(out, 0, 0x40); memcpy(out, m, 4); out[4] = m[5]; out[5] = m[4]; out[6] = m[6];
+    memset(out, 0, 0x40); memcpy(out, m, 3); out[3] = m[6]; out[4] = m[5]; out[5] = m[4]; out[6] = m[3];
     pthread_mutex_unlock(&g_nfp_mu); return RES_OK;
 }
 HLE_FORCE("_ZN2nn3nfp5MountERKNS0_12DeviceHandleENS0_9ModelTypeENS0_11MountTargetE", "mount the scanned amiibo", Result, h_nfp_Mount, const NfpDeviceHandle *h, int model, int target) { (void)h; (void)model; (void)target;
