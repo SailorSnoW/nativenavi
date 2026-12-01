@@ -774,19 +774,33 @@ def extract_nup(ex, name, k, base, app, n):
     return dst
 
 
+def formats_stamp(lines, ident):
+    """The damaged files a stamp lists, or None for a stamp of another image or one that does not read"""
+    if not lines or lines[0] != ident: return None
+    bad = [ln.split('\t') for ln in lines[1:]]
+    for row in bad:
+        if len(row) != 3 or not row[1].isdigit(): return None
+        try: bytes.fromhex(row[2])
+        except ValueError: return None
+    return bad
+
+
 def check_formats(dirs):
-    """The game retries a damaged file on every pass of its background loader."""
+    """The game retries a damaged file on every pass of its background loader. The stamp keys on the image's identity (inode and ctime too: a copy over it can keep
+    its size and mtime) and is written only for an image that did not change during the check"""
     import romfs_image
     for ver, img in ((ver, d / 'RomFS.img') for ver, d in dirs.items()):
         stamp = img.with_name(img.name + '.formats')
-        st = img.stat(); ident = f'{st.st_size} {st.st_mtime_ns}'
+        before = romfs_image.file_identity(img); ident = json.dumps(before)
         try: lines = stamp.read_text().splitlines()
         except OSError: lines = []
-        if lines and lines[0] == ident: bad = [ln.split('\t') for ln in lines[1:]]
-        else:
+        if (bad := formats_stamp(lines, ident)) is None:
             PROG.add(1); PROG.stage(f'check {ver} files', step='reading file heads', unit='files')
             bad = [(p, str(size), head.hex()) for p, size, head in romfs_image.format_mismatches(img, lambda done, total: PROG.set(done=done, total=total))]
-            stamp.write_text('\n'.join([ident] + ['\t'.join(b) for b in bad]) + '\n')
+            try: after = romfs_image.file_identity(img)
+            except OSError: after = None
+            if after != before: PROG.end(ok=False); raise BuildError(f'{ver}: {img} changed while its files were checked')
+            atomic_text(stamp, '\n'.join([ident] + ['\t'.join(b) for b in bad]) + '\n')
             PROG.end(f'{len(bad)} damaged' if bad else 'ok')
         if not bad: continue
         rows = '\n'.join(f'  {p} ({int(size):,} bytes, starts {head or "(nothing)"})' for p, size, head in bad[:20]) + (f'\n  … {len(bad) - 20} more' if len(bad) > 20 else '')
