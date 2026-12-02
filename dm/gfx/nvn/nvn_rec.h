@@ -115,7 +115,7 @@ static int g_rec = -1;
 static inline int rec_on(void) {
     if (__builtin_expect(g_rec >= 0, 1)) return g_rec;
     const char *e = getenv("DM_NVN_ENC_THREAD");
-    g_rec = e ? atoi(e) > 0 : DM_GAME_ENC_THREAD;
+    g_rec = !e || atoi(e) > 0;
     if (g_rec) MLOG("Metal encoding runs on its own thread (DM_NVN_ENC_THREAD=0 turns it off)");
     return g_rec;
 }
@@ -251,7 +251,7 @@ static id g_rx_post_ev[2 * RX_PEND_MAX + 4];
 static int g_rx_npost;
 static _Atomic int g_rx_fly, g_rx_held, g_rx_drain, g_rx_busy_hold;   // fly: committed, not reported back; held; drain: rec_drain callers waiting; busy_hold: tests
 static id<MTLSharedEvent> g_rx_ev;   // ++g_rx_seq after every commit on g_q4
-static _Atomic uint64_t g_rx_seq, g_rx_need_fence;   // g_rx_need_fence: highest fence a blocking waiter needs committed
+static _Atomic uint64_t g_rx_seq, g_rx_need_fence, g_rx_queued;   // g_rx_need_fence: highest fence a blocking waiter needs committed; g_rx_queued: RO_COMMIT buffers queued on the encode thread and not yet committed to g_q4
 static uint64_t g_rx_merged, g_rx_cbs;
 static int g_rx_last_nb;
 static int sw_mode(const char *name, int dflt);
@@ -299,6 +299,8 @@ static inline int rx_need_flush(void) {
     return atomic_load_explicit(&g_rx_drain, memory_order_acquire)
         || atomic_load_explicit(&g_rx_need_fence, memory_order_seq_cst) > atomic_load_explicit(&g_sub_cmt, memory_order_seq_cst);
 }
+// Main command buffers queued for the encode thread or still running on g_q4 (used by submit-thread pass splitting so it does not split again before the encode thread commits the first split)
+static int rx_work_pending(void) { return atomic_load_explicit(&g_rx_queued, memory_order_acquire) > 0 || rx_inflight() > 0; }
 static double rx_stamp_s(id heap, int slot) {   // s on the Mach clock, as commit feedback times; 0 = not written
     if (!heap || slot < 0) return 0;
     NSData *d = [(id<MTL4CounterHeap>)heap resolveCounterRange:NSMakeRange((NSUInteger)slot, 1)];
@@ -387,6 +389,7 @@ static void rx_commit(int cur, DmCommitFB *own, uint64_t ubc) {
         [g_q4 commit:qb count:(NSUInteger)nb options:o];
         rx_mark_locked();
         pthread_mutex_unlock(&g_res_commit_mu);
+        atomic_fetch_sub_explicit(&g_rx_queued, (uint64_t)nb, memory_order_release);   // after rx_mark_locked() so rx_work_pending() sees no 0 gap between queued and in-flight
         const typeof(*g_rx_post) *ps = pv.bytes;
         for (int i = 0; i < npost; i++) {
             if (pev[(NSUInteger)i] != NSNull.null) {
@@ -864,6 +867,7 @@ static id rec_table(id t) {
 // committed once the uniform shadows queued so far are made
 static void rec_commit(id cb, DmCommitFB *fb, int end) {
     if ([cb isKindOfClass:[DmRecCB class]]) {
+        atomic_fetch_add_explicit(&g_rx_queued, 1, memory_order_release);
         rec_t *r = rec_put(RO_COMMIT, 1);
         r->a[0] = rec_obj(fb);
         r->a[2] = ubc_head();

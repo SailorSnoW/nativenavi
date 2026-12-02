@@ -208,7 +208,7 @@ Builds a stand-in for every pair of shaders the game has and puts them into the 
 
 ### Encode thread
 
-The app turns the game's graphics commands into Metal commands on a thread of its own instead of the game's submitting thread, so the game's thread can go on sooner. On by default for Ocarina of Time: its profile sets it, with the measurement ([game.tsv](../dm/games/0400486024DEC000/game.tsv), `enc_thread`).
+The app turns the game's graphics commands into Metal commands on a thread of its own instead of the game's submitting thread, so the game's thread can go on sooner. It is on by default.
 
 - **When to change it:** leave it on unless the game misbehaves with it; turning it off is a diagnostic step.
 

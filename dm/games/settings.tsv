@@ -40,7 +40,7 @@ DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	Controls	Microphone gain		needs=DM_MIC=1
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	always	Performance	Frame buffering	Up to one frame more display latency.
 DM_PSO_MTL4	toggle	-	1	always	Performance	Metal 4 pipelines	Keeps a pipeline archive; uses more memory.
 DM_PSO_PREBUILD	toggle	-	1	always	Performance	Pipeline prebuild	The first start waits a few minutes for it, once.	needs=DM_PSO_MTL4=1
-DM_NVN_ENC_THREAD	toggle	-	DM_GAME_ENC_THREAD	always	Performance	Encode thread
+DM_NVN_ENC_THREAD	toggle	-	1	always	Performance	Encode thread
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
 DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
 DM_PRACTICE	toggle	-	0	practice	Practice	Practice tools	sloperinaGZ, the practice menu speedrunners use: hold R and push the right stick down in the game to open it. It changes the game's code; off, none of it is loaded.	level=basic
