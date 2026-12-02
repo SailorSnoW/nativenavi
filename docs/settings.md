@@ -3,7 +3,7 @@
 The Mac app shows the game's settings in a [window](#the-mac-settings-window) before the game starts. A setting that only matters while another is on appears under it and disappears when that one is turned off. Click **Play** to start; the app remembers your choices for the next start. The settings are grouped under **Game**, **Controls** and **Performance**, and **Practice** in an app that carries the practice tools.
 
 - [Tested defaults](#tested-defaults)
-- [Game](#game): [Frame rate](#frame-rate), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status), [Speedrun timer](#speedrun-timer)
+- [Game](#game): [Frame rate](#frame-rate), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status), [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay)
 - [Controls](#controls): [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Stick dead zone](#stick-dead-zone), [Switch 2 controllers](#switch-2-controllers), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [Practice](#practice): [Practice tools](#practice-tools)
@@ -102,6 +102,10 @@ The game's own languages. The app was packed with one of them; pick another here
 ### Speedrun timer
 
 **Off** by default. On, two times show in the top-left corner of the game's window: **RTA**, real time, and **LRT**, the same time without the game's loads (each map change, from its start until the loading icon fades out, less any movie the game plays meanwhile, such as a new file's prologue), dimmed while one stops it. They start at the press that begins a new file, **Start** in the window that asks to overwrite the autosaves, or **New Game** on a console with no save, and stop at the press of Y that deals Ganon the final blow. Each time is the press's, not the frame the game acts on. They keep running through **Reset Game** (⌘R), returns to the title and save reloads, as save warps need; a new file starts them again from 0. They are grey until a run starts, white while it runs and gold once it stops. Game > **Speedrun Timer** (⇧⌘T) shows or hides them while you play and remembers the choice, and Game > **Reset Speedrun Timer** clears them. Each finished run is added to `speedrun.tsv` in the game's data folder, beside the save folder: the date, both times and the number of loading screens. The app's settings show the row only when the game's profile and build carry the timer's start and end sites. In an `env.txt`: `DM_SPEEDRUN=1` or `0` ([the game's note](../dm/games/0400486024DEC000/README.md#speedrun-timer)).
+
+### Hide during gameplay
+
+**Off** by default; shown while Speedrun timer is on. On, a run keeps the times out of your way: they show only while the game shows a loading screen or plays a cutscene, and for a moment after, so that a cutscene leading into a load shows them once. A cutscene is one of the game's own: a scene played with its camera or a movie, with any dialogue between its shots; a talk with a character is play. The times fade in from just above as their blur clears and drift up as they fade out; with **Reduce motion** on in the Mac's Accessibility settings they only fade. Before a new file and once the final blow stops them they stay on screen, and they show for 3 seconds when a run starts and when you turn the timer or this option on. Game > **Hide Timer During Gameplay** changes it while you play and remembers the choice. In an `env.txt`: `DM_SPEEDRUN_HIDE=1` or `0` ([the game's note](../dm/games/0400486024DEC000/README.md#speedrun-timer)).
 
 ## Controls
 
@@ -248,7 +252,7 @@ Shown in an app that carries the practice tools: the packing script puts them in
 
 ## The Mac settings window
 
-The Mac app ([A Mac app](development.md#a-mac-app)) shows its settings in a window before the game starts. The window shows the most used ones first: **Frame rate**, **Console mode**, **Game language**, **Display mode**, **Discord status**, **Speedrun timer**, **Game rumble**, **Stick dead zone**, **Microphone** and, in an app that has them, **Practice tools**. The others are under **Advanced settings**, in the usual sections, with **Reset to tested defaults**. The window remembers whether Advanced settings is open.
+The Mac app ([A Mac app](development.md#a-mac-app)) shows its settings in a window before the game starts. The window shows the most used ones first: **Frame rate**, **Console mode**, **Game language**, **Display mode**, **Discord status**, **Speedrun timer** (with **Hide during gameplay** under it while it is on), **Game rumble**, **Stick dead zone**, **Microphone** and, in an app that has them, **Practice tools**. The others are under **Advanced settings**, in the usual sections, with **Reset to tested defaults**. The window remembers whether Advanced settings is open.
 
 Click **Play** (or press Return) to start the game. **Quit**, ⌘Q or closing the window ends the app without the game. The app remembers your choices, and a game started without the window, from a front end or with the window turned off, uses them too ([Saved choices](frontends.md#saved-choices)). A setting fixed by an `env.txt` or by the program that started the app is shown greyed out.
 
@@ -271,6 +275,8 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Game language | `DM_LANG` | a language code, such as `ja` |
 | Display mode | `DM_FULLSCREEN` | `1` fullscreen, `0` a window |
 | Discord status | `DM_DISCORD` | `1`, `0` |
+| Speedrun timer | `DM_SPEEDRUN` | `1`, `0` |
+| Hide during gameplay | `DM_SPEEDRUN_HIDE` | `1`, `0` |
 | Game rumble | `DM_RUMBLE` | `1`, `0` |
 | Rumble strength | `DM_RUMBLE_GAIN` | `0` to `3` |
 | Rumble cutoff | `DM_RUMBLE_MIN` | `0` to `0.9` |

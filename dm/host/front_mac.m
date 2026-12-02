@@ -1231,7 +1231,8 @@ static DmAmiiboMenuDelegate *g_amiibo_menu;
 static DmResetTarget *g_reset_target;
 // Speedrun timer (speedrun.c) in the window's top-left corner while it is on (DM_SPEEDRUN, Game > Speedrun Timer): real time (RTA) and, when the profile names the
 // loading screen, the time without loads (LRT), dimmed while a loading screen stops it. Grey until a new file starts it, white while it runs, gold once the final blow
-// stops it. 30 updates a second while it runs, 4 otherwise.
+// stops it. 30 updates a second while it runs, 4 otherwise. With Hide during gameplay (DM_SPEEDRUN_HIDE, Game > Hide Timer During Gameplay) a run shows it only
+// while dm_speedrun_visible says so: it glides in from just above as its blur clears, and drifts up as it fades out; with Reduce Motion it only fades.
 static int env_key_listed(const char *list, const char *key) {   // key in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
     const size_t n = strlen(key);
     for (const char *p = list; p && (p = strstr(p, key)); p += n) if ((p == list || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
@@ -1243,21 +1244,82 @@ static NSTimer *g_sr_tick;
 static double g_sr_hz;
 static char g_sr_last_rta[32], g_sr_last_lrt[32];
 static int g_sr_last_st = -1, g_sr_last_load = -1;
+static int g_sr_vis;        // what the last reveal asked for: on screen or not
+static unsigned g_sr_gen;   // the latest reveal: a fade-out's end does not hide a box shown again since
+#define SR_GLIDE 6.0        // points the box travels as it comes and goes
+#define SR_BLUR 6.0         // its blur radius when out of sight
+static CIFilter *sr_blur(double radius) {
+    CIFilter *f = [CIFilter filterWithName:@"CIGaussianBlur"];
+    f.name = @"blur";   // the key path's name: filters.blur.inputRadius
+    [f setValue:@(radius) forKey:kCIInputRadiusKey];
+    return f;
+}
+static void sr_reveal(int show) {   // main thread
+    CALayer *l = g_sr_box.layer;
+    const BOOL calm = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion, anim = [l animationForKey:@"sr"] != nil;
+    CALayer *p = anim ? l.presentationLayer : nil;   // a reveal turned around mid-way goes on from how far out it is
+    const double o0 = p ? p.opacity : anim ? show : !show, y0 = (1 - o0) * SR_GLIDE, b0 = (1 - o0) * SR_BLUR;
+    [l removeAnimationForKey:@"sr"];
+    const unsigned gen = ++g_sr_gen;
+    g_sr_vis = show;
+    g_sr_box.hidden = NO;
+    CIFilter *blur_f = calm ? nil : sr_blur(show ? 0 : SR_BLUR);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_sr_box.alphaValue = show;
+    l.filters = blur_f ? @[blur_f] : nil;
+    [CATransaction commit];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(o0);
+    fade.toValue = @(show ? 1 : 0);
+    CAAnimationGroup *g = [CAAnimationGroup animation];
+    g.animations = @[fade];
+    if (!calm) {
+        CABasicAnimation *glide = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+        glide.fromValue = @(y0);   // y grows upward: in from above, out upward
+        glide.toValue = @(show ? 0 : SR_GLIDE);
+        if (blur_f) {
+            CABasicAnimation *blur = [CABasicAnimation animationWithKeyPath:@"filters.blur.inputRadius"];
+            blur.fromValue = @(b0);
+            blur.toValue = @(show ? 0 : SR_BLUR);
+            g.animations = @[fade, glide, blur];
+        } else {
+            g.animations = @[fade, glide];
+        }
+    }
+    g.duration = calm ? 0.2 : show ? 0.55 : 0.35;
+    for (CAAnimation *a in g.animations) a.duration = g.duration;   // a group does not stretch its animations: each keeps its own, 0.25 s unless set
+    g.timingFunction = show ? [CAMediaTimingFunction functionWithControlPoints:0.22 :1 :0.36 :1] : [CAMediaTimingFunction functionWithControlPoints:0.45 :0 :0.55 :1];
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        if (gen != g_sr_gen) return;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        l.filters = nil;   // no filter pass once it rests
+        [CATransaction commit];
+        if (!show) g_sr_box.hidden = YES;
+    }];
+    [l addAnimation:g forKey:@"sr"];
+    [CATransaction commit];
+}
 static void sr_tick(void) {
     uint64_t rta, lrt;
-    int loading, st = dm_speedrun_read(&rta, &lrt, &loading);
+    int loading, st = dm_speedrun_read(&rta, &lrt, &loading), vis = dm_speedrun_visible();
     char t[32];
-    NSColor *c = st == DM_SR_RUNNING ? NSColor.whiteColor : st == DM_SR_DONE ? [NSColor colorWithSRGBRed:1 green:0.82 blue:0.29 alpha:1] : [NSColor colorWithWhite:1 alpha:0.55];
-    dm_speedrun_format(rta, 0, t, sizeof t);
-    if (strcmp(t, g_sr_last_rta)) { strlcpy(g_sr_last_rta, t, sizeof g_sr_last_rta); g_sr_rta.stringValue = @(t); }
-    if (st != g_sr_last_st) g_sr_rta.textColor = c;
-    if (g_sr_lrt) {
-        dm_speedrun_format(lrt, 0, t, sizeof t);
-        if (strcmp(t, g_sr_last_lrt)) { strlcpy(g_sr_last_lrt, t, sizeof g_sr_last_lrt); g_sr_lrt.stringValue = @(t); }
-        if (st != g_sr_last_st || loading != g_sr_last_load) g_sr_lrt.textColor = loading ? [NSColor colorWithWhite:1 alpha:0.4] : c;
+    if (vis || !g_sr_box.hidden) {   // hidden, it only watches for the moment to come back
+        NSColor *c = st == DM_SR_RUNNING ? NSColor.whiteColor : st == DM_SR_DONE ? [NSColor colorWithSRGBRed:1 green:0.82 blue:0.29 alpha:1] : [NSColor colorWithWhite:1 alpha:0.55];
+        dm_speedrun_format(rta, 0, t, sizeof t);
+        if (strcmp(t, g_sr_last_rta)) { strlcpy(g_sr_last_rta, t, sizeof g_sr_last_rta); g_sr_rta.stringValue = @(t); }
+        if (st != g_sr_last_st) g_sr_rta.textColor = c;
+        if (g_sr_lrt) {
+            dm_speedrun_format(lrt, 0, t, sizeof t);
+            if (strcmp(t, g_sr_last_lrt)) { strlcpy(g_sr_last_lrt, t, sizeof g_sr_last_lrt); g_sr_lrt.stringValue = @(t); }
+            if (st != g_sr_last_st || loading != g_sr_last_load) g_sr_lrt.textColor = loading ? [NSColor colorWithWhite:1 alpha:0.4] : c;
+        }
+        g_sr_last_st = st;
+        g_sr_last_load = loading;
     }
-    g_sr_last_st = st;
-    g_sr_last_load = loading;
+    if (vis != g_sr_vis) sr_reveal(vis);
     double hz = st == DM_SR_RUNNING ? 30 : 4;
     if (hz == g_sr_hz) return;
     [g_sr_tick invalidate];
@@ -1280,7 +1342,9 @@ static void sr_show(int on) {   // main thread
         NSSize sz = [@"99:00:00.00" sizeWithAttributes:@{NSFontAttributeName: font}];
         CGFloat lw = 34, tw = ceil(sz.width), lh = ceil(sz.height), rows = dm_speedrun_loads() ? 2 : 1, w = 12 + lw + tw + 12, h = 6 + lh * rows + 6;
         g_sr_box = [[NSView alloc] initWithFrame:NSMakeRect(14, cv.bounds.size.height - h - 14, w, h)];
+        g_sr_box.hidden = YES;   // the first tick reveals it
         g_sr_box.wantsLayer = YES;
+        g_sr_box.layerUsesCoreImageFilters = YES;
         g_sr_box.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55].CGColor;
         g_sr_box.layer.cornerRadius = 8;
         g_sr_box.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;   // stays in the top-left corner as the window resizes
@@ -1297,7 +1361,6 @@ static void sr_show(int on) {   // main thread
         }
         [cv addSubview:g_sr_box];
     }
-    g_sr_box.hidden = !on;
     [g_sr_tick invalidate];
     g_sr_tick = nil;
     g_sr_hz = 0;
@@ -1305,17 +1368,19 @@ static void sr_show(int on) {   // main thread
         g_sr_last_rta[0] = g_sr_last_lrt[0] = 0;
         g_sr_last_st = g_sr_last_load = -1;
         sr_tick();
-    }
+    } else if (g_sr_vis) sr_reveal(0);
 }
-static void sr_save_choice(int on) {
+static void sr_save_choice(const char *env, int on) {   // Off is the tested default of both (docs/frontends.md#saved-choices)
     CFBundleRef b = CFBundleGetMainBundle();
     CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
     if (!dom) return;
-    CFPreferencesSetAppValue(CFSTR("launcher.DM_SPEEDRUN"), on ? CFSTR("1") : NULL, dom);   // Off is the tested default (docs/frontends.md#saved-choices)
+    CFStringRef key = CFStringCreateWithFormat(NULL, NULL, CFSTR("launcher.%s"), env);
+    if (!key) return;
+    CFPreferencesSetAppValue(key, on ? CFSTR("1") : NULL, dom);
     CFPreferencesAppSynchronize(dom);
-    int fixed = env_key_listed(getenv("DM_ENV_FILE_KEYS"), "DM_SPEEDRUN") || env_key_listed(getenv("DM_ENV_LAUNCH_KEYS"), "DM_SPEEDRUN");
-    LOG("front end: speedrun timer %s kept as the saved choice%s", on ? "On" : "Off",
-        fixed ? "; the next start still takes DM_SPEEDRUN from env.txt or its launch environment" : " for the next start");
+    CFRelease(key);
+    int fixed = env_key_listed(getenv("DM_ENV_FILE_KEYS"), env) || env_key_listed(getenv("DM_ENV_LAUNCH_KEYS"), env);
+    LOG("front end: %s=%d kept as the saved choice%s", env, on, fixed ? "; the next start still takes it from env.txt or its launch environment" : " for the next start");
 }
 @interface DmSpeedrunTarget : NSObject <NSMenuItemValidation> @end
 @implementation DmSpeedrunTarget
@@ -1323,13 +1388,24 @@ static void sr_save_choice(int on) {
     (void)it;
     int on = !dm_speedrun_on();
     dm_speedrun_set_on(on);
+    if (on) dm_speedrun_peek();   // seen at once, even in play with Hide during gameplay
     sr_show(on);
     LOG("front end: speedrun timer %s (Game > Speedrun Timer)", on ? "shown" : "hidden");
-    sr_save_choice(on);
+    sr_save_choice("DM_SPEEDRUN", on);
 }
-- (void)reset:(NSMenuItem *)it { (void)it; dm_speedrun_reset("Game > Reset Speedrun Timer"); if (g_sr_box && !g_sr_box.hidden) sr_tick(); }
+- (void)hideInPlay:(NSMenuItem *)it {
+    (void)it;
+    int on = !dm_speedrun_hide();
+    dm_speedrun_set_hide(on);
+    if (on) dm_speedrun_peek();   // in play it stays a moment, then goes
+    if (g_sr_box && dm_speedrun_on()) sr_tick();
+    LOG("front end: speedrun timer %s (Game > Hide Timer During Gameplay)", on ? "hidden during gameplay" : "always shown");
+    sr_save_choice("DM_SPEEDRUN_HIDE", on);
+}
+- (void)reset:(NSMenuItem *)it { (void)it; dm_speedrun_reset("Game > Reset Speedrun Timer"); if (g_sr_box && dm_speedrun_on()) sr_tick(); }
 - (BOOL)validateMenuItem:(NSMenuItem *)it {
     if (it.action == @selector(toggle:)) { it.state = dm_speedrun_on() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
+    if (it.action == @selector(hideInPlay:)) { it.state = dm_speedrun_hide() ? NSControlStateValueOn : NSControlStateValueOff; return dm_speedrun_on(); }
     return dm_speedrun_read(NULL, NULL, NULL) != DM_SR_IDLE;
 }
 @end
@@ -1505,11 +1581,13 @@ void front_run(void (*guest)(void)) {
             NSMenuItem *st = [gm addItemWithTitle:@"Speedrun Timer" action:@selector(toggle:) keyEquivalent:@"t"];
             st.keyEquivalentModifierMask = NSEventModifierFlagShift | NSEventModifierFlagCommand;   // kept away from Reset Game (⌘R)
             st.target = g_sr_target;
+            NSMenuItem *hp = [gm addItemWithTitle:@"Hide Timer During Gameplay" action:@selector(hideInPlay:) keyEquivalent:@""];
+            hp.target = g_sr_target;
             NSMenuItem *sr = [gm addItemWithTitle:@"Reset Speedrun Timer" action:@selector(reset:) keyEquivalent:@""];
             sr.target = g_sr_target;
             if (dm_speedrun_on()) {
                 sr_show(1);
-                LOG("front end: speedrun timer shown (DM_SPEEDRUN=1)");
+                LOG("front end: speedrun timer shown (DM_SPEEDRUN=1)%s", dm_speedrun_hide() ? ", hidden during gameplay (DM_SPEEDRUN_HIDE=1)" : "");
             }
         }
         [[bar addItemWithTitle:@"Game" action:nil keyEquivalent:@""] setSubmenu:gm];

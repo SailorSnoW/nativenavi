@@ -170,8 +170,8 @@ SR_KEYS = ('A', 'B', 'X', 'Y', 'LS', 'RS', 'L', 'R', 'ZL', 'ZR', 'Plus', 'Minus'
 
 def speedrun(g):
     """speedrun.tsv (its header describes the rows) → {'node': 6 offsets or None, 'starts': [(file, node, button, key)], 'ends': [(file, node, mask, key, armed hash)],
-    'load': (file, node, value, end file, end node) or None}"""
-    out = {'node': None, 'starts': [], 'ends': [], 'load': None}
+    'load': (file, node, value, end file, end node) or None, 'events': [(main build, manager)], 'event': 6 offsets or None, 'cutscenes': [event types]}"""
+    out = {'node': None, 'starts': [], 'ends': [], 'load': None, 'events': [], 'event': None, 'cutscenes': []}
     p = g.table('speedrun.tsv')
     if not p.is_file(): return out
     def num(s, what):
@@ -186,9 +186,22 @@ def speedrun(g):
     for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'): continue
         c = [v.strip() for v in line.split('\t')]
-        want = {'node': 7, 'start': 5, 'end': 6, 'load': 6}.get(c[0])
-        if want is None or len(c) != want: sys.exit(f'{p}:{n}: a row is node, start, end or load with its columns: {line}')
-        if c[0] == 'node':
+        want = {'node': 7, 'start': 5, 'end': 6, 'load': 6, 'event': 3, 'events': 7}.get(c[0])
+        if c[0] == 'cutscene' and len(c) >= 2: want = len(c)
+        if want is None or len(c) != want: sys.exit(f'{p}:{n}: a row is node, start, end, load, event, events or cutscene with its columns: {line}')
+        if c[0] == 'event':
+            if not re.fullmatch(r'[0-9a-f]{32}', c[1]): sys.exit(f'{p}:{n}: an event row names main\'s build ID, 32 lowercase hex digits: {c[1]}')
+            if c[1] in (b for b, _ in out['events']): sys.exit(f'{p}:{n}: build {c[1]} has an event row already')
+            slot = num(c[2], 'a manager slot')
+            if not 0 < slot < 1 << 32: sys.exit(f'{p}:{n}: a manager slot is a nonzero 32-bit offset: {c[2]}')
+            out['events'].append((c[1], slot))
+        elif c[0] in ('events', 'cutscene'):
+            if out[{'events': 'event', 'cutscene': 'cutscenes'}[c[0]]]: sys.exit(f'{p}:{n}: more than one {c[0]} row')
+            v = tuple(num(x, 'an event offset' if c[0] == 'events' else 'an event type') for x in c[1:])
+            if any(x < 0 or x >= 1 << 16 for x in v): sys.exit(f'{p}:{n}: an event offset or type is 0 to 65535: {line}')
+            if c[0] == 'events': out['event'] = v
+            else: out['cutscenes'] = list(v)
+        elif c[0] == 'node':
             if out['node'] is not None: sys.exit(f'{p}:{n}: more than one node row')
             offs = tuple(num(v, 'a node offset') for v in c[1:])
             if any(v < 0 for v in offs): sys.exit(f'{p}:{n}: a node offset must not be negative: {line}')
@@ -215,6 +228,9 @@ def speedrun(g):
             out['ends'].append((c[1], idx, mask, key(c[4], n), armed))
     if (out['starts'] or out['ends'] or out['load']) and out['node'] is None: sys.exit(f'{p}: no node row')
     if bool(out['starts']) != bool(out['ends']) or (out['load'] is not None and not out['starts']): sys.exit(f'{p}: a timer needs both start and end rows')
+    if any((out['events'], out['event'], out['cutscenes'])):
+        if out['event'] is None: sys.exit(f'{p}: event and cutscene rows need an events row')
+        if not (out['events'] and out['cutscenes'] and out['starts']): sys.exit(f'{p}: cutscenes need a timer, event rows and a cutscene row')
     return out
 
 
@@ -337,6 +353,10 @@ def header_one(g):
          f'#define DM_GAME_SR_ENDS {", ".join("{" + q(f) + f", {i}, {m:#x}u, {k}, {h:#010x}u" + "}" for f, i, m, k, h in sr["ends"]) or "{0}"}',
          f'#define DM_GAME_SR_NENDS {len(sr["ends"])}',
          '#define DM_GAME_SR_LOAD ' + ('{' + q(ld[0]) + f', {ld[1]}, {ld[2]}, ' + q(ld[3]) + f', {ld[4]}' + '}' if ld else '{0, 0, -1, 0, 0}'),   # start file, node, UI type (-1: none), end file, node
+         f'#define DM_GAME_SR_EVENT_BUILDS {", ".join("{" + q(b) + f", {m:#x}" + "}" for b, m in sr["events"]) or "{0}"}',
+         f'#define DM_GAME_SR_NEVENT_BUILDS {len(sr["events"])}',
+         '#define DM_GAME_SR_EVENT ' + ', '.join(f'{v:#x}' for v in sr['event'] or (0,) * 6),
+         f'#define DM_GAME_SR_CUTSCENES {", ".join(map(str, sr["cutscenes"])) or "-1"}',   # -1: none
          '']
     return '\n'.join(L)
 

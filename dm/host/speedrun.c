@@ -12,6 +12,7 @@
 #include "speedrun.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
 #include <time.h>
 
 typedef struct { const char *file; unsigned node; const char *button; int key; } sr_start;
@@ -25,6 +26,7 @@ enum { N_OWNER, N_INDEX, N_RES, N_FILE, N_NAME, N_POOL };
 #define PRESS_WINDOW_NS 30000000000ull
 // as hle_movie.c MD_PLAYING_NS: a playing movie decodes a picture within half a second, brief stalls included; a longer gap is no movie
 #define MOVIE_GAP_NS 500000000ull
+#define PEEK_NS 3000000000ull
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_state;   // DM_SR_*; the rest under g_lock
@@ -34,6 +36,8 @@ static uint64_t g_load_from, g_paused, g_pause_from;   // this load's start; the
 static uint64_t g_movie, g_pic_ns, g_load_movie;   // the movie time inside the run's loads; the last movie picture; the movie time in this load
 static unsigned g_loads;
 static _Atomic int g_on = -1, g_used;   // g_on: -1 until DM_SPEEDRUN is read; g_used: shown at any point in this run, so hiding it does not drop the time
+static _Atomic uint64_t g_peek_until;
+static _Atomic unsigned g_scene_gen;
 
 static uint64_t sub_sat(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 static int need_gd(void) {
@@ -58,6 +62,7 @@ void dm_speedrun_set_on(int on) {
     int v = on && dm_speedrun_have();
     atomic_store(&g_on, v);
     if (v) atomic_store(&g_used, 1);
+    else atomic_fetch_add(&g_scene_gen, 1);
 }
 
 int dm_speedrun_loads(void) {
@@ -81,6 +86,8 @@ void dm_speedrun_reset(const char *why) {
     g_paused = g_pause_from = g_movie = g_pic_ns = 0;
     g_loads = 0;
     atomic_store(&g_used, dm_speedrun_on());
+    atomic_store(&g_peek_until, 0);
+    atomic_fetch_add(&g_scene_gen, 1);
     pthread_mutex_unlock(&g_lock);
     if (was != DM_SR_IDLE) LOG("speedrun: timer reset (%s); the next new file starts it", why);
 }
@@ -121,12 +128,14 @@ static void record(uint64_t d, uint64_t lrt, unsigned loads) {
     snprintf(path, sizeof path, "%s/speedrun.tsv", parent);
     time_t now = time(NULL);
     struct tm tm;
-    strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime_r(&now, &tm));
+    when[0] = 0;
+    if (localtime_r(&now, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
     dm_speedrun_format(d, 1, t, sizeof t);
     dm_speedrun_format(lrt, 1, tl, sizeof tl);
     FILE *f = fopen(path, "a");
     if (!f) { LOG("[RED] speedrun: cannot append to %s: %s", path, strerror(errno)); return; }
-    if (fseek(f, 0, SEEK_END) == 0 && ftell(f) == 0) fprintf(f, "# finished\treal time\twithout loads\treal ms\twithout loads ms\tloading screens\tmain build\n");
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && st.st_size == 0) fprintf(f, "# finished\treal time\twithout loads\treal ms\twithout loads ms\tloading screens\tmain build\n");
     fprintf(f, "%s\t%s\t%s\t%llu\t%llu\t%u\t%s\n", when, t, dm_speedrun_loads() ? tl : "-", (unsigned long long)(d / 1000000),
             (unsigned long long)(dm_speedrun_loads() ? lrt / 1000000 : 0), loads, dm_main_build());
     fclose(f);
@@ -151,6 +160,8 @@ static void ainb_button(uint64_t *r, int param) {
         g_loads = 0;
         g_pause_from = g_loading ? (t > g_load_from ? t : g_load_from) : 0;
         atomic_store(&g_used, on);
+        atomic_store(&g_peek_until, seen + PEEK_NS);   // the start: seen counting before the title gives way to the opening
+        atomic_fetch_add(&g_scene_gen, 1);
         pthread_mutex_unlock(&g_lock);
         LOG("speedrun: started by %s of %s node %u, the press %.0f ms before the game took it%s", st->button, st->file, st->node, sub_sat(seen, t) / 1e6,
             was == DM_SR_RUNNING ? " (the run before is dropped)" : "");
@@ -225,6 +236,7 @@ void dm_speedrun_host_reset(void) {
     load_set(0);
     pthread_mutex_lock(&g_lock);
     g_pic_ns = 0;
+    atomic_fetch_add(&g_scene_gen, 1);
     pthread_mutex_unlock(&g_lock);
 }
 // a movie's picture (hle_movie.c): within a load, the time since the movie's previous picture is the movie's, and counts
@@ -253,6 +265,128 @@ static void ainb_enter(uint64_t *r, int param) {
     (void)param;
     if (g_load.type >= 0 && g_load.end_file && node_is(r[0], g_load.end_file, g_load.end_node)) load_set(0);
 }
+// ---- Hide during gameplay: what the game shows (the game's note, "Speedrun timer") ----
+// The event manager through main's slot (speedrun.tsv event, per build) holds the main event that plays, 0 while none does; a main event is a list of events, a
+// flowchart and the timelines and movies it can play, an index to the one playing, and each event's name (a sead string) and type. A main event that can play one
+// of the profile's cutscene types is a cutscene throughout, its dialogue between shots included; one of flowcharts alone (a talk) is play.
+typedef struct { const char *build; uint64_t manager; } sr_event_build;
+static const sr_event_build g_ev_builds[] = {DM_GAME_SR_EVENT_BUILDS};
+static const uint64_t g_ev[6] = {DM_GAME_SR_EVENT};
+static const int g_cut_types[] = {DM_GAME_SR_CUTSCENES};
+enum { E_CURRENT, E_LIST, E_COUNT, E_INDEX, E_NAME, E_TYPE };
+#define EVENTS_MAX 256             // sanity bound on the events of one main event (the title's has 7)
+#define RESCAN_NS 500000000ull     // the types of a main event's events are read again when it changes, and at least this often
+#define SCENE_HOLD_NS 800000000ull // a cutscene leading into a load or a load into a map's opening cutscene, a moment apart, shows the timer once
+static _Atomic int g_hide = -1;    // -1 until DM_SPEEDRUN_HIDE is read
+static uint64_t g_seen_ns, g_cut_from;   // the visible tick's thread only
+static unsigned g_seen_gen;
+static struct { uint64_t cur, list, ns; int32_t n; uint32_t at; int cut; } g_ev_seen;
+static char g_cut[64];             // the cutscene that plays, as the last read saw it
+
+int dm_speedrun_hide(void) {
+    int h = atomic_load(&g_hide);
+    if (h < 0) {
+        const char *e = getenv("DM_SPEEDRUN_HIDE");
+        h = e && !strcmp(e, "1");
+        atomic_store(&g_hide, h);
+    }
+    return h;
+}
+void dm_speedrun_set_hide(int on) {
+    int v = !!on;
+    atomic_store(&g_hide, v);
+    if (!v) atomic_fetch_add(&g_scene_gen, 1);
+}
+void dm_speedrun_peek(void) { atomic_store(&g_peek_until, now_ns() + PEEK_NS); }
+static void scene_sync(void) {
+    unsigned gen = atomic_load(&g_scene_gen);
+    if (gen == g_seen_gen) return;
+    g_seen_gen = gen;
+    g_seen_ns = 0;
+    g_cut[0] = 0;
+    memset(&g_ev_seen, 0, sizeof g_ev_seen);
+}
+
+// a printable ASCII text of at most n - 1 characters, read a page at a time (the last one may end before n; guest memory is written while read)
+static int peek_text(uint64_t a, char *out, size_t n) {
+    size_t k = 0;
+    while (k + 1 < n) {
+        size_t chunk = 0x1000 - ((a + k) & 0xfff);
+        if (chunk > n - 1 - k) chunk = n - 1 - k;
+        if (!dm_gd_peek(a + k, out + k, chunk)) return 0;
+        for (size_t j = 0; j < chunk; j++) {
+            unsigned char c = (unsigned char)out[k + j];
+            if (!c) return 1;
+            if (c < 0x20 || c >= 0x7f) return 0;
+        }
+        k += chunk;
+    }
+    out[n - 1] = 0;
+    return 1;
+}
+static int cut_type(int32_t t) {
+    for (size_t i = 0; i < sizeof g_cut_types / sizeof g_cut_types[0]; i++) if (g_cut_types[i] >= 0 && t == g_cut_types[i]) return 1;
+    return 0;
+}
+// the main event that plays: 1 and *cut when one of its events has a cutscene type, with the playing one's name; 0 while none plays; -1 unread (no row for main's build)
+static int main_event(int *cut, char name[64]) {
+    uint64_t slot = 0;
+    *cut = 0;
+    name[0] = 0;
+    const char *bid = dm_main_build();
+    for (int i = 0; i < DM_GAME_SR_NEVENT_BUILDS; i++)
+        if (!strcmp(g_ev_builds[i].build, bid))
+            for (int m = 0; m < g_nmod; m++) if (!strcmp(g_mod[m].name, "main")) slot = (uint64_t)(uintptr_t)g_mod[m].base + g_ev_builds[i].manager;
+    if (!slot) return -1;
+    uint64_t mgr, cur, list, ev, text, now = now_ns();
+    int32_t n, type;
+    uint32_t at;
+    if (!peek64(slot, &mgr) || !mgr || !peek64(mgr + g_ev[E_CURRENT], &cur)) return -1;
+    if (!cur) return 0;
+    if (!peek64(cur + g_ev[E_LIST], &list) || !list || !dm_gd_peek(cur + g_ev[E_COUNT], &n, 4) || !dm_gd_peek(cur + g_ev[E_INDEX], &at, 4) || n < 1 || n > EVENTS_MAX)
+        return 1;   // one being set up: play until its events can be read
+    if (cur != g_ev_seen.cur || list != g_ev_seen.list || n != g_ev_seen.n || at != g_ev_seen.at || now - g_ev_seen.ns >= RESCAN_NS) {
+        int ok = 1, c = 0;
+        for (int i = 0; i < n && !c; i++) {
+            if (!peek64(list + 8ull * i, &ev) || !ev || !dm_gd_peek(ev + g_ev[E_TYPE], &type, 4)) ok = 0;
+            else c = cut_type(type);
+        }
+        g_ev_seen.cut = c;
+        if (c || ok) { g_ev_seen.cur = cur; g_ev_seen.list = list; g_ev_seen.n = n; g_ev_seen.at = at; g_ev_seen.ns = now; }
+        else g_ev_seen.cur = 0;   // an event slot not filled in yet: look again on the next tick
+    }
+    *cut = g_ev_seen.cut;
+    if (at < (uint32_t)n && peek64(list + 8ull * at, &ev) && ev && peek64(ev + g_ev[E_NAME], &text) && text && !peek_text(text, name, 64)) name[0] = 0;
+    return 1;
+}
+int dm_speedrun_scene(void) {
+    scene_sync();
+    pthread_mutex_lock(&g_lock);
+    int s = g_loading ? DM_SR_SCENE_LOAD : 0;
+    pthread_mutex_unlock(&g_lock);
+    int cut;
+    char name[64];
+    uint64_t now = now_ns();
+    if (main_event(&cut, name) > 0 && cut) {
+        s |= DM_SR_SCENE_CUTSCENE;
+        if (!g_cut[0]) { g_cut_from = now; LOG("speedrun: cutscene %s", name[0] ? name : "(unnamed)"); }
+        if (name[0]) strlcpy(g_cut, name, sizeof g_cut);
+        else if (!g_cut[0]) strlcpy(g_cut, "(unnamed)", sizeof g_cut);
+    } else if (g_cut[0]) {
+        LOG("speedrun: cutscene over (%s last) after %.1f s", g_cut, sub_sat(now, g_cut_from) / 1e9);
+        g_cut[0] = 0;
+    }
+    return s;
+}
+int dm_speedrun_visible(void) {
+    scene_sync();
+    uint64_t now = now_ns();
+    int st = atomic_load(&g_state);
+    if (!dm_speedrun_hide() || st != DM_SR_RUNNING) { g_cut[0] = 0; g_seen_ns = 0; return 1; }
+    if (dm_speedrun_scene()) g_seen_ns = now;
+    return (g_seen_ns && now - g_seen_ns < SCENE_HOLD_NS) || now < atomic_load(&g_peek_until);
+}
+
 __attribute__((constructor)) static void speedrun_attach(void) {
     gate_obs_set(OBS_AINB_BUTTON, ainb_button);
     gate_obs_set(OBS_AINB_TRIG, ainb_trig);

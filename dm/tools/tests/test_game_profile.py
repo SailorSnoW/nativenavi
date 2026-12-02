@@ -119,6 +119,7 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
     NODE = 'node\t0x8\t0x1c\t0x10\t0x10\t0x8\t0x24\n'
     START = 'start\tConfirmationNewGame.module\t19\tPa_Button_00\tA\n'
     END = 'end\tGameSystemActor.event.root\t277\t0x80000\tY\tFinalBattleField_DefeatGanonStart\n'
+    EVENT = 'event\t33fa6c2c23848282a77e8b88a0a93f48\t0x4e243e0\nevents\t0x68\t0xeb8\t0xeb0\t0xf18\t0x8\t0x254\ncutscene\t1\t2\n'
 
     def header(self, table):
         with tempfile.TemporaryDirectory() as d:
@@ -135,6 +136,14 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
         self.assertIn('#define DM_GAME_SR_STARTS {"ConfirmationNewGame.module", 19, "Pa_Button_00", 0}', text)
         self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x80000u, 3, 0x8b3406ccu}', text)   # Y is NpadButton bit 3; the flag's MurmurHash3
         self.assertIn('#define DM_GAME_SR_LOAD {0, 0, -1, 0, 0}', text)   # no load row: no time without loads
+        self.assertIn('#define DM_GAME_SR_NEVENT_BUILDS 0', text)
+        self.assertIn('#define DM_GAME_SR_CUTSCENES -1', text)   # no event rows: Hide during gameplay shows the timer through loads alone
+        code, out, text = self.header(self.NODE + self.START + self.END + self.EVENT)
+        self.assertEqual(code, 0, out)
+        self.assertIn('#define DM_GAME_SR_EVENT_BUILDS {"33fa6c2c23848282a77e8b88a0a93f48", 0x4e243e0}', text)
+        self.assertIn('#define DM_GAME_SR_NEVENT_BUILDS 1', text)
+        self.assertIn('#define DM_GAME_SR_EVENT 0x68, 0xeb8, 0xeb0, 0xf18, 0x8, 0x254', text)
+        self.assertIn('#define DM_GAME_SR_CUTSCENES 1, 2', text)
         code, out, text = self.header(self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x8b3406cc')
                                       + 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\t82\n')
         self.assertEqual(code, 0, out)
@@ -158,9 +167,33 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
                            (self.NODE + self.START.replace('\tA\n', '\tQ\n') + self.END, 'a key is one of'),
                            (self.NODE + self.START + self.END.replace('0x80000', '0'), 'nonzero 32-bit'),
                            (self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x0'), 'nonzero 32-bit'),
-                           (self.NODE + 'stop\tx\n', 'a row is node, start, end or load'),
+                           (self.NODE + 'stop\tx\n', 'a row is node, start, end, load, event, events or cutscene'),
+                           (self.NODE + self.START + self.END + self.EVENT.split('\n', 1)[1], 'event rows and a cutscene row'),
+                           (self.NODE + self.START + self.END + self.EVENT.replace('cutscene\t1\t2\n', ''), 'event rows and a cutscene row'),
+                           (self.NODE + self.START + self.END + self.EVENT.replace('events\t0x68\t0xeb8\t0xeb0\t0xf18\t0x8\t0x254\n', ''), 'need an events row'),
+                           (self.NODE + self.EVENT, 'need a timer'),
+                           (self.NODE + self.START + self.END + self.EVENT + self.EVENT.split('\n', 1)[0] + '\n', 'has an event row already'),
+                           (self.NODE + self.START + self.END + self.EVENT.replace('33fa6c2c', '33FA6C2C'), '32 lowercase hex digits'),
+                           (self.NODE + self.START + self.END + self.EVENT.replace('0x4e243e0', '0'), 'nonzero 32-bit'),
+                           (self.NODE + self.START + self.END + 'events\t0x68\t0xeb8\t0xeb0\t0xf18\t0x8\t0x254\n', 'event rows and a cutscene row'),
+                           (self.NODE + self.START + self.END + self.EVENT.replace('\t0x254', '\t-4'), '0 to 65535'),
                            (self.NODE + self.START + self.END + 'load\tBeforeChangeBanc.module\t5\t300\tAfterChangeBanc.module\t82\n', 'a UI type is 0 to 255'),
                            (self.NODE + self.START + self.END + 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\tx\n', 'an AINB file name and a node index')):
             code, out, _ = self.header(table)
             self.assertNotEqual(code, 0, table)
             self.assertIn(why, out)
+
+    def test_ocarina_speedrun_builds(self):
+        import importlib.util
+        sys.path.insert(0, str(REPO / 'dm/games'))
+        sys.path.insert(0, str(REPO / 'dm/tools'))
+        import game
+        g = game.load('0400486024DEC000')
+        mains = {row['main'] for row in g.builds().values() if 'main' in row}
+        self.assertEqual({b for b, _ in game.speedrun(g)['events']}, mains)
+        self.assertEqual({b for b, _, _ in game.gamedata(g)['builds']}, mains)
+        spec = importlib.util.spec_from_file_location('oot_patches_check', REPO / 'dm/games/0400486024DEC000/patches.py')
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual({b for b, caps in mod.CAPABILITIES.items() if 'SPEEDRUN' in caps}, mains)

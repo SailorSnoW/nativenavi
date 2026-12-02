@@ -19,6 +19,17 @@ void dm_speedrun_reset(const char *why);
 // shown in the window and its finished times recorded: DM_SPEEDRUN=1 at start, Game > Speedrun Timer after
 int dm_speedrun_on(void);
 void dm_speedrun_set_on(int on);
+// Hide during gameplay: DM_SPEEDRUN_HIDE=1 at start, Game > Hide Timer During Gameplay after
+int dm_speedrun_hide(void);
+void dm_speedrun_set_hide(int on);
+enum { DM_SR_SCENE_LOAD = 1, DM_SR_SCENE_CUTSCENE = 2 };
+// what the game shows now: a loading screen, a cutscene (a main event of one of the profile's cutscene types, speedrun.tsv), both or neither; one thread at a time
+int dm_speedrun_scene(void);
+// whether the timer is on screen now (the front end's tick): always without Hide during gameplay; with it, while no run is on, and in a run while dm_speedrun_scene
+// has something and a moment after, so that a cutscene leading into a load shows it once; one thread at a time
+int dm_speedrun_visible(void);
+// shown for a moment whatever the game shows: turning the timer or Hide during gameplay on, and a run's start
+void dm_speedrun_peek(void);
 // the profile has a timer (speedrun.tsv)
 int dm_speedrun_have(void);
 // H:MM:SS.mmm with ms, else M:SS.cc under an hour and H:MM:SS.cc from one

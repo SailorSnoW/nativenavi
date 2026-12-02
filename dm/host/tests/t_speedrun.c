@@ -197,7 +197,9 @@ int main(void) {
     trig(gsa, 0x80000);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING, "an unread flag ends nothing");
 
-    char dir[] = "/tmp/t_speedrun.XXXXXX", save[96], path[96], line[256] = "";
+    const char *tmp = getenv("TMPDIR");
+    char dir[200], save[240], path[240], line[256] = "";
+    snprintf(dir, sizeof dir, "%s/t_speedrun.XXXXXX", tmp && *tmp && strlen(tmp) < 80 ? tmp : "/tmp");
     CHECK(mkdtemp(dir) != NULL, "a scratch data folder");
     snprintf(save, sizeof save, "%s/save/", dir);   // trailing slash included
     snprintf(path, sizeof path, "%s/speedrun.tsv", dir);
@@ -250,6 +252,152 @@ int main(void) {
     CHECK(rows == 3 && headers == 1, "a second finished run appends a row without writing a second header");
     dm_speedrun_set_on(0);
     CHECK(!dm_speedrun_on(), "Game > Speedrun Timer turns it off");
+
+    // Hide during gameplay: the event manager through main's slot, its main event and the events in it, as speedrun.tsv lays them out
+    CHECK(DM_GAME_SR_NEVENT_BUILDS == 2 && !strcmp(g_ev_builds[0].build, g_main.build_id) && cut_type(1) && cut_type(2) && !cut_type(0),
+          "speedrun.tsv: an event manager on both builds; timelines (1) and movies (2) are cutscenes, flowcharts (0) are not");
+    static uint8_t mgr[0x100], cur[0x1000];
+    static uint8_t evs[3][0x300];
+    static uint64_t slot, list[3];
+    static char names[3][0x80] = {"Opening_Introduction", "Dm_Kokiri_0030", "Npc_Kokiri_Mido_Child"};
+    const int32_t types[3] = {0, 1, 0};
+    slot = (uint64_t)(uintptr_t)mgr;
+    g_main.base = (uint8_t *)&slot - g_ev_builds[0].manager;   // main + the manager slot holds the manager
+    for (int i = 0; i < 3; i++) {
+        put64(evs[i] + g_ev[E_NAME], (uint64_t)(uintptr_t)names[i]);
+        put32(evs[i] + g_ev[E_TYPE], (uint32_t)types[i]);
+        list[i] = (uint64_t)(uintptr_t)evs[i];
+    }
+    put64(cur + g_ev[E_LIST], (uint64_t)(uintptr_t)list);
+    #define PLAYS(first, n, at) do { put64(cur + g_ev[E_LIST], (uint64_t)(uintptr_t)&list[first]); put32(cur + g_ev[E_COUNT], n); put32(cur + g_ev[E_INDEX], at); \
+                                     put64(mgr + g_ev[E_CURRENT], (uint64_t)(uintptr_t)cur); } while (0)
+    #define NONE() put64(mgr + g_ev[E_CURRENT], 0)
+    NONE();
+    dm_speedrun_set_on(1);
+    CHECK(!dm_speedrun_hide() && dm_speedrun_visible(), "Hide during gameplay is off unless DM_SPEEDRUN_HIDE=1: always on screen");
+    dm_speedrun_reset("test");
+    dm_speedrun_set_hide(1);
+    CHECK(dm_speedrun_visible() && dm_speedrun_scene() == 0, "with it on: on screen while no run is on (the title before a new file)");
+    g_now += 10000000000ull;
+    g_press[yes->key] = g_now;
+    decide(conf, yes->button);
+    CHECK(dm_speedrun_visible(), "a run starts: on screen at once");
+    g_now += 2900000000ull;
+    CHECK(dm_speedrun_visible(), "and still 2.9 s after the start, until the opening");
+    g_now += 200000000ull;
+    CHECK(!dm_speedrun_visible(), "3 s after the start, in play: hidden");
+    PLAYS(2, 1, 0);
+    g_now += 100000000ull;
+    CHECK(!dm_speedrun_visible() && dm_speedrun_scene() == 0, "a talk, a main event of a flowchart alone: play, hidden");
+    PLAYS(0, 2, 0);
+    g_now += 100000000ull;
+    CHECK(dm_speedrun_visible() && dm_speedrun_scene() == DM_SR_SCENE_CUTSCENE && !strcmp(g_cut, "Opening_Introduction"),
+          "a main event that can play a timeline is a cutscene from its flowchart's first frame");
+    PLAYS(0, 2, 1);
+    g_now += 5000000000ull;
+    CHECK(dm_speedrun_visible() && !strcmp(g_cut, "Dm_Kokiri_0030"), "through its timeline");
+    PLAYS(0, 2, 0);
+    g_now += 4000000000ull;
+    CHECK(dm_speedrun_visible(), "and through the dialogue between its shots");
+    NONE();
+    g_now += 700000000ull;
+    CHECK(dm_speedrun_visible() && !g_cut[0], "over: still on screen 0.7 s after");
+    g_now += 200000000ull;
+    CHECK(!dm_speedrun_visible(), "and hidden 0.9 s after");
+    ui(setter, loading);
+    g_now += 100000000ull;
+    CHECK(dm_speedrun_visible() && dm_speedrun_scene() == DM_SR_SCENE_LOAD, "a loading screen: on screen");
+    PLAYS(0, 2, 1);
+    g_now += 100000000ull;
+    CHECK(dm_speedrun_scene() == (DM_SR_SCENE_LOAD | DM_SR_SCENE_CUTSCENE), "a cutscene during a load: both");
+    NONE();
+    ui(after, 0);
+    g_now += 500000000ull;
+    PLAYS(0, 2, 1);   // the map's opening cutscene, half a second after the load
+    CHECK(dm_speedrun_visible(), "a load, then half a second later the map's opening cutscene: on screen throughout");
+    NONE();
+    put32(cur + g_ev[E_COUNT], 1000);
+    put64(mgr + g_ev[E_CURRENT], (uint64_t)(uintptr_t)cur);
+    g_now += 1000000000ull;
+    CHECK(!dm_speedrun_visible(), "a main event whose events cannot be read yet (a count past any) counts as play");
+    // a name that ends a page, the next one unmapped (reads fail a page at a time, as mach_vm_read's do)
+    uint8_t *pages = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (pages == MAP_FAILED) return 1;
+    size_t nl = strlen(names[1]) + 1;
+    char *edge = (char *)pages + 0x1000 - nl;
+    memcpy(edge, names[1], nl);
+    put64(evs[1] + g_ev[E_NAME], (uint64_t)(uintptr_t)edge);
+    g_guard_lo = (uintptr_t)pages + 0x1000;
+    g_guard_hi = g_guard_lo + 0x1000;
+    PLAYS(0, 2, 1);
+    g_now += 100000000ull;
+    CHECK(dm_speedrun_visible() && !strcmp(g_cut, "Dm_Kokiri_0030"), "the playing event's name, read a page at a time, at the end of a page before an unmapped one");
+    g_guard_lo = g_guard_hi = 0;
+    put64(evs[1] + g_ev[E_NAME], (uint64_t)(uintptr_t)names[1]);
+    munmap(pages, 0x2000);
+    NONE();
+    g_now += 1000000000ull;
+    CHECK(!dm_speedrun_visible(), "hidden again");
+    // restarting a run while already running still triggers the 3 s peek
+    g_press[menu->key] = g_now;
+    decide(title, menu->button);
+    CHECK(dm_speedrun_visible(), "restarting a run while already running shows it for 3 s");
+    g_now += 3100000000ull;
+    CHECK(!dm_speedrun_visible(), "and hides it again after 3 s");
+    // an incomplete event list (null slot) is not cached as play for 500 ms
+    list[1] = 0;
+    PLAYS(0, 2, 0);
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == 0, "an incomplete event list (null slot) counts as play while being filled");
+    list[1] = (uint64_t)(uintptr_t)evs[1];
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == DM_SR_SCENE_CUTSCENE, "and is picked up on the next tick once the cutscene slot is filled");
+    // control bytes in a concurrently-read event name fall back to (unnamed)
+    NONE();
+    g_now += 1000000000ull;
+    CHECK(!dm_speedrun_visible(), "cutscene ended before torn-name check");
+    char saved_name[0x80];
+    strlcpy(saved_name, names[1], sizeof saved_name);
+    memcpy(names[1], "Dm_Kokiri\x01", 11);
+    PLAYS(0, 2, 1);
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == DM_SR_SCENE_CUTSCENE && !strcmp(g_cut, "(unnamed)"), "a control byte in an event name is rejected as unread");
+    strlcpy(names[1], saved_name, sizeof names[1]);
+    // turning Hide during gameplay off or resetting the host clears stale cutscene state
+    dm_speedrun_set_hide(0);
+    NONE();
+    g_now += 1000000000ull;
+    CHECK(dm_speedrun_visible() && !g_cut[0], "turning Hide during gameplay off clears stale cutscene tracking");
+    dm_speedrun_set_hide(1);
+    PLAYS(0, 2, 1);
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == DM_SR_SCENE_CUTSCENE && g_cut[0] != 0, "cutscene active before host reset");
+    dm_speedrun_host_reset();
+    NONE();
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == 0 && !g_cut[0], "a host reset clears cutscene tracking and its cache");
+    // an unknown main build still reports loading screens without reading the event manager
+    char saved_bid[64];
+    strlcpy(saved_bid, g_main.build_id, sizeof saved_bid);
+    strlcpy(g_main.build_id, "00000000000000000000000000000000", sizeof g_main.build_id);
+    PLAYS(0, 2, 1);
+    ui(setter, loading);
+    g_now += 33000000ull;
+    CHECK(dm_speedrun_scene() == DM_SR_SCENE_LOAD, "an unknown main build still reports loading screens without reading the event manager");
+    ui(after, 0);
+    NONE();
+    strlcpy(g_main.build_id, saved_bid, sizeof g_main.build_id);
+    g_now += 1000000000ull;
+    CHECK(!dm_speedrun_visible(), "hidden before peek check");
+    dm_speedrun_peek();
+    CHECK(dm_speedrun_visible(), "peek (turning the timer or the setting on): on screen in play");
+    g_now += 3100000000ull;
+    CHECK(!dm_speedrun_visible(), "for 3 s");
+    g_press[blow->key] = g_now;
+    trig(gsa, 0x80000);
+    CHECK(dm_speedrun_read(NULL, NULL, NULL) == DM_SR_DONE && dm_speedrun_visible(), "a finished run stays on screen");
+    dm_speedrun_set_hide(0);
+    dm_speedrun_set_on(0);
 
     free(conf); free(other); free(title); free(with_save); free(gsa); free(seq);
     free(setter); free(after); free(prepare); free(icon); free(icon_elsewhere);

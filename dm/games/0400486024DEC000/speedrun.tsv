@@ -8,6 +8,10 @@
 #                                                            Bool armed is set, ends it, at the press of key
 #   load   <file> <node> <value> <end file> <end node>       that file's full-screen UI type setter at that node index setting value starts a load, which that node of the
 #                                                            end file ends as it is entered (or any setter setting another type): the time without loads stops in between
+#   event  <main build> <manager>                            on that build of main, main + manager holds the event manager (Hide during gameplay: what the game shows)
+#   events <current> <list> <count> <index> <name> <type>    the manager's main event at +current, 0 while none plays; in it its events at +list, their count (s32) at
+#                                                            +count and the playing one's index (u32) at +index; an event's name, a sead string, its text at [+name]; its type (s32) at +type
+#   cutscene <type>...                                       a main event with an event of one of these types is a cutscene: Hide during gameplay shows the timer through it
 # key: a controller button by its DM_KEYS name (A, B, X, Y, ...), whose last press is the time taken.
 # 1.0.0's node method main+0x4f8920 reads the owner, the index, the resource and the records; the AINB header keeps its name at +0x8 and its string pool at +0x24
 node	0x8	0x1c	0x10	0x10	0x8	0x24
@@ -23,3 +27,10 @@ end	GameSystemActor.event.root	277	0x80000	Y	FinalBattleField_DefeatGanonStart
 # The load ends as AfterChangeBanc's main path fades the loading icon out (node 82, SeqExecuteFadeOutLoadingIcon), before SceneBeginning runs the map's boot event; the
 # type goes back to None only after that event (node 80), which made the opening's 2.6-minute prologue a load
 load	BeforeChangeBanc.module	5	19	AfterChangeBanc.module	82
+# The event manager, as the game's own SeqQueryIsPlayingMainEvent (1.0.0 main+0x32a0550, 1.1.1 +0x32ff870) and QueryIsPlayingMainEvent (+0x29e65c0, +0x2a39170) read it:
+# the global at 1.0.0 main+0x4e243e0, 1.1.1 +0x4e94840; the same offsets on both builds
+event	33fa6c2c23848282a77e8b88a0a93f48	0x4e243e0
+event	e0f3ccfaf50065ae4ea01eb5aeb13b1a	0x4e94840
+events	0x68	0xeb8	0xeb0	0xf18	0x8	0x254
+# Types seen in play: 0 a flowchart (Opening_Introduction, Title_Background), 1 a timeline (Dm_Kokiri_0030), 2 a movie (Dm_Kokiri_0000, the prologue; Dm_Title_0005)
+cutscene	1	2

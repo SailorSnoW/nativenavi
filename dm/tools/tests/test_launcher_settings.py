@@ -120,9 +120,11 @@ class LauncherSettingsTests(unittest.TestCase):
             listed = settings.build(OOT, tmp, Path(tmp) / 'control.nacp')
         rows = {s['env']: s for s in listed['settings']}
         self.assertEqual(listed['schema'], 1)
-        self.assertEqual([e for e, s in rows.items() if s.get('level') == 'basic'], ['DM_FPS_TARGET', 'DM_OPMODE', 'DM_LANG', 'DM_FULLSCREEN', 'DM_DISCORD', 'DM_SPEEDRUN', 'DM_RUMBLE', 'DM_PAD_DEADZONE'])
+        self.assertEqual([e for e, s in rows.items() if s.get('level') == 'basic'], ['DM_FPS_TARGET', 'DM_OPMODE', 'DM_LANG', 'DM_FULLSCREEN', 'DM_DISCORD', 'DM_SPEEDRUN', 'DM_SPEEDRUN_HIDE', 'DM_RUMBLE', 'DM_PAD_DEADZONE'])
         self.assertNotIn('DM_SPEEDRUN', build(OOT))   # an unregistered build without SPEEDRUN in main.fixups.tsv offers no dead timer
+        self.assertNotIn('DM_SPEEDRUN_HIDE', build(OOT))
         self.assertEqual(rows['DM_RUMBLE_GAIN']['needs'], 'DM_RUMBLE=1')
+        self.assertEqual((rows['DM_SPEEDRUN_HIDE']['needs'], rows['DM_SPEEDRUN_HIDE']['default']), ('DM_SPEEDRUN=1', '0'))   # drawn under the timer's row, off as tested
         self.assertFalse({'level', 'needs', 'test'} & set(rows['DM_METAL_HUD']), 'a row without meta has no optional fields')
 
     def test_stick_dead_zone_row_carries_the_stick_test(self):   # DM_PAD_DEADZONE: the host reads it as dm_pad_deadzone() (dm_input.h); the window's stick test draws it (test=sticks)
