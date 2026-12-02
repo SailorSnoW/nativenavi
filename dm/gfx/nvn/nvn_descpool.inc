@@ -5,7 +5,7 @@ typedef struct { tex_t t; int ok; view_t v; int has_v; void *view; uint64_t view
                  void *alt, *alt_of; uint64_t alt_rid; uint8_t alt_type;   // alt: the view for a shader's other declared type (tex_fit)
                  void *im, *im_of; uint64_t im_rid;
                  int prev, next, retired, gone; uint64_t transient_sub; uint8_t tt1, sp, evicted;   // prev / next: descriptor index + 1, by serial; gone: its pool was finalized; sp: in g_treg_sp; evicted: idle package freed
-                 void *stand; uint64_t stand_rid, stand_sum, reg_frame; uint8_t stand_tt1, stand_no;
+                 void *stand; uint64_t stand_rid, stand_sum, reg_frame; uint8_t stand_tt1, stand_no, sampled_pkg;
                  uint32_t used; } treg_t;
 enum { STAND_NO = 1, STAND_WAIT = 2 };   // STAND_WAIT: none until a mapping over its pages notes it
 static treg_t *g_treg; static int g_ntreg;
@@ -24,6 +24,41 @@ static void ser_sync(void) {
     g_ser_synced = sg;
 }
 static inline uint64_t treg_ep(void) { if (g_ser_gen != g_ser_synced) ser_sync(); return g_treg_ep; }
+// A sampled pool can keep a resource ID across CPU writes to its backing storage. Note the
+// written textures at the next submission, as for sparse mappings, so pool_walk re-resolves
+// those IDs and patches a new table while earlier submissions keep theirs.
+static int *g_sampled_pkg_ids;
+static size_t g_sampled_pkg_n, g_sampled_pkg_cap;
+static int treg_sampled_pkg(const treg_t *r) {
+    return r->ok && !r->gone && r->view && r->view_pkg && r->t.serial && (!r->t.pool || !nvn_sparse_pool(r->t.pool));
+}
+static void treg_sampled_pkg_add(int tid) {   // caller holds g_rmu on the submit thread
+    treg_t *r = &g_treg[tid];
+    if (r->sampled_pkg || !treg_sampled_pkg(r)) return;
+    if (g_sampled_pkg_n == g_sampled_pkg_cap) {
+        g_sampled_pkg_cap = g_sampled_pkg_cap ? 2 * g_sampled_pkg_cap : 256;
+        g_sampled_pkg_ids = dm_realloc(g_sampled_pkg_ids, g_sampled_pkg_cap * sizeof *g_sampled_pkg_ids, "sampled pool texture IDs");
+    }
+    g_sampled_pkg_ids[g_sampled_pkg_n++] = tid;
+    r->sampled_pkg = 1;
+}
+static void treg_sampled_pkg_notes(void) {
+    static uint64_t checked;
+    uint64_t dirty = nvn_dirty_now();
+    if (!g_sampled_pkg_n || checked == dirty) return;
+    checked = dirty;
+    size_t live = 0;
+    os_unfair_lock_lock(&g_rmu);
+    for (size_t i = 0; i < g_sampled_pkg_n; i++) {
+        int tid = g_sampled_pkg_ids[i];
+        treg_t *r = &g_treg[tid];
+        if (!treg_sampled_pkg(r)) { r->sampled_pkg = 0; continue; }
+        g_sampled_pkg_ids[live++] = tid;
+        if (!r->view_span || nvn_dirty_since_span(r->view_span, r->t.mem, r->t.L.size, r->view_stamp)) own_note(r->t.serial);
+    }
+    g_sampled_pkg_n = live;
+    os_unfair_lock_unlock(&g_rmu);
+}
 // A sparse mapping changes what a texture reads with no registration or serial change: at each submission's start the mappings since the last note the serials of
 // the textures they overlap, so their IDs resolve again and the tables patch just those. Mappings made during a replay are noted at the next one.
 static int *g_treg_sp; static size_t g_ntreg_sp, g_treg_sp_cap;   // under g_rmu
@@ -518,6 +553,7 @@ static void *tex_by_id_ref(int tid) {
     }
     treg_t r = *rp;
     id<MTLTexture> base = treg_tex(rp);
+    rp->view_pkg = !rp->gone && tex_from_storage(&rp->t);   // the first resolution can discover CPU-written storage
     if (!base) {
         if (rp->gone) {
             static uint64_t n;

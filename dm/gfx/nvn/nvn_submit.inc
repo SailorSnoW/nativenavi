@@ -58,6 +58,7 @@ static int ts_on(void);
 static void tu_tick(void);
 static void gmem_commit_patch(void);
 static void treg_sparse_notes(void);
+static void treg_sampled_pkg_notes(void);
 // One record per submission in flight: at most ALLOC_MAX allocators of ALLOC_SHARE submissions stand uncompleted, so a slot's previous holder has completed.
 enum { POST_RING = SUB_FLIGHT_MAX };
 static void pass_split_try(void);
@@ -74,6 +75,7 @@ void mtl_sub_begin(void) {
     if (g_pkg_kept) { g_pkg_kept = 0; nvn_dirty_touch(); }
     seg_clk_put(g_sclk);
     g_sclk = NULL;
+    treg_sampled_pkg_notes();
     sub_cut_begin();
     defer_drain();
     rh_trim();

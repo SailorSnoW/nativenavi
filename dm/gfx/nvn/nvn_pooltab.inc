@@ -500,6 +500,7 @@ static void pool_seen_scan(void) {
                     if (!er) { pool_type_note(id_, (int)tt, q->dtt); continue; }
                 }
                 pool_snap_set(q, (uint32_t)at, er, &forked);
+                treg_sampled_pkg_add(id_);
                 if (trans) { ids_push(&q->trans, id_); if (!q->sub) q->sub = g_sub_serial; }
             }
         }
@@ -603,6 +604,7 @@ static uint64_t pool_entry(int samp, int dtt, int id_, uint64_t limit, int *gone
         tr = b;
     }
     if (lead && got == MTLTextureTypeTextureBuffer) *lead = tbuf_lead(id_, (__bridge id<MTLTexture>)tv);
+    treg_sampled_pkg_add(id_);
     if (g_treg[id_].retired && g_treg[id_].transient_sub == g_sub_serial) *transient = 1;
     return tr;
 }
