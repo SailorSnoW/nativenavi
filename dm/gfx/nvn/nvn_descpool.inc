@@ -408,7 +408,11 @@ void mtl_reg_image(int tid, const tex_t *t, const view_t *v) {
 }
 void mtl_reg_samp(int sid, const samp_par *sp) {
     int id_ = sid; if (id_ < 0) return;
+    void *old[2]; int nold = 0;
     os_unfair_lock_lock(&g_rmu);
+    if (!sp && (id_ >= g_nsreg || !g_sreg_ok[id_])) { os_unfair_lock_unlock(&g_rmu); return; }
+    // NOLINTNEXTLINE(bugprone-suspicious-memory-comparison) -- nvn_obj.h asserts that samp_par has no padding. Only bit-identical descriptors reuse the cached Metal states.
+    if (sp && id_ < g_nsreg && g_sreg_ok[id_] && !memcmp(&g_sreg[id_], sp, sizeof *sp)) { os_unfair_lock_unlock(&g_rmu); return; }
     if (id_ >= g_nsreg) {
         int n = id_ + 256;
         g_sreg = dm_realloc(g_sreg, n * sizeof *g_sreg, "the sampler registrations");
@@ -425,13 +429,23 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
         memset(g_srid_w + g_nsreg, 0, (n - g_nsreg) * sizeof *g_srid_w);
         g_nsreg = n;
     }
-    if (g_sview[id_]) { CFRelease(g_sview[id_]); g_sview[id_] = NULL; g_srid[id_] = 0; }
-    if (g_sview_w[id_]) { CFRelease(g_sview_w[id_]); g_sview_w[id_] = NULL; g_srid_w[id_] = 0; }
-    g_sreg[id_] = *sp; g_sreg_ok[id_] = 1;
-    int bn, bw; float k[4]; const uint8_t wrap[3] = {sp->ws, sp->wt, sp->wr};
-    if (nvn_border(sp->border, wrap, sp->reduction, &bn, &bw, k)) atomic_store(&g_border_any, 1);
+    if (g_sview[id_]) { old[nold++] = g_sview[id_]; g_sview[id_] = NULL; g_srid[id_] = 0; }
+    if (g_sview_w[id_]) { old[nold++] = g_sview_w[id_]; g_sview_w[id_] = NULL; g_srid_w[id_] = 0; }
+    g_sreg_ok[id_] = sp != NULL;
+    if (sp) {
+        g_sreg[id_] = *sp;
+        int bn, bw; float k[4]; const uint8_t wrap[3] = {sp->ws, sp->wt, sp->wr};
+        if (nvn_border(sp->border, wrap, sp->reduction, &bn, &bw, k)) atomic_store(&g_border_any, 1);
+    }
     reg_bump(id_, 1);
     os_unfair_lock_unlock(&g_rmu);
+    if (nold) {
+        // Metal 4 argument buffers hold only the 64-bit gpuResourceID and do not retain MTLSamplerState. Keep retired samplers alive until any open or committed submission finishes on the GPU (same ordering as pool_gone_release).
+        atomic_thread_fence(memory_order_seq_cst);
+        uint64_t open = atomic_load(&g_sub_open);
+        uint64_t fence = open ? open : atomic_load(&g_fence);
+        @autoreleasepool { for (int i = 0; i < nold; i++) { defer_obj_at((__bridge id)old[i], 1, fence); CFRelease(old[i]); } }
+    }
 }
 // deferred binds' handles are read at execution: every reader of a bind record refreshes it first (command memory is writable)
 static inline void bh_fresh(const p_bind_handles *b) {
