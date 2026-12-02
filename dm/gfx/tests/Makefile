@@ -269,6 +269,14 @@ t_large_mdi: t_large_mdi.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_large_mdi.m $(MTL_T_OBJ_NOHLE) $(FW)
 t_mdx_prescan: t_mdx_prescan.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_mdx_prescan.m $(MTL_T_OBJ_NOHLE) $(FW)
+
+# Indirect conversion cache across native task/mesh draws, sb_ro storage buffers, draw shader writes + barriers, and sparse aliases
+t_ixc_mesh: t_ixc_mesh.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_ixc_mesh.m $(MTL_T_OBJ_NOHLE) $(FW)
+.PHONY: check_t_ixc_mesh
+check_t_ixc_mesh: t_ixc_mesh
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./t_ixc_mesh
+	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_ixc_mesh
 t_capture_live: t_capture_live.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_capture_live.m $(MTL_T_OBJ_NOHLE) $(FW)
 .PHONY: check_t_capture_live

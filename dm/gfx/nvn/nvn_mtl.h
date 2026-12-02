@@ -15,6 +15,7 @@ void mtl_pool_add(const void *mem, uint64_t size);
 void mtl_pool_addressed(const void *mem, uint64_t size);   // raw global memory may reach it
 void mtl_pool_del(const void *mem);
 void mtl_pool_replace(const void *const *del, int ndel, const void *const *add, const uint64_t *size, int nadd);   // all at once for every lookup
+void mtl_sparse_alias_delta(int delta);   // active sparse virtual pools with mapped runs (resource_vis MTL4VisibilityOptionResourceAlias)
 void dm_gfx_addr_note(uint64_t a, char *note, size_t n);
 void mtl_alias_drop_pool(const void *pool);
 // its shared sparse tiles go once no texture maps them

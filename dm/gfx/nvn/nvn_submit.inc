@@ -553,9 +553,10 @@ static uint64_t g_mdx_epoch;
 enum { DRW_N = 512 };
 static uint64_t g_drw_lo[DRW_N], g_drw_hi[DRW_N], g_drain_sub = ~0ull, g_drain_epoch;
 static int g_ndrw, g_drw_over;
+int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 static void drw_note(uint64_t lo, uint64_t n) {
     if (g_drain_sub != g_sub_serial || g_drw_over) return;
-    if (!n || lo > UINT64_MAX - n) { g_drw_over = 1; return; }
+    if (!n || lo > UINT64_MAX - n || nvn_sparse_alias(lo, lo + n)) { g_drw_over = 1; return; }
     for (int i = g_ndrw - 1; i >= 0 && i >= g_ndrw - 8; i--)
         if (lo <= g_drw_hi[i] && g_drw_lo[i] <= lo + n) { g_drw_lo[i] = MIN(lo, g_drw_lo[i]); g_drw_hi[i] = MAX(lo + n, g_drw_hi[i]); return; }
     if (g_ndrw == DRW_N) { g_drw_over = 1; return; }
@@ -571,7 +572,6 @@ static void drw_drained(void) {
 }
 static int drw_valid(void) { return g_drain_sub == g_sub_serial && !g_drw_over && g_wr_epoch == g_drain_epoch; }
 static int drw_hits(uint64_t lo, uint64_t n) { return ranges_hit(g_drw_lo, g_drw_hi, g_ndrw, lo, lo + n); }
-int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 // reads [rlo, rhi) (0, 0 when nothing is read), writes [wlo, whi)
 static id<MTL4ComputeCommandEncoder> blit_buf(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
     g_wr_epoch++;

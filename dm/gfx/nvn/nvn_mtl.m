@@ -439,8 +439,12 @@ static void cb_end(id cb, id<MTLResidencySet> also) {
 // nothing else calls commandBuffer on g_q (the same test)
 static id<MTLCommandBuffer> cl_cb(void) { id<MTLCommandBuffer> cb = [g_q commandBuffer]; res_name(cb, nil); return cb; }
 static NSHashTable *g_res_objects;
-static _Atomic unsigned g_image_heap_n, g_big_n, g_pair_n;   // g_big_n: large pools in overlapping chunks (BIG_MIN); g_pair_n: storage pairs
-static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n || g_pair_n ? MTL4VisibilityOptionResourceAlias : 0); }
+static _Atomic unsigned g_image_heap_n, g_big_n, g_pair_n, g_sparse_n;   // g_big_n: large pools in overlapping chunks (BIG_MIN); g_pair_n: storage pairs; g_sparse_n: sparse virtual pools whose runs alias physical pools
+static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n || g_pair_n || g_sparse_n ? MTL4VisibilityOptionResourceAlias : 0); }
+void mtl_sparse_alias_delta(int delta) {
+    if (delta > 0) atomic_fetch_add(&g_sparse_n, (unsigned)delta);
+    else if (delta < 0) atomic_fetch_sub(&g_sparse_n, (unsigned)(-delta));
+}
 // residency churn by call site (file:line) for the power line
 enum { RS_SITES = 16 };
 static struct { const char *file; int line; uint64_t n, bytes; } g_rs_site[RS_SITES];

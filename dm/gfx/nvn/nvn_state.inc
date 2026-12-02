@@ -368,7 +368,9 @@ static int prog_swrites(NvProg *pr) {
         if (!sh) continue;
         for (int i = 0; i < sh->rf.nb; i++) {
             const nvn_rbind *b = &sh->rf.b[i];
-            if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_GMEM)) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
+            if (!b->rw) continue;
+            if (b->kind == NVN_RB_SBUFP && b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
+            if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_GMEM) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
         }
     }
     if (pr) pr->c_sw = (int8_t)(w + 1);
@@ -408,7 +410,6 @@ static void order_draw(NvProg *pr, int merged) {   // merged: readable-tile, sli
 }
 static void swrite_note(NvProg *pr) {
     if (!pr) return;
-    if (g_pass_swrite) { g_vbuf_write_epoch++; return; }
     if (prog_swrites(pr)) { g_pass_swrite = 1; g_vbuf_write_epoch++; }
 }
 static __attribute__((noinline)) void udc_note_draw_slow(NvProg *pr, uint32_t raster_mask, int pd) {
