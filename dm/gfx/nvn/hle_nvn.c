@@ -297,43 +297,75 @@ NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
 
 // NVN numbers IDs per descriptor pool; the replay keeps one table per kind, so each pool gets a base there, in creation order.
 // The capacity is the end of the last numbering, not the last pool's size: an earlier, larger pool's IDs would read as empty
-enum { NDPOOL = 16 };
-static struct dpool_base { const void *pool; int base; } g_tpb[NDPOOL], g_spb[NDPOOL];
-static int g_ntpb, g_nspb, g_tnext, g_snext, g_tend, g_send;   // next: the next pool's base (256-aligned); end: one past any pool's last ID
+typedef struct { int base, size, used; } dpool_range;
+typedef struct { dpool_range *ranges; size_t count, cap; int next, end; } dpool_table;
+static dpool_table g_tpb, g_spb;
 static pthread_mutex_t g_dpool_mu = PTHREAD_MUTEX_INITIALIZER;
-static int dpool_add(struct dpool_base *t, int *nt, int *next, int *end, const void *pool, int n, const char *kind) {
+static NVNboolean dpool_init(dpool_t *pool, const pool_t *storage, ptrdiff_t off, int n, int tex) {
+    const int limit = (1 << 20) - 1;   // Keep the all-ones texture ID outside the host table.
+    if (n <= 0 || n > limit) return 0;
+    int size = (n + 255) & ~255;
+    dpool_table *t = tex ? &g_tpb : &g_spb;
     pthread_mutex_lock(&g_dpool_mu);
-    int i = 0; while (i < *nt && t[i].pool != pool) i++;
-    if (i == *nt) {
-        if (*nt == NDPOOL) { pthread_mutex_unlock(&g_dpool_mu); LOG("[RED] %s pools exceed %d: later ones share the first pool's numbering", kind, NDPOOL); return 0; }
-        t[i] = (struct dpool_base){pool, *next}; (*nt)++; *next += (n + 255) & ~255;
-        if (i) LOG("[nvn] pool #%d (%s, %d entries): numbered from %d in the host table, separate from the earlier pools", i + 1, kind, n, t[i].base);
+    size_t i = 0;
+    while (i < t->count && (t->ranges[i].used || t->ranges[i].size < size)) i++;
+    if (i == t->count) {
+        if (n > limit - t->next) {
+            pthread_mutex_unlock(&g_dpool_mu);
+            LOG("[RED] %s descriptor table has no range for %d entries", tex ? "texture" : "sampler", n);
+            return 0;
+        }
+        if (i == t->cap) t->ranges = dm_realloc(t->ranges, (t->cap = t->cap ? 2 * t->cap : 16) * sizeof *t->ranges, "descriptor pool");
+        t->ranges[i] = (dpool_range){.base = t->next, .size = size};
+        t->next += size;
+        t->count++;
     }
-    int b = t[i].base; if (b + n > *end) *end = b + n;
-    pthread_mutex_unlock(&g_dpool_mu); return b;
-}
-static int dpool_base(const struct dpool_base *t, int nt, const void *pool) { for (int i = 0; i < nt; i++) if (t[i].pool == pool) return t[i].base; return 0; }
-int nvn_dpool_base(const void *pool, int tex) { return tex ? dpool_base(g_tpb, g_ntpb, pool) : dpool_base(g_spb, g_nspb, pool); }
-// pool selection is queue state at execution, inherited by command lists that bind none
-NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
-    *(dpool_t *)tp = (dpool_t){(const pool_t *)p, off, n}; OLOG("TexturePool n=%d", n);
-    dpool_add(g_tpb, &g_ntpb, &g_tnext, &g_tend, tp, n, "texture"); mtl_set_tex_pool_n(g_tend);
+    int b = t->ranges[i].base;
+    t->ranges[i].used = 1;
+    if (b + n > t->end) {
+        t->end = b + n;
+        if (tex) mtl_set_tex_pool_n(t->end); else mtl_set_samp_pool_n(t->end);
+    }
+    *pool = (dpool_t){storage, off, n, tex ? b : ~b};
+    pthread_mutex_unlock(&g_dpool_mu);
+    OLOG("%s pool n=%d, host base=%d", tex ? "texture" : "sampler", n, b);
     return 1;
 }
-NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { (void)tp; }
+int nvn_dpool_base(const void *pool, int tex) {   // bound pools at replay, and their original base in captures
+    int base = pool ? ((const dpool_t *)pool)->base : 0;
+    return tex ? (base >= 0 ? base : 0) : (base < 0 ? ~base : 0);
+}
+static void dpool_finalize(dpool_t *pool, int tex) {
+    if (!pool->n) return;
+    int b = nvn_dpool_base(pool, tex);
+    // NVN requires the game to finish using the pool before finalizing it. Retire its registrations before the range can be reused.
+    for (int id = b; id < b + pool->n; id++) {
+        if (tex) mtl_reg_tex(id, NULL, NULL); else mtl_reg_samp(id, NULL);
+    }
+    pool->n = 0;
+    dpool_table *t = tex ? &g_tpb : &g_spb;
+    pthread_mutex_lock(&g_dpool_mu);
+    for (size_t i = 0; i < t->count; i++) if (t->ranges[i].base == b) { t->ranges[i].used = 0; break; }
+    pthread_mutex_unlock(&g_dpool_mu);
+}
+// pool selection is queue state at execution, inherited by command lists that bind none
+NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
+    return dpool_init((dpool_t *)tp, (const pool_t *)p, off, n, 1);
+}
+NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { dpool_finalize((dpool_t *)tp, 1); }
 NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
-    mtl_reg_tex(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+    mtl_reg_tex(nvn_dpool_base(tp, 1) + id, (const tex_t *)t, (const view_t *)v);
 }
 // image handles index the texture pool's table
 NVN(nvnTexturePoolRegisterImage, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
-    mtl_reg_image(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+    mtl_reg_image(nvn_dpool_base(tp, 1) + id, (const tex_t *)t, (const view_t *)v);
 }
 NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
-    *(dpool_t *)sp = (dpool_t){(const pool_t *)p, off, n}; OLOG("SamplerPool n=%d", n); dpool_add(g_spb, &g_nspb, &g_snext, &g_send, sp, n, "sampler"); mtl_set_samp_pool_n(g_send); return 1;
+    return dpool_init((dpool_t *)sp, (const pool_t *)p, off, n, 0);
 }
-NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
-NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_t *)s)->p); }
-NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_builder_t *)b)->p); }
+NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { dpool_finalize((dpool_t *)sp, 0); }
+NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(nvn_dpool_base(sp, 0) + id, &((const samp_t *)s)->p); }
+NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { mtl_reg_samp(nvn_dpool_base(sp, 0) + id, &((const samp_builder_t *)b)->p); }
 NVN(nvnTexturePoolGetMemoryPool, const NVNmemoryPool *, const NVNtexturePool *tp) { return (const NVNmemoryPool *)((const dpool_t *)tp)->pool; }
 NVN(nvnTexturePoolGetMemoryOffset, ptrdiff_t, const NVNtexturePool *tp) { return (ptrdiff_t)((const dpool_t *)tp)->off; }
 NVN(nvnTexturePoolGetSize, int, const NVNtexturePool *tp) { return ((const dpool_t *)tp)->n; }
@@ -3673,7 +3705,7 @@ void dm_gfx_reset(void) {
         free(v); ms[k] = now_ns() - tk;
     }
     mtl_defer_batch(0);
-    pthread_mutex_lock(&g_dpool_mu); memset(g_tpb, 0, sizeof g_tpb); memset(g_spb, 0, sizeof g_spb); g_ntpb = g_nspb = g_tnext = g_snext = g_tend = g_send = 0; pthread_mutex_unlock(&g_dpool_mu);
+    pthread_mutex_lock(&g_dpool_mu); free(g_tpb.ranges); free(g_spb.ranges); g_tpb = (dpool_table){0}; g_spb = (dpool_table){0}; pthread_mutex_unlock(&g_dpool_mu);
     mtl_set_tex_pool_n(0); mtl_set_samp_pool_n(0);
     pthread_mutex_lock(&g_pk_mu); if (g_pk) { CFIndex n = CFDictionaryGetCount(g_pk); const void **vals = calloc((size_t)n + 1, sizeof *vals); CFDictionaryGetKeysAndValues(g_pk, NULL, vals); for (CFIndex i = 0; i < n; i++) free((void *)vals[i]); free(vals); CFDictionaryRemoveAllValues(g_pk); } pthread_mutex_unlock(&g_pk_mu);
     pthread_mutex_lock(&g_hostseg_mu); for (int i = 0; i < g_nhostseg; i++) free(g_hostseg[i].mem); g_nhostseg = 0; g_hostseg_bytes = 0; atomic_store(&g_hostseg_held, 0); pthread_mutex_unlock(&g_hostseg_mu);

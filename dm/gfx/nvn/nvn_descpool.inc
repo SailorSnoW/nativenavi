@@ -493,9 +493,9 @@ static MTLTextureType ttype(int target, int fallback) {
     return (MTLTextureType)fallback;
 }
 // An ID past the pool is an empty slot (the game binds GetSeparateTextureHandle(0xFFFFF) to unused slots): it reads 0; unregistered IDs inside the pool are still failures.
-static int g_tpool_n; static uint64_t g_stat_tex_oob;
+static _Atomic int g_tpool_n; static uint64_t g_stat_tex_oob;
 // a game may bind the combined handle 0xFFFFFFFF (sampler ID 4095) past its sampler pool
-static int g_spool_n; static uint64_t g_stat_samp_oob;
+static _Atomic int g_spool_n; static uint64_t g_stat_samp_oob;
 // NVN's lower-left window origin (its default): NDC y = -1 lands on a target's first row, Metal puts +1 there. Rectangles and copies address the same rows either way, so
 // lower-left draws get a negative-height viewport (and the opposite winding), and the window image is flipped at present.
 static _Atomic int g_origin_ll;
