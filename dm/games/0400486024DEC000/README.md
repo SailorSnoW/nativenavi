@@ -476,6 +476,8 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [SD card mounts (`MountSdCard`)](../../../docs/reference/services.md#sd-card-mounts-mountsdcard): Fast Travel 1.4.0 mounts the SD card and checks `IsSdCardInserted` (upstream nxnative `76d2d9c9`, PR #3158).
+
 - [An IPS file of run-length records asked for thousands of times its size](../../../docs/reference/services.md#an-ips-file-of-run-length-records-asked-for-thousands-of-times-its-size): found by reading the mods' parsers; no mod of the game was affected. Resolved.
 - [A stick with no calibration read full tilt when the other's came first](../../../docs/reference/services.md#a-stick-with-no-calibration-read-full-tilt-when-the-others-came-first): found by reading the HID decoders; not seen on a pad. Resolved.
 - [A domain request's header was read before its size was checked](../../../docs/reference/services.md#a-domain-requests-header-was-read-before-its-size-was-checked): found by reading `hle_sf.c`; the game's requests fit. Resolved.

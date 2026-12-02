@@ -196,6 +196,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `dirh_t` keeps the mount's `romfs_img` and a cursor (first, count, position) for an image directory. `OpenDirectory` allocates only the handle (1,096 bytes) and answers `err_res` instead of `die` when it cannot; `ReadDirectory` fills and zeroes only the entries asked for, filtered by the open mode; `GetDirectoryEntryCount` answers the count at once when both types are asked for, else counts the run's matching entries, without moving the cursor. The overlay snapshot (`dir_snapshot`) and the reset's handle list (`dir_track`) are unchanged. Upstream measured on an M4 Pro, a synthetic 38,000-entry image directory: first open 5.908 → 0.033 ms, 28.4 MiB → 1,096 bytes a handle. `t_fs` and `t_fs_directory` check batched filtered reads, zeroed padding, a count that leaves the cursor, one allocation a handle, a failed allocation and the overlay path kept apart.
 - **Found on:** upstream nxnative `5e55efad`, a code audit's synthetic measurement (2026-11-25) prompted by Fire Emblem Engage's 38,000-file RomFS folders; no game was seen to fail. Ocarina of Time opens two small `Foliage` folders at boot, so it gains nothing measurable; taken for the error return in place of `die`.
 
+### SD card mounts (`MountSdCard`)
+
+- **Symptom:** a mod or practice tool calling `nn::fs::MountSdCard`, `MountSdCardForDebug`, or `IsSdCardInserted` connects directly to `fsp-srv` and aborts (`Result 0xE15`).
+- **Cause:** `hle_fs.c` had no `IsSdCardInserted` take-over and did not create missing parent directories for `DM_SDCARD`.
+- **Fix:** `hle_fs.c` takes over `nn::fs::MountSdCard`, `MountSdCardForDebug`, and `IsSdCardInserted` (true) as `HLE_ADDON` entries, creating missing parent directories for `$DM_SDCARD` (default `$DM_ROOT/sdcard`) on first mount (upstream nxnative `76d2d9c9`).
+- **Check:** `dm/host/tests/t_fs.c` covers `IsSdCardInserted`, nested `DM_SDCARD` creation, failing cleanly when `DM_SDCARD` is a regular file, and read/write on `sdmc:/`.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (upstream nxnative `76d2d9c9`, PR #3158).
+
 ## Add-on content
 
 ### Add-on content from `DM_AOC_DIR`
