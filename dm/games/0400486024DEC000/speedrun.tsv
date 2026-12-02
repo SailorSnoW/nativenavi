@@ -1,0 +1,25 @@
+# The speedrun timer (dm/host/speedrun.c; the game's note, "Speedrun timer"): the game's own AINB nodes that start it at a new file and end it at the final blow on Ganon.
+# The observation gates of patches.py (OBS_AINB_BUTTON, OBS_AINB_TRIG, OBS_AINB_INT, OBS_AINB_ENTER) hand the host a node as the game runs it; the host knows the node by its AINB file and node index.
+# game.py header writes it into game_profile.h (DM_GAME_SR_*). Rows, tab-separated:
+#   node   <owner> <index> <resource> <file> <name> <pool>   a node object: its AINB instance at +owner, its node index (u16) at +index; the instance's resource at +resource,
+#                                                            the AINB file's start at resource + file; the file's name at its string pool (u32 at +pool) plus the u32 at +name
+#   start  <file> <node> <button> <key>                      that file's screen button wait at that node index deciding that button starts the timer from 0, at the press of key
+#   end    <file> <node> <mask> <key> <armed>                that file's controller trigger checker at that node index reading a trigger mask with a bit of mask, while the GameData
+#                                                            Bool armed is set, ends it, at the press of key
+#   load   <file> <node> <value> <end file> <end node>       that file's full-screen UI type setter at that node index setting value starts a load, which that node of the
+#                                                            end file ends as it is entered (or any setter setting another type): the time without loads stops in between
+# key: a controller button by its DM_KEYS name (A, B, X, Y, ...), whose last press is the time taken.
+# 1.0.0's node method main+0x4f8920 reads the owner, the index, the resource and the records; the AINB header keeps its name at +0x8 and its string pool at +0x24
+node	0x8	0x1c	0x10	0x10	0x8	0x24
+# With a save the title menu's New Game (NormalTitle node 0, Pa_Button_01) opens this window; Yes is its Pa_Button_00 (node 19, which completes at the press)
+start	ConfirmationNewGame.module	19	Pa_Button_00	A
+# With no save the menu's Pa_Button_00 is New Game (node 5; with a save, node 0's Pa_Button_00 is Continue). It completes after the decide animation
+start	NormalTitle.module	5	Pa_Button_00	A
+# The cutscene Dm_FinalBattle_BossOut waits for the blow with EventWaitForKeyInput KeyInputValue 4, the TrigY output (bit 19) of the file's one checker (node 277).
+# The event InsideGanonCastle_Dungeon_BossDie_2 sets FinalBattleField_DefeatGanonStart before the cutscene; the game's three other key waits (A, X) come before it
+end	GameSystemActor.event.root	277	0x80000	Y	FinalBattleField_DefeatGanonStart
+# Every map change (ChangeBanc.module) begins with BeforeChangeBanc setting the full-screen UI type (GameData UI_CurrentFullScreenUIType) to Loading, 19 of its 21
+# values, at node 5 (SeqOneShotSetCurrentFullScreenUIType). PrepareScreensOfLoading sets Loading too, before a new file's opening movie: its Loading starts no load.
+# The load ends as AfterChangeBanc's main path fades the loading icon out (node 82, SeqExecuteFadeOutLoadingIcon), before SceneBeginning runs the map's boot event; the
+# type goes back to None only after that event (node 80), which made the opening's 2.6-minute prologue a load
+load	BeforeChangeBanc.module	5	19	AfterChangeBanc.module	82

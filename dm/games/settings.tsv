@@ -6,7 +6,7 @@
 #   kind      choice: values value=label,..., an option only some games have with ?<shown>&<shown> after its label (languages: the game's own, from its control data; every language when it has none, with a note); range: values low:high:step, shown as a percentage;
 #             toggle: values - (on sets 1, off 0) or <on>/<off>, the two values the variable takes (on/off)
 #   default   a value (a toggle's: 1 on, 0 off); DM_GAME_<NAME>: the host's own default from the game profile (game_profile.h, game.py); build:<VAR>: the build's setting (the packer's environment)
-#   shown     always; DM_GAME_<NAME>!=<value> or ==<value>; fixups:<KEY>: main's rewriter table has that key (a stub in the game's build, patch_nso.py); languages>1 (more than one to pick, so also when the control data lists none);
+#   shown     always; <shown>&<shown>; DM_GAME_<NAME>!=<value> or ==<value>; fixups:<KEY>: main's rewriter table has that key (a stub in the game's build, patch_nso.py); languages>1 (more than one to pick, so also when the control data lists none);
 #             mac-mic: a Mac app whose modules import the supported polling InputStream API;
 #             vi-hdr: main imports nn::vi::QueryDisplayHdrStatus, as loader.c dm_game_imports reads it (the game can render HDR itself);
 #             practice: an app that carries the practice tools (Resources/dm/practice, which the host loads with DM_PRACTICE=1): the rewritten modules' practice/ has a rewritten module and an IPS (the packing script's practice_tools stage);
@@ -27,6 +27,7 @@ DM_HDR	choice	0=Off,2=Game's HDR	0	vi-hdr	Game	HDR	Shows the game's own HDR pict
 DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
 DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	always	Game	Display mode		level=basic
 DM_DISCORD	toggle	-	1	DM_GAME_DISCORD_APP!=	Game	Discord status	Shows where you are, Link's hearts and your play time on your Discord profile while Discord runs.	level=basic
+DM_SPEEDRUN	toggle	-	0	DM_GAME_SR_NENDS!=0&fixups:SPEEDRUN	Game	Speedrun timer		level=basic
 DM_RUMBLE	toggle	-	1	always	Controls	Game rumble		level=basic
 DM_RUMBLE_GAIN	range	0:3:0.1	1.0	always	Controls	Rumble strength		needs=DM_RUMBLE=1
 DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	Rumble cutoff

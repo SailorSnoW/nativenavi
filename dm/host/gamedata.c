@@ -101,15 +101,35 @@ static int read_text(const gd_ctx *c, const char *role, char out[65]) {
     return text_at(el, out);
 }
 
+int dm_gd_have_build(void) {
+    const char *bid = dm_main_build();
+    for (int i = 0; i < DM_GAME_GD_NBUILDS; i++) if (!strcmp(g_builds[i].build, bid)) return 1;
+    return 0;
+}
+static int ctx_of(gd_ctx *c, const char **why) {
+    *c = (gd_ctx){0};
+    const char *bid = dm_main_build();
+    for (int i = 0; i < DM_GAME_GD_NBUILDS; i++) if (!strcmp(g_builds[i].build, bid)) c->b = &g_builds[i];
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) c->main = (uint64_t)(uintptr_t)g_mod[i].base;
+    if (!c->b || !c->main) { *why = "the profile's gamedata.tsv has no row for main's build"; return 0; }
+    uint64_t holder;
+    if (!peek64(c->main + c->b->slot, &holder) || !holder || !peek64(holder, &c->mgr) || !c->mgr) { *why = "the game has no GameDataMgr yet"; return 0; }
+    return 1;
+}
+int dm_gd_bool(uint32_t hash) {
+    gd_ctx c;
+    const char *why;
+    gd_entry e;
+    uint64_t obj;
+    uint8_t b;
+    if (!ctx_of(&c, &why) || !entry_of(&c, type_named("Bool"), &e) || !object_of(&e, hash, &obj) || !dm_gd_peek(obj + e.t->value, &b, 1)) return -1;
+    return b != 0;
+}
+
 int dm_gd_read(dm_gd_state *s, const char **why) {
     *s = (dm_gd_state){.child = -1, .paused = -1, .life = -1, .max_life = -1, .rupees = -1, .play_time = -1, .menu = DM_GD_MENU_UNKNOWN};
-    gd_ctx c = {0};
-    const char *bid = dm_main_build();
-    for (int i = 0; i < DM_GAME_GD_NBUILDS; i++) if (!strcmp(g_builds[i].build, bid)) c.b = &g_builds[i];
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) c.main = (uint64_t)(uintptr_t)g_mod[i].base;
-    if (!c.b || !c.main) { *why = "the profile's gamedata.tsv has no row for main's build"; return 0; }
-    uint64_t holder;
-    if (!peek64(c.main + c.b->slot, &holder) || !holder || !peek64(holder, &c.mgr) || !c.mgr) { *why = "the game has no GameDataMgr yet"; return 0; }
+    gd_ctx c;
+    if (!ctx_of(&c, why)) return 0;
     gd_entry e;
     if (!entry_of(&c, type_named("Int"), &e)) { *why = "the manager's Int entry is not the one the profile describes"; return 0; }
     int64_t v;

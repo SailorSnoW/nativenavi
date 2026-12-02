@@ -298,11 +298,11 @@ class RewriteKey(unittest.TestCase):
         assert spec and spec.loader
         nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
         tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, tmp)
-        gid = '0400486024DEC000'   # Ocarina of Time: function-matched rules in its own patches.py, which names no build
+        gid = '0400486024DEC000'   # Ocarina of Time: function-matched rules in its own patches.py, and the speedrun timer's gates under its two builds
         for bid, m in builds_of(gid).items():
             if m in ('main', 'sdk'): (tmp / m).write_bytes(b'NSO0' + bytes(0x3c) + bytes.fromhex(bid))
         sdk_wide = [REPO / 'dm/tools/sdk_patches.py']   # its SDK-wide MATCH_CUTS apply to any build, so it always counts
-        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk']), sdk_wide)   # no game selected: a patch file counts only when it names a module's build
+        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk']), sdk_wide + [REPO / 'dm/games' / gid / 'patches.py'])   # no game selected: a patch file counts when it names a module's build
         self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk'], gid), sdk_wide + [REPO / 'dm/games' / gid / 'patches.py'])   # the selected game's file counts for any build
         (tmp / 'main').write_bytes(b'NSO0' + bytes(0x3c) + bytes(16)); (tmp / 'sdk').write_bytes(b'NSO0' + bytes(0x3c) + bytes(16))
         self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk']), sdk_wide)   # an unregistered build: no game's patch file counts

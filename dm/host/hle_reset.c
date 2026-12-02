@@ -169,6 +169,7 @@ void dm_audren_reset(void);
 void dm_codec_video_reset(void);
 void dm_fs_reset(void);
 void dm_hid_reset(void);
+void dm_speedrun_host_reset(void);
 void dm_oe_reset(void);
 void dm_sf_reset(void);
 void dm_net_reset(void);
@@ -200,6 +201,7 @@ static void reset_rest(void) {
     dm_codec_video_reset();
     dm_fs_reset();
     dm_hid_reset();
+    dm_speedrun_host_reset();
     dm_oe_reset();
     dm_sf_reset();
     dm_net_reset();

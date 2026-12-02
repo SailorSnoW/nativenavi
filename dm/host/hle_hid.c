@@ -29,6 +29,31 @@ _Static_assert(sizeof(NpadState) == 0x28, "NpadState");
 // Scripts have their own path: a controller publishes its whole state on every change, which would overwrite them, and DM_REC records only the physical ones.
 static _Atomic uint64_t g_btn, g_axes, g_latch, g_sc_btn, g_sc_axes, g_sc_latch, g_pad_btn[DM_PLAYERS], g_pad_axes[DM_PLAYERS], g_pad_latch[DM_PLAYERS];
 static _Atomic int64_t g_sampling = 1 << 16;   // starts high so older history entries keep positive sampling numbers
+// Each button's last press in host time per source, and the one player 1's reads last handed the game (speedrun.c times a run from the press the game
+// acted on, which a long frame can read seconds after it came)
+static _Atomic uint64_t g_press_ns[16], g_pad_press_ns[DM_PLAYERS][16], g_joy_press_ns[DM_PLAYERS][2][16], g_read_press_ns[16], g_read_prev;
+static void note_press(_Atomic uint64_t dst[16], uint64_t pressed) {
+    if (!(pressed &= 0xffff)) return;
+    uint64_t t = now_ns();
+    for (uint64_t m = pressed; m; m &= m - 1) atomic_store(&dst[__builtin_ctzll(m)], t);
+}
+static void merge_press(uint64_t press[16], const _Atomic uint64_t src[16], uint64_t b) {
+    for (uint64_t m = b & 0xffff; m; m &= m - 1) {
+        int i = __builtin_ctzll(m);
+        uint64_t t = atomic_load(&src[i]);
+        if (t > press[i]) press[i] = t;
+    }
+}
+static void note_read(uint64_t b, const uint64_t press[16]) {   // player 1's buttons as a read returns them
+    uint64_t up = b & ~atomic_exchange(&g_read_prev, b) & 0xffff;
+    for (uint64_t m = up; m; m &= m - 1) {
+        int i = __builtin_ctzll(m);
+        atomic_store(&g_read_press_ns[i], press[i]);
+    }
+}
+uint64_t dm_input_pressed_ns(int button) {
+    return button >= 0 && button < 16 ? atomic_load(&g_read_press_ns[button]) : 0;
+}
 static uint64_t pack(int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     return (uint64_t)(uint16_t)lx | (uint64_t)(uint16_t)ly << 16 | (uint64_t)(uint16_t)rx << 32 | (uint64_t)(uint16_t)ry << 48;
 }
@@ -47,6 +72,7 @@ static void shake_note(void) {
 void dm_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     uint64_t old = atomic_exchange(&g_btn, buttons);
     atomic_fetch_or(&g_latch, buttons & ~old);
+    note_press(g_press_ns, buttons & ~old);
     atomic_store(&g_axes, pack(lx, ly, rx, ry));
     shake_note();
 }
@@ -54,6 +80,7 @@ void dm_pad_set_player(int p, uint64_t buttons, int32_t lx, int32_t ly, int32_t 
     if (p < 0 || p >= DM_PLAYERS) return;
     uint64_t old = atomic_exchange(&g_pad_btn[p], buttons);
     atomic_fetch_or(&g_pad_latch[p], buttons & ~old);
+    note_press(g_pad_press_ns[p], buttons & ~old);
     atomic_store(&g_pad_axes[p], pack(lx, ly, rx, ry));
     if (!p) shake_note();
 }
@@ -61,6 +88,7 @@ void dm_pad_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry
 static void script_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     uint64_t old = atomic_exchange(&g_sc_btn, buttons);
     atomic_fetch_or(&g_sc_latch, buttons & ~old);
+    note_press(g_press_ns, buttons & ~old);
     atomic_store(&g_sc_axes, pack(lx, ly, rx, ry));
     shake_note();
 }
@@ -385,6 +413,7 @@ void dm_joy_attach(int p, uint32_t sides) {
 void dm_joy_set(int p, int side, uint64_t buttons, int32_t sx, int32_t sy) {
     if (p < 0 || p >= DM_PLAYERS || (side != 0 && side != 1)) return;
     uint64_t old = atomic_exchange(&g_joy_btn[p][side], buttons); atomic_fetch_or(&g_joy_latch[p][side], buttons & ~old);
+    note_press(g_joy_press_ns[p][side], buttons & ~old);
     atomic_store(&g_joy_axes[p][side], pack(sx, sy, 0, 0));
 }
 static void note_merged(void) {
@@ -527,16 +556,19 @@ static uint64_t stick_dirs(const int32_t a[4]) {
     return b;
 }
 // each Joy-Con's own buttons (rails included) and its stick in its side's field
-static void fill_joy(NpadState *s, npad_ref r) {
-    uint64_t b = 0; int32_t a[4] = {0}; int left = r.kind != KIND_RIGHT, right = r.kind != KIND_LEFT;
+static void fill_joy(NpadState *s, npad_ref r, int p1) {
+    uint64_t b = 0, press[16] = {0}; int32_t a[4] = {0}; int left = r.kind != KIND_RIGHT, right = r.kind != KIND_LEFT;
     for (int side = 0; side < 2; side++) if (side == 0 ? left : right) {
-        b |= atomic_load(&g_joy_btn[r.pad][side]) | atomic_exchange(&g_joy_latch[r.pad][side], 0);
+        uint64_t sb = atomic_load(&g_joy_btn[r.pad][side]) | atomic_exchange(&g_joy_latch[r.pad][side], 0);
+        if (p1) merge_press(press, g_joy_press_ns[r.pad][side], sb);
+        b |= sb;
         uint64_t v = atomic_load(&g_joy_axes[r.pad][side]);
         a[2 * side] = ax(v, 0);
         a[2 * side + 1] = ax(v, 1);
     }
     s->lx = a[0]; s->ly = a[1]; s->rx = a[2]; s->ry = a[3];
     s->buttons = (b & 0x0f00ffffull) | stick_dirs(a);
+    if (p1) note_read(s->buttons, press);
     s->attributes = ATTR_CONNECTED | (left ? ATTR_LEFT_CONN : 0) | (right ? ATTR_RIGHT_CONN : 0);
 }
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
@@ -544,22 +576,27 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     s->sampling = atomic_fetch_add(&g_sampling, 1) + 1;
     npad_ref ref = npad_resolve(id);
     if (!(kind_style(ref, id) & style) || ref.pad < 0 || ref.pad >= DM_PLAYERS) return;   // attributes = 0: not connected in this style
-    if (ref.kind >= KIND_DUAL) { fill_joy(s, ref); return; }
+    if (ref.kind >= KIND_DUAL) { fill_joy(s, ref, player_of(id) == 0); return; }
     int pl = ref.pad;
     uint32_t src = pl ? 1u << pl : 1u | merged_players();
-    uint64_t b = 0; int32_t a[4] = {0};
+    uint64_t b = 0, press[16] = {0}; int32_t a[4] = {0};
     if (!pl) {
         keys_sync();   // DM_KEYS frame steps due in this frame, before the read
         b = atomic_load(&g_btn) | atomic_exchange(&g_latch, 0);
+        merge_press(press, g_press_ns, b);
         uint64_t k = atomic_load(&g_axes); for (int i = 0; i < 4; i++) a[i] = ax(k, i);
     }
     for (int p = 0; p < DM_PLAYERS; p++) if (src >> p & 1) {
-        b |= atomic_load(&g_pad_btn[p]) | atomic_exchange(&g_pad_latch[p], 0);
+        uint64_t pb = atomic_load(&g_pad_btn[p]) | atomic_exchange(&g_pad_latch[p], 0);
+        if (!pl) merge_press(press, g_pad_press_ns[p], pb);
+        b |= pb;
         uint64_t v = atomic_load(&g_pad_axes[p]); for (int i = 0; i < 4; i++) a[i] = pick(a[i], ax(v, i));
     }
     if (!pl) {   // DM_REC records the physical sources; DM_BTN_SHAKE only from player 1's own controller and the keyboard
         if (atomic_load_explicit(&g_rec_on, memory_order_relaxed)) rec_read((b & 0xffffull) | ((atomic_load(&g_btn) | atomic_load(&g_pad_btn[0])) & DM_BTN_SHAKE), a);
-        b |= atomic_load(&g_sc_btn) | atomic_exchange(&g_sc_latch, 0);
+        uint64_t sb = atomic_load(&g_sc_btn) | atomic_exchange(&g_sc_latch, 0);
+        merge_press(press, g_press_ns, sb);
+        b |= sb;
         uint64_t c = atomic_load(&g_sc_axes); for (int i = 0; i < 4; i++) a[i] = pick(a[i], ax(c, i));
     }
     s->lx = a[0]; s->ly = a[1]; s->rx = a[2]; s->ry = a[3];
@@ -572,6 +609,7 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     if (s->ry > STICK_THRESH) b |= 1u << 21;
     if (s->rx > STICK_THRESH) b |= 1u << 22;
     if (s->ry < -STICK_THRESH) b |= 1u << 23;
+    if (!pl) note_read(b, press);
     s->buttons = b;
     s->attributes = ATTR_CONNECTED | (id == NPAD_HANDHELD ? ATTR_WIRED | ATTR_LEFT_CONN | ATTR_LEFT_WIRED | ATTR_RIGHT_CONN | ATTR_RIGHT_WIRED : ATTR_LEFT_CONN | ATTR_RIGHT_CONN);
 }
@@ -1323,6 +1361,7 @@ void dm_hid_reset(void) {
     atomic_store(&g_single_mask, 0);
     g_hold_type = 0;
     g_imu_buf = NULL; g_imu_on = 0;
+    atomic_store(&g_read_prev, 0);
     atomic_store(&g_latch, 0); atomic_store(&g_sc_latch, 0);
     for (int p = 0; p < DM_PLAYERS; p++) {
         atomic_store(&g_pad_latch[p], 0);

@@ -93,10 +93,13 @@ void stubs_report(void) { LOG("stubs=%u", g_nstub); }
 enum { G_SVC, G_CNTPCT, G_CNTVCT, G_CNTFRQ, G_OBS, G_SPIN };
 static const char *const k_gate_kind[] = {[G_SVC] = "svc", [G_CNTPCT] = "cntpct", [G_CNTVCT] = "cntvct", [G_CNTFRQ] = "cntfrq", [G_OBS] = "obs", [G_SPIN] = "spin"};
 static void (*g_obs_fn[OBS_MAX])(uint64_t *regs, int param);
+static uint64_t g_obs_reg;
+_Static_assert(OBS_MAX <= 64, "g_obs_reg");
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param)) {
     if (id <= 0 || id >= OBS_MAX) die("observation gate number out of range %d", id);
     g_obs_fn[id] = fn;
 }
+int gate_obs_registered(int id) { return id > 0 && id < OBS_MAX && (g_obs_reg >> id & 1); }
 typedef struct { uint64_t ret; int kind, arg; uint64_t orig; } gate_t;
 #define GATE_BITS 15                     // ≤ 8192 gates at load factor ≤ 1/4
 static gate_t g_gate[1u << GATE_BITS];
@@ -109,6 +112,7 @@ void gate_register(uint64_t ret_abs, const char *kind, int arg, uint64_t orig) {
         if (!strcmp(kind, k_gate_kind[i])) { k = i; break; }
     if (k < 0) die("unknown gate kind %s", kind);
     if (k == G_OBS && ((arg & 0xff) <= 0 || (arg & 0xff) >= OBS_MAX)) die("observation gate number out of range %d", arg & 0xff);
+    if (k == G_OBS) g_obs_reg |= 1ull << (arg & 0xff);
     if (++g_ngate > (1 << GATE_BITS) / 4) die("gate overflow");
     unsigned i = gate_h(ret_abs);
     while (g_gate[i].ret) {

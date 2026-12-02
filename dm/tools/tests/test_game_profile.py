@@ -113,3 +113,54 @@ class BuildModules(unittest.TestCase):
         r, text = self.run_game(self.ROWS.replace('subsdk1=', 'subsdk2='), 'header', ID, '{d}/game.h')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('{"' + 'd' * 32 + '", "main subsdk0 sdk"}', text)
+
+
+class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
+    NODE = 'node\t0x8\t0x1c\t0x10\t0x10\t0x8\t0x24\n'
+    START = 'start\tConfirmationNewGame.module\t19\tPa_Button_00\tA\n'
+    END = 'end\tGameSystemActor.event.root\t277\t0x80000\tY\tFinalBattleField_DefeatGanonStart\n'
+
+    def header(self, table):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ID).mkdir()
+            (Path(d, ID) / 'game.tsv').write_text(TSV)
+            if table is not None: (Path(d, ID) / 'speedrun.tsv').write_text('# a comment\n' + table)
+            r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+            return r.returncode, (r.stderr + r.stdout).strip(), Path(d, ID, 'game.h').read_text() if Path(d, ID, 'game.h').exists() else ''
+
+    def test_rows(self):
+        code, out, text = self.header(self.NODE + self.START + self.END)
+        self.assertEqual(code, 0, out)
+        self.assertIn('#define DM_GAME_SR_NODE 0x8, 0x1c, 0x10, 0x10, 0x8, 0x24', text)
+        self.assertIn('#define DM_GAME_SR_STARTS {"ConfirmationNewGame.module", 19, "Pa_Button_00", 0}', text)
+        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x80000u, 3, 0x8b3406ccu}', text)   # Y is NpadButton bit 3; the flag's MurmurHash3
+        self.assertIn('#define DM_GAME_SR_LOAD {0, 0, -1, 0, 0}', text)   # no load row: no time without loads
+        code, out, text = self.header(self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x8b3406cc')
+                                      + 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\t82\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x80000u, 3, 0x8b3406ccu}', text)
+        self.assertIn('#define DM_GAME_SR_LOAD {"BeforeChangeBanc.module", 5, 19, "AfterChangeBanc.module", 82}', text)
+
+    def test_no_table(self):
+        code, out, text = self.header(None)
+        self.assertEqual(code, 0, out)
+        self.assertIn('#define DM_GAME_SR_NSTARTS 0', text)
+        self.assertIn('#define DM_GAME_SR_STARTS {0}', text)
+
+    def test_refused(self):
+        load = 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\t82\n'
+        for table, why in ((self.START + self.END, 'no node row'), (self.NODE + self.START, 'both start and end'),
+                           (self.NODE + load, 'both start and end'), (load, 'no node row'),
+                           (self.NODE + self.NODE + self.START + self.END, 'more than one node row'),
+                           (self.NODE + self.START + self.END + load + load, 'more than one load row'),
+                           (self.NODE.replace('0x8', '-1', 1) + self.START + self.END, 'must not be negative'),
+                           (self.NODE + self.START.replace('\t19\t', '\t70000\t') + self.END, '0 to 65535'),
+                           (self.NODE + self.START.replace('\tA\n', '\tQ\n') + self.END, 'a key is one of'),
+                           (self.NODE + self.START + self.END.replace('0x80000', '0'), 'nonzero 32-bit'),
+                           (self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x0'), 'nonzero 32-bit'),
+                           (self.NODE + 'stop\tx\n', 'a row is node, start, end or load'),
+                           (self.NODE + self.START + self.END + 'load\tBeforeChangeBanc.module\t5\t300\tAfterChangeBanc.module\t82\n', 'a UI type is 0 to 255'),
+                           (self.NODE + self.START + self.END + 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\tx\n', 'an AINB file name and a node index')):
+            code, out, _ = self.header(table)
+            self.assertNotEqual(code, 0, table)
+            self.assertIn(why, out)

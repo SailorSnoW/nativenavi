@@ -27,6 +27,7 @@ static void merge_rumble_to(void (*sink)(const dm_haptic_state *));
 #include "home_quit.h"
 #include "home_quit_mac.h"
 #include "ctrl_prompt.h"
+#include "speedrun.h"
 #include "../gfx/nvn/nvn_mtl.h"
 #include <signal.h>
 #include <stdatomic.h>
@@ -1228,6 +1229,111 @@ static DmAmiiboMenuDelegate *g_amiibo_menu;
 - (void)resetGame:(NSMenuItem *)it { (void)it; dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ dm_reset_request("Reset Game (⌘R)"); }); }
 @end
 static DmResetTarget *g_reset_target;
+// Speedrun timer (speedrun.c) in the window's top-left corner while it is on (DM_SPEEDRUN, Game > Speedrun Timer): real time (RTA) and, when the profile names the
+// loading screen, the time without loads (LRT), dimmed while a loading screen stops it. Grey until a new file starts it, white while it runs, gold once the final blow
+// stops it. 30 updates a second while it runs, 4 otherwise.
+static int env_key_listed(const char *list, const char *key) {   // key in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
+    const size_t n = strlen(key);
+    for (const char *p = list; p && (p = strstr(p, key)); p += n) if ((p == list || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
+    return 0;
+}
+static NSView *g_sr_box;
+static NSTextField *g_sr_rta, *g_sr_lrt;
+static NSTimer *g_sr_tick;
+static double g_sr_hz;
+static char g_sr_last_rta[32], g_sr_last_lrt[32];
+static int g_sr_last_st = -1, g_sr_last_load = -1;
+static void sr_tick(void) {
+    uint64_t rta, lrt;
+    int loading, st = dm_speedrun_read(&rta, &lrt, &loading);
+    char t[32];
+    NSColor *c = st == DM_SR_RUNNING ? NSColor.whiteColor : st == DM_SR_DONE ? [NSColor colorWithSRGBRed:1 green:0.82 blue:0.29 alpha:1] : [NSColor colorWithWhite:1 alpha:0.55];
+    dm_speedrun_format(rta, 0, t, sizeof t);
+    if (strcmp(t, g_sr_last_rta)) { strlcpy(g_sr_last_rta, t, sizeof g_sr_last_rta); g_sr_rta.stringValue = @(t); }
+    if (st != g_sr_last_st) g_sr_rta.textColor = c;
+    if (g_sr_lrt) {
+        dm_speedrun_format(lrt, 0, t, sizeof t);
+        if (strcmp(t, g_sr_last_lrt)) { strlcpy(g_sr_last_lrt, t, sizeof g_sr_last_lrt); g_sr_lrt.stringValue = @(t); }
+        if (st != g_sr_last_st || loading != g_sr_last_load) g_sr_lrt.textColor = loading ? [NSColor colorWithWhite:1 alpha:0.4] : c;
+    }
+    g_sr_last_st = st;
+    g_sr_last_load = loading;
+    double hz = st == DM_SR_RUNNING ? 30 : 4;
+    if (hz == g_sr_hz) return;
+    [g_sr_tick invalidate];
+    g_sr_hz = hz;
+    g_sr_tick = [NSTimer timerWithTimeInterval:1 / hz repeats:YES block:^(NSTimer *tm) { (void)tm; sr_tick(); }];
+    [NSRunLoop.mainRunLoop addTimer:g_sr_tick forMode:NSRunLoopCommonModes];
+}
+static NSTextField *sr_label(NSString *s, NSFont *f, NSColor *c, NSRect r, NSTextAlignment a) {
+    NSTextField *t = [NSTextField labelWithString:s];
+    t.font = f;
+    t.textColor = c;
+    t.alignment = a;
+    t.frame = r;
+    return t;
+}
+static void sr_show(int on) {   // main thread
+    if (on && !g_sr_box) {
+        NSView *cv = g_win.contentView;
+        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:24 weight:NSFontWeightSemibold], *small = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+        NSSize sz = [@"99:00:00.00" sizeWithAttributes:@{NSFontAttributeName: font}];
+        CGFloat lw = 34, tw = ceil(sz.width), lh = ceil(sz.height), rows = dm_speedrun_loads() ? 2 : 1, w = 12 + lw + tw + 12, h = 6 + lh * rows + 6;
+        g_sr_box = [[NSView alloc] initWithFrame:NSMakeRect(14, cv.bounds.size.height - h - 14, w, h)];
+        g_sr_box.wantsLayer = YES;
+        g_sr_box.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55].CGColor;
+        g_sr_box.layer.cornerRadius = 8;
+        g_sr_box.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;   // stays in the top-left corner as the window resizes
+        NSColor *dim = [NSColor colorWithWhite:1 alpha:0.6];
+        CGFloat y = h - 6 - lh, base = (lh - 15) / 2;   // the small label on the digits' line
+        g_sr_rta = sr_label(@"", font, dim, NSMakeRect(12 + lw, y, tw, lh), NSTextAlignmentRight);
+        [g_sr_box addSubview:sr_label(@"RTA", small, dim, NSMakeRect(12, y + base - 2, lw, 15), NSTextAlignmentLeft)];
+        [g_sr_box addSubview:g_sr_rta];
+        if (rows > 1) {
+            y -= lh;
+            g_sr_lrt = sr_label(@"", font, dim, NSMakeRect(12 + lw, y, tw, lh), NSTextAlignmentRight);
+            [g_sr_box addSubview:sr_label(@"LRT", small, dim, NSMakeRect(12, y + base - 2, lw, 15), NSTextAlignmentLeft)];
+            [g_sr_box addSubview:g_sr_lrt];
+        }
+        [cv addSubview:g_sr_box];
+    }
+    g_sr_box.hidden = !on;
+    [g_sr_tick invalidate];
+    g_sr_tick = nil;
+    g_sr_hz = 0;
+    if (on) {
+        g_sr_last_rta[0] = g_sr_last_lrt[0] = 0;
+        g_sr_last_st = g_sr_last_load = -1;
+        sr_tick();
+    }
+}
+static void sr_save_choice(int on) {
+    CFBundleRef b = CFBundleGetMainBundle();
+    CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
+    if (!dom) return;
+    CFPreferencesSetAppValue(CFSTR("launcher.DM_SPEEDRUN"), on ? CFSTR("1") : NULL, dom);   // Off is the tested default (docs/frontends.md#saved-choices)
+    CFPreferencesAppSynchronize(dom);
+    int fixed = env_key_listed(getenv("DM_ENV_FILE_KEYS"), "DM_SPEEDRUN") || env_key_listed(getenv("DM_ENV_LAUNCH_KEYS"), "DM_SPEEDRUN");
+    LOG("front end: speedrun timer %s kept as the saved choice%s", on ? "On" : "Off",
+        fixed ? "; the next start still takes DM_SPEEDRUN from env.txt or its launch environment" : " for the next start");
+}
+@interface DmSpeedrunTarget : NSObject <NSMenuItemValidation> @end
+@implementation DmSpeedrunTarget
+- (void)toggle:(NSMenuItem *)it {
+    (void)it;
+    int on = !dm_speedrun_on();
+    dm_speedrun_set_on(on);
+    sr_show(on);
+    LOG("front end: speedrun timer %s (Game > Speedrun Timer)", on ? "shown" : "hidden");
+    sr_save_choice(on);
+}
+- (void)reset:(NSMenuItem *)it { (void)it; dm_speedrun_reset("Game > Reset Speedrun Timer"); if (g_sr_box && !g_sr_box.hidden) sr_tick(); }
+- (BOOL)validateMenuItem:(NSMenuItem *)it {
+    if (it.action == @selector(toggle:)) { it.state = dm_speedrun_on() ? NSControlStateValueOn : NSControlStateValueOff; return YES; }
+    return dm_speedrun_read(NULL, NULL, NULL) != DM_SR_IDLE;
+}
+@end
+static DmSpeedrunTarget *g_sr_target;
 // HDR output (front.h; docs/reference/rendering.md#hdr-output): the layer the present asks for, set on the main thread (front_hdr_apple.h: SDR in kCGColorSpaceSRGB, HDR in
 // kCGColorSpaceExtendedLinearSRGB), and the screen's EDR headroom to the present (maximumPotentialExtendedDynamicRangeColorComponentValue, what the screen can show;
 // maximumExtendedDynamicRangeColorComponentValue, what it shows now, above 1 only once a layer wants extended range content)
@@ -1268,18 +1374,13 @@ static void hdr_menu_log(const char *why) {   // when the menu's state changes w
     LOG("front end: HDR menu (%s): Game's HDR %s", why,
         !nat ? "greyed out (the game does not import nn::vi::QueryDisplayHdrStatus)" : edr ? "offered (the screen has EDR headroom)" : "greyed out (the screen has no EDR headroom; the choice is kept)");
 }
-static int hdr_listed(const char *list) {   // DM_HDR in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
-    const size_t n = strlen("DM_HDR");
-    for (const char *p = list; p && (p = strstr(p, "DM_HDR")); p += n) if ((p == list || p[-1] == ' ') && (p[n] == ' ' || !p[n])) return 1;
-    return 0;
-}
 static void hdr_save_choice(int mode) {   // the launcher checks a saved value against launcher.json when it reads it
     CFBundleRef b = CFBundleGetMainBundle();
     CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
     if (!dom) { LOG("front end: HDR %s for this run (no app bundle to keep it in)", hdr_name(mode)); return; }
     CFPreferencesSetAppValue(CFSTR("launcher.DM_HDR"), mode ? CFSTR("2") : NULL, dom);
     CFPreferencesAppSynchronize(dom);
-    int fixed = hdr_listed(getenv("DM_ENV_FILE_KEYS")) || hdr_listed(getenv("DM_ENV_LAUNCH_KEYS"));
+    int fixed = env_key_listed(getenv("DM_ENV_FILE_KEYS"), "DM_HDR") || env_key_listed(getenv("DM_ENV_LAUNCH_KEYS"), "DM_HDR");
     LOG("front end: HDR %s kept as the saved choice%s", hdr_name(mode), fixed ? "; the next start still takes DM_HDR from env.txt or its launch environment" : " for the next start");
 }
 @interface DmHdrMenu : NSObject <NSMenuDelegate, NSMenuItemValidation>
@@ -1398,6 +1499,19 @@ void front_run(void (*guest)(void)) {
         NSMenu *gm = [[NSMenu alloc] initWithTitle:@"Game"];
         NSMenuItem *rs = [gm addItemWithTitle:@"Reset Game" action:@selector(resetGame:) keyEquivalent:@"r"];
         rs.target = g_reset_target;
+        if (dm_speedrun_have()) {
+            g_sr_target = [DmSpeedrunTarget new];
+            [gm addItem:[NSMenuItem separatorItem]];
+            NSMenuItem *st = [gm addItemWithTitle:@"Speedrun Timer" action:@selector(toggle:) keyEquivalent:@"t"];
+            st.keyEquivalentModifierMask = NSEventModifierFlagShift | NSEventModifierFlagCommand;   // kept away from Reset Game (⌘R)
+            st.target = g_sr_target;
+            NSMenuItem *sr = [gm addItemWithTitle:@"Reset Speedrun Timer" action:@selector(reset:) keyEquivalent:@""];
+            sr.target = g_sr_target;
+            if (dm_speedrun_on()) {
+                sr_show(1);
+                LOG("front end: speedrun timer shown (DM_SPEEDRUN=1)");
+            }
+        }
         [[bar addItemWithTitle:@"Game" action:nil keyEquivalent:@""] setSubmenu:gm];
         g_mods_menu = [DmModsMenuDelegate new];
         NSMenu *mm = [[NSMenu alloc] initWithTitle:@"Mods"];

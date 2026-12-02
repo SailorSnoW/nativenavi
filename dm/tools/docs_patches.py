@@ -268,7 +268,7 @@ def page():
         for bid in bids:
             lines.append(f'- **{version(builds, bid, g)}** {short(bid)}' + (f' ({link(files[g.id], lineno(text, repr(bid)))})' if bid in text else ''))
             for off, ob, nb, why in cuts.get(bid, []): lines.append(f'  - cut `+{off:#x}`: {why}')
-            for off, gate, word, why in obs.get(bid, []): lines.append(f'  - gate {gate} at `+{off:#x}`: {why}')
+            for off, gate, word, why in obs.get(bid, []): lines.append(f'  - gate {gate & 0xff}' + (f' (parameter {gate >> 8:#x})' if gate >> 8 else '') + f' at `+{off:#x}`: {why}')
             if bid in fs:
                 sites, _, fs_caps = frame_step_sites(fs[bid])
                 n_fs += len(sites)

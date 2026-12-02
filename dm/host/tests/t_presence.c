@@ -107,7 +107,9 @@ static void test_reader(void) {
     CHECK(s.menu == DM_GD_MENU_GAME_OVER, "menu GameOver");
     memcpy(g_menu, &other, 4); *g_paused = 1; dm_gd_read(&s, &why);
     CHECK(s.menu == DM_GD_MENU_OTHER && s.paused == 1, "another menu value: other; the pause read");
+    CHECK(dm_gd_bool(field_for("paused")->hash) == 1, "a Bool by its hash (the speedrun timer's flag): set");
     *g_paused = 0;
+    CHECK(dm_gd_bool(field_for("paused")->hash) == 0 && dm_gd_bool(0x8b3406cc) == -1, "clear; a hash the manager has not: unread");
     char *t = (char *)(uintptr_t)*(uint64_t *)g_place_text_desc;
     memcpy(t, "Lake\x01Hylia", 11);
     dm_gd_read(&s, &why);

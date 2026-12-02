@@ -224,7 +224,32 @@ MATCH_CUTS = {'main': [
     ]},
 ]}
 
+# Speedrun timer (dm/host/speedrun.c, speedrun.tsv; the game's note, "Speedrun timer"). Gates with x0 the node, their parameter the field the host reads:
+# QueryControllerTrigMaskChecker's calc (its enter and calc both call it) reads its trigger mask, a u32 two pointers from its +0x20 (ldr x8, [x0, #0x20] at +0x10);
+# the screen button waits' calcs, once a button is decided, read its name, a char * at +0x48 (ldr x1, [x0, #0x48] at +0x1c): SeqExecuteWaitScreenButtonInput,
+# its IgnoreDecideAnim variant, and a second class main registers under the first's name, with the same fields. Found by the classes' names, vtables (calc at
+# +0xf0) and disassembly on both builds; v131072's from its rewritten image, whose text at these sites is the original's.
+# SeqOneShotSetCurrentFullScreenUIType's execute (vtable +0x138) reads its UI type, an int behind the tagged pointer at +0x20 (ldr x8, [x0, #0x20] at +0x10), and
+# sets GameData UI_CurrentFullScreenUIType (0x578d41e1) to it: a map change's Loading starts a load. SeqExecuteFadeOutLoadingIcon's enter (vtable +0xe8; ldr x8,
+# [x0, #0x20] at +0x10, the node in x0) ends it
+ainb_button, ainb_trig, ainb_int, ainb_enter = 26, 27, 28, 29   # dm/host/dm.h OBS_AINB_*; bits 8 and up: the field's offset
+speedrun_gates = {
+    '33fa6c2c23848282a77e8b88a0a93f48': (0x298cda0, 0x3269cbc, 0x3269f6c, 0x3b5365c, 0xb530d0, 0xb02b30),   # v0
+    'e0f3ccfaf50065ae4ea01eb5aeb13b1a': (0x29df1b0, 0x32c8b7c, 0x32c8e2c, 0x3bb126c, 0x3daec0, 0xbad170),   # v131072
+}
+OBS = {bid: [(trig, ainb_trig | 0x20 << 8, 'f9401008', 'speedrun timer: QueryControllerTrigMaskChecker reads its trigger mask (u32 at [[x0 + 0x20]])'),
+             (plain, ainb_button | 0x48 << 8, 'f9402401', 'speedrun timer: SeqExecuteWaitScreenButtonInput decided a button (its name at [x0 + 0x48])'),
+             (ignore, ainb_button | 0x48 << 8, 'f9402401', 'speedrun timer: SeqExecuteWaitScreenButtonInputIgnoreDecideAnim decided a button (its name at [x0 + 0x48])'),
+             (other, ainb_button | 0x48 << 8, 'f9402401', 'speedrun timer: the second class named SeqExecuteWaitScreenButtonInput decided a button (its name at [x0 + 0x48])'),
+             (ui, ainb_int | 0x20 << 8, 'f9401008', 'speedrun timer: SeqOneShotSetCurrentFullScreenUIType sets the full-screen UI type (an int at [[x0 + 0x20] & ~3])'),
+             (icon, ainb_enter, 'f9401008', 'speedrun timer: SeqExecuteFadeOutLoadingIcon is entered (the node in x0)')]
+       for bid, (trig, plain, ignore, other, ui, icon) in speedrun_gates.items()}
+CAPABILITIES = {bid: ('SPEEDRUN',) for bid in speedrun_gates}   # main.fixups.tsv: the launcher offers DM_SPEEDRUN only on builds that carry these gates
+
 BINDING = [
+    {'what': 'speedrun timer: the AINB nodes that decide a screen button, read a controller trigger mask, set the full-screen UI type and fade the loading icon out', 'now': 'build', 'goal': 'game', 'purpose': 'runtime',
+     'why': "the game's own node classes' calcs, at offsets per build; their functions' fingerprints could find them on any build that keeps them, as MATCH_CUTS does for cuts",
+     'checked': 'v0 main: the classes by their names, vtables and calcs, the node layout (main+0x4f8920) and the fields read by disassembly; the start and a load in play headless; v131072 main: the same functions byte for byte (bl and adrp targets aside) in its rewritten image, the sites untouched by its rewrite (2026-12-01)'},
     {'what': 'movie pictures a frame: up to 2', 'now': 'game', 'goal': 'game', 'purpose': 'frame rate',
      'why': "the game's own movie player constructor, found by its function's fingerprint on any build that keeps the function; no other game has it: the fingerprint matches no function in the mains of Donkey Kong Bananza, Splatoon Raiders, Pokopia, Mario Tennis Fever, Switch Sports, Yoshi and the Mysterious Book, Mario Golf, Xenoblade Chronicles 2 or Super Mario 3D All-Stars, and Breath of the Wild's and Tears of the Kingdom's movies go through subsdk0's movie::Decoder, not a player in main",
      'checked': 'v131072 main: one function with this fingerprint, the constructor, its one caller, the update and the advance read by disassembly; the limit and the count read in play with DM_PROBE, the opening movie timed at a 30 fps frame step without and with the cut (2026-11-12)'},

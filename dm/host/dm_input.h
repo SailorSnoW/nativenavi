@@ -34,6 +34,8 @@ static inline float dm_pad_deadzone(void) {
     return *e && !*end && v > 0 && v < 0.95 ? (float)v : 0;
 }
 void dm_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
+// host time (now_ns) of the button's (NpadButton bit 0..15) last press that a read of player 1 handed the game; 0 = never
+uint64_t dm_input_pressed_ns(int button);
 // Player 1 merges controller and keyboard / DM_KEYS input: buttons ORed, each stick axis from the larger deflection.
 // A player whose npad the game does not support feeds player 1.
 #define DM_PLAYERS 8   // player 1 is the Handheld npad in handheld mode

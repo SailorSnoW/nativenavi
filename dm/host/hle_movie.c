@@ -2,6 +2,7 @@
 #include "hle.h"
 #include <pthread.h>
 #include "hle_movie_vt.h"
+#include "speedrun.h"
 
 // The game's player takes one picture per game frame, so the step follows the movie's picture rate: the fastest decoder that
 // handed out a picture in the last MD_PLAYING_NS.
@@ -37,7 +38,9 @@ int movie_vt_cancelled(movie_vt_control *control) {
     return cancelled;
 }
 static int md_slot_hz(const md_slot *s, uint64_t now) { return !s->dec || now - s->ns >= MD_PLAYING_NS ? 0 : s->hz; }
+__attribute__((weak)) void dm_speedrun_picture(void) {}   // speedrun.c; none in tests that build this file alone
 void dm_movie_picture(const void *dec, int64_t ts_ns) {
+    dm_speedrun_picture();
     uint64_t now = now_ns();
     pthread_mutex_lock(&g_md_slots_mu);
     md_slot *s = NULL, *spare = &g_md_slots[0];

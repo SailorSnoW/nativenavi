@@ -111,9 +111,12 @@ uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs);
 // Observation gates, numbered as patches.py's OBS tables; 19 and 20 are retired (no callback, they pass through).
 enum { OBS_REGION_ASK = 22, OBS_REGION_GOT = 23, OBS_REGION_FREE = 24,   // placed by symbol in every sdk (patch_nso.py "Address regions")
        OBS_STDALLOC_INIT = 25,
-       OBS_MAX = 26 };
+       OBS_AINB_BUTTON = 26, OBS_AINB_TRIG = 27,   // a game's AINB nodes (speedrun.c): a screen button decided, a controller trigger mask read, an int input read
+       OBS_AINB_INT = 28, OBS_AINB_ENTER = 29,     // (param: the field's offset), a node entered
+       OBS_MAX = 30 };
 // Bits 8 and up are the callback's parameter; its writes to x0-x29 take effect when the gate returns
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
+int gate_obs_registered(int id);
 uint64_t now_ns(void);
 uint64_t guest_ns(void);
 uint64_t guest_ns_at_host_time(uint64_t host_ns);

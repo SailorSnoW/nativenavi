@@ -85,6 +85,40 @@ static void t_slots(void) {
     CHECK(pad_slot_take(&s, &kbd, "keyboard") == 0 && pad_slot_take(&s, &a, "Xbox Wireless Controller") == 1, "with the keyboard on its own the first controller is player 2");
 }
 
+// the press each read hands the game (speedrun.c times a run from it): a tap latched until the read, a later press only once a read has handed it over
+static void t_press_times(void) {
+    g_mode = 1; dm_pad_players(0);
+    uint64_t was = motion_now;
+    uint32_t was_ids = atomic_load(&g_ids_supported), was_styles = atomic_load(&g_styles_supported);
+    dm_input_set(0, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY);   // a read with nothing pressed
+    motion_now = 2000000000ull; dm_pad_set(DM_BTN_Y, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0);
+    motion_now = 2500000000ull;
+    CHECK(buttons_of(0, STYLE_FULLKEY) == DM_BTN_Y && dm_input_pressed_ns(3) == 2000000000ull, "a tap between two reads: the read hands it over, timed at the press");
+    buttons_of(0, STYLE_FULLKEY);   // released: the game sees Y up
+    motion_now = 3000000000ull; dm_pad_set(DM_BTN_Y, 0, 0, 0, 0);
+    CHECK(dm_input_pressed_ns(3) == 2000000000ull, "a press no read has handed over yet: still the one before");
+    motion_now = 9000000000ull;
+    CHECK(buttons_of(0, STYLE_FULLKEY) == DM_BTN_Y && dm_input_pressed_ns(3) == 3000000000ull, "read 6 s late, as a long frame reads it: timed at the press");
+    CHECK(buttons_of(0, STYLE_FULLKEY) == DM_BTN_Y && dm_input_pressed_ns(3) == 3000000000ull, "held: the next read hands over no new press");
+    dm_pad_set(0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY);
+    // an unmerged player 2 controller does not overwrite player 1's press times
+    dm_pad_players(0x3); h_hid_SetIds((const uint32_t[]){0, 1}, 2);
+    motion_now = 10000000000ull; dm_pad_set(DM_BTN_Y, 0, 0, 0, 0);
+    motion_now = 11000000000ull; dm_pad_set_player(1, DM_BTN_Y, 0, 0, 0, 0);
+    CHECK(buttons_of(0, STYLE_FULLKEY) == DM_BTN_Y && dm_input_pressed_ns(3) == 10000000000ull, "player 2's press does not move player 1's press time");
+    dm_pad_set(0, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY); buttons_of(1, STYLE_FULLKEY);
+    // a pair of Joy-Cons read after earlier FullKey reads still hands over its own press time
+    dm_pad_players(0); h_hid_SetIds((const uint32_t[]){0, NPAD_HANDHELD}, 2); h_hid_SetStyles(0xffffffffu);
+    dm_joy_attach(0, 3);
+    motion_now = 12000000000ull; dm_joy_set(0, 1, DM_BTN_Y, 0, 0);
+    motion_now = 12200000000ull;
+    CHECK(buttons_of(0, STYLE_JOYDUAL) == DM_BTN_Y && dm_input_pressed_ns(3) == 12000000000ull, "dual Joy-Cons: timed at the right Joy-Con's press after earlier FullKey reads");
+    dm_joy_set(0, 1, 0, 0, 0); buttons_of(0, STYLE_JOYDUAL); dm_joy_attach(0, 0);
+    CHECK(dm_input_pressed_ns(-1) == 0 && dm_input_pressed_ns(16) == 0, "only NpadButton 0..15");
+    atomic_store(&g_ids_supported, was_ids); atomic_store(&g_styles_supported, was_styles);
+    motion_now = was;
+}
+
 static void t_npads(void) {
     g_mode = 1; dm_pad_players(0);
     CHECK(h_hid_GetStyle(&(uint32_t){0}) == STYLE_FULLKEY && h_hid_GetStyle(&(uint32_t){1}) == 0 && h_hid_GetStyle(&(uint32_t){NPAD_HANDHELD}) == 0, "one player: No1 only");
@@ -1404,6 +1438,7 @@ int main(void) {
     t_npad_imu();
     t_slots();
     t_npads();
+    t_press_times();
     t_script();
     t_vibration();
     t_opmode();
