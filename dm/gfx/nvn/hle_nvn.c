@@ -2341,6 +2341,7 @@ static int fps_present_cap(void) {
 }
 static nvn_fstep g_fs;   // present thread only
 static nvn_fgpu g_fg;   // GPU time at kmin and at the current hold
+static nvn_fstep_screen g_fscr;   // present snapshots' on-screen lateness judge and hold-change epoch (nvn_fstep_screen_verdict)
 static _Atomic int g_fs_k;   // 0 = not decided yet
 // GetDisplayVsyncEvent's rate: 60, or 120 at 120 fps with hold 1; a game waiting for each vblank is held to it, so the trial at 120 needs it at 120.
 // nvn_game_fps: the display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1
@@ -2457,12 +2458,8 @@ static void fstep_tick(const win_t *o, int c) {
     // Present snapshots: the game runs up to a frame ahead, so a long frame is absorbed and its cost is no evidence. Lateness is the on-screen interval 8 presents back
     // against its hold (a quarter late, or dropped), or 12 of the last 16 starts late
     if (judged && mtl_snap_on() && mtl_link_active() && !mtl_link_stalled() && o->presents > 9) {   // frames the stall fallback drops say nothing: judged by cost then
-        uint64_t pn = o->presents - 8; double a = mtl_presented_time(pn + g_present_base), b = mtl_presented_time(pn - 1 + g_present_base);
-        if (a < 0) g_fs.screen = 2; else if (a > 0 && b > 0) g_fs.screen = (a - b) * 1e3 > 1.25 * pres_expect_ms(pn) ? 2 : 1;
-        static uint16_t slow_bits; static int slow_k; int k = g_fs.k ? g_fs.k : kmin;
-        if (k != slow_k) { slow_k = k; slow_bits = 0; }   // judged against the hold in force
-        slow_bits = (uint16_t)(slow_bits << 1 | (shown > k + FSTEP_LATE));
-        if (__builtin_popcount(slow_bits) >= 12) g_fs.screen = 2;
+        uint64_t pn = o->presents - 8; int k = g_fs.k ? g_fs.k : kmin;
+        g_fs.screen = nvn_fstep_screen_verdict(&g_fscr, pn, mtl_presented_time(pn + g_present_base), mtl_presented_time(pn - 1 + g_present_base), pres_expect_ms(pn), shown > k + FSTEP_LATE);
     }
     // a probe's grace lasts while its frames get cheaper: macOS raises the GPU clock over seconds, not within a probe's 30 frames
     g_fs.ramp = mtl_probe_ramp_on();
@@ -2472,6 +2469,7 @@ static void fstep_tick(const win_t *o, int c) {
     g_fs.settle = settled;   // this frame and its grace are not the scene's cost, and the pause is not time owed
     g_fs.gpu_to = gto;
     int n = judged ? nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed, cslow ? FSTEP_SLOW_FAST : gslow) : kmin;
+    if (judged) nvn_fstep_screen_note_hold(&g_fscr, g_fs.k, o->presents);
     if (!judged) { g_fs.screen = 0; g_fs.gpu_on = 0; g_fs.gpu = 0; g_fs.settle = 0; g_fs.gpu_to = 0; }   // reset for a call that did not come
     static double measured_sum;   // vsyncs the game stepped beyond the host's
     if (dm_fps_state && !fixed && __atomic_load_n((uint32_t *)(dm_fps_state + 0x3c), __ATOMIC_RELAXED) && !dm_detclock_enabled()) {   // a stub that steps by the frame time when longer (state +0x38; the profile's patches.py)

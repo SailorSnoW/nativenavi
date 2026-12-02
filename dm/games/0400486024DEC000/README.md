@@ -476,6 +476,8 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [Pre-step screen intervals and failed probes cascade the hold up](../../../docs/reference/frame-rate.md#pre-step-screen-intervals-and-failed-probes-cascade-the-hold-up): with `DM_PRESENT_SNAP=2` on M2 Max, pre-step screen intervals 8 presents back cascaded `2 → 4 → 6` within 3–6 presents upstream ([PR #3550](https://github.com/seedds/nxnative/pull/3550), upstream nxnative `606b8eda`); fixed in `nvn_fstep.h` / `hle_nvn.c` with an unconditional hold-change epoch gate (`pn <= k_at`) and a failed-probe `pk` clamp.
+
 - [SD card mounts (`MountSdCard`)](../../../docs/reference/services.md#sd-card-mounts-mountsdcard): Fast Travel 1.4.0 mounts the SD card and checks `IsSdCardInserted` (upstream nxnative `76d2d9c9`, PR #3158).
 
 - [An IPS file of run-length records asked for thousands of times its size](../../../docs/reference/services.md#an-ips-file-of-run-length-records-asked-for-thousands-of-times-its-size): found by reading the mods' parsers; no mod of the game was affected. Resolved.
