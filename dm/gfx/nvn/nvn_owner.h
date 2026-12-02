@@ -54,7 +54,9 @@ enum { ALIAS_CELL = 16,    // log2 of the index's cell: 64 KB
 id own_alias_take(uint64_t serial, const alias_key *k);                 // marked looked up; nil (nothing changed) when k has none
 id own_alias_publish(uint64_t serial, const alias_key *k, id o);        // o takes over k's bytes (unheld overlapping entries of the pool go) and is published; returns
                                                                         // o, or the texture another thread registered under k first (o is then the caller's to retire)
-id own_alias_peek(const alias_key *k);                                  // not marked looked up
+id own_alias_peek(const alias_key *k);
+int own_alias_has_any(const alias_key *k, const uint8_t *twins);        // whether k or any of its sRGB/linear twin formats (up to 4, zero-terminated) has a shared texture
+int own_alias_overlaps(const alias_key *k);                             // whether another description in the sharing table overlaps k's byte range in k->pool (uses g_alias_cells)                                  // not marked looked up
 // sRGB / linear twin views, decided in the same hold as the entry (docs/reference/nvn-objects.md#a-finalized-twin-view-left-in-the-ghost-ring)
 int own_view_put(uint64_t k, const alias_key *pk, id<MTLTexture> view);   // only while its parent is pk's shared texture: 1 published, 0 nothing changed
 int own_view_drop_stale(uint64_t k, id view);        // 1: no longer valid, and k's entry goes if it still names the view
