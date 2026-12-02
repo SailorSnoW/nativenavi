@@ -20,6 +20,7 @@ static NSDictionary<NSString *, NSString *> *g_cb_ext;   // shader key → "reg:
 static os_unfair_lock g_c1_lock = OS_UNFAIR_LOCK_INIT;
 
 // DM_UDC_SELFTEST=1 (diagnostic): DontCare load / store without drawing, checked pixel by pixel
+static void pool_fallback_init(void);
 static void udc_selftest(void) {
     if (!getenv("DM_UDC_SELFTEST")) return;
     id<MTLCommandQueue> q = [g_dev newCommandQueue];
@@ -139,6 +140,7 @@ static void mtl_init_once(void) {
     if (!g_nvn_deswz_gpu) MLOG("[RED] GPU deswizzle init failed; swizzled textures fall back to the CPU");
     MLOG("Metal device %s", g_dev.name.UTF8String);
     udc_selftest();
+    pool_fallback_init();
 }
 
 void mtl_init(void) {

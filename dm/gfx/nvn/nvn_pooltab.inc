@@ -135,7 +135,7 @@ static uint64_t g_psnap_gen = 1;   // an argument block holding a pool address i
 static uint64_t g_stat_pool_builds;
 static double g_stat_pool_ms;
 static uint64_t g_stat_pool_why[5];
-static uint64_t g_stat_pool_patched, g_stat_pool_kept, g_stat_pool_nopatch[5], g_stat_pool_pchg, g_stat_pool_schg;
+static uint64_t g_stat_pool_patched, g_stat_pool_kept, g_stat_pool_nopatch[6], g_stat_pool_pchg, g_stat_pool_schg;
 static void ids_push(pool_ids *l, int id_) {   // past POOL_IDS_MAX the list is dropped (n -1)
     if (l->n < 0) return;
     if (l->n == POOL_IDS_MAX) { free(l->v); *l = (pool_ids){NULL, -1, 0}; return; }
@@ -215,10 +215,10 @@ static uint64_t pool_walk_limit(int base, int n) {   // UINT64_MAX while they al
     return limit;
 }
 static uint64_t pool_seen_gpu(void) {
-    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:POOL_SEEN_TYPES * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; res_add(g_seen_buf); res_commit(); }
-    return g_seen_buf.gpuAddress;
+    if (!g_seen_buf) { g_seen_buf = [g_dev newBufferWithLength:POOL_SEEN_TYPES * POOL_SEEN_WORDS * 4 options:MTLResourceStorageModeShared]; if (g_seen_buf) { res_add(g_seen_buf); res_commit(); } }
+    return g_seen_buf ? g_seen_buf.gpuAddress : 0;
 }
-static uint64_t pool_seen_gpu_t(int dtt) { return pool_seen_gpu() + (uint64_t)(dtt >= 0 && dtt < POOL_SEEN_TYPES ? seen_sec(dtt) : 0) * POOL_SEEN_WORDS * 4; }
+static uint64_t pool_seen_gpu_t(int dtt) { uint64_t base = pool_seen_gpu(); return base ? base + (uint64_t)(dtt >= 0 && dtt < POOL_SEEN_TYPES ? seen_sec(dtt) : 0) * POOL_SEEN_WORDS * 4 : 0; }
 // Newly read IDs go into copies of the existing tables (pool_snap_set); the rest wait in g_seen_todo. Caller holds g_rmu.
 static uint32_t g_seen_todo[POOL_SEEN_WORDS];
 static uint64_t g_fb_split_pool;
@@ -522,6 +522,7 @@ static id<MTLBuffer> spare_out(int i) {
     g_pool_spare[i] = g_pool_spare[--g_npool_spare]; g_pool_spare[g_npool_spare].buf = nil;
     return b;
 }
+static int g_pool_table_fail;   // test hook: fail the next N new-buffer allocations in pool_table_take (< 0: fail all)
 static id<MTLBuffer> pool_table_take(size_t need) {
     size_t len = (need + 0xffff) & ~(size_t)0xffff; uint64_t done = g_done; int o = -1;
     for (int i = 0; i < g_npool_spare; i++) {
@@ -530,9 +531,46 @@ static id<MTLBuffer> pool_table_take(size_t need) {
         if (o < 0 || (spare_live(&g_pool_spare[o]) && !spare_live(s)) || (spare_live(&g_pool_spare[o]) == spare_live(s) && s->fence < g_pool_spare[o].fence)) o = i;
     }
     if (o >= 0) { g_pool_reused++; return spare_out(o); }
+    if (__builtin_expect(g_pool_table_fail != 0, 0)) {
+        if (g_pool_table_fail > 0) g_pool_table_fail--;
+        return nil;
+    }
     id<MTLBuffer> b = [g_dev newBufferWithLength:len options:MTLResourceStorageModeShared];
     if (b) { res_add(b); g_pool_made++; }
     return b;
+}
+// Valid 0-entry fallback tables (n = 0, valid seen/bias/lead and dummy resource ID at e[0]) for pool_walk when pool_table_take fails and no resident table stands.
+// Backed by one pre-allocated shared buffer so fallback does not depend on allocating a new Metal buffer during memory pressure. Caller holds g_rmu.
+enum { POOL_FALLBACK_STRIDE = 32, POOL_FALLBACK_SLOTS = 1 + DMY_NT * 4 };
+static __strong id<MTLBuffer> g_pool_fallback_buf;
+static uint8_t g_pool_fallback_ready[POOL_FALLBACK_SLOTS];
+static void pool_fallback_init(void) {
+    if (g_pool_fallback_buf) return;
+    g_pool_fallback_buf = [g_dev newBufferWithLength:POOL_FALLBACK_SLOTS * POOL_FALLBACK_STRIDE options:MTLResourceStorageModeShared];
+    if (!g_pool_fallback_buf) MDIE("failed to create pool fallback buffer");
+    res_add(g_pool_fallback_buf);
+}
+static uint64_t pool_fallback_table(int samp, int dtt, int dpf, __unsafe_unretained id<MTLBuffer> *out) {
+    unsigned udtt = (unsigned)dtt % DMY_NT, udpf = (unsigned)dpf & 3u;
+    unsigned slot = samp ? 0u : 1u + udtt * 4u + udpf;
+    if (!g_pool_fallback_buf) pool_fallback_init();
+    if (!g_pool_fallback_ready[slot]) {
+        uint64_t dummy = samp ? dummy_samp_rid()
+            : (dummy_tex(dtt, dpf) ? g_dummy_tex_rid[udtt][udpf] : 0);
+        uint64_t seen = !samp ? pool_seen_gpu_t(dtt) : 0;
+        if (!dummy || (!samp && !seen)) MDIE("cannot allocate fallback pool table resources");
+        uint8_t *c = (uint8_t *)g_pool_fallback_buf.contents + (size_t)slot * POOL_FALLBACK_STRIDE;
+        memset(c, 0, POOL_FALLBACK_STRIDE);
+        if (!samp && dtt == MTLTextureTypeTextureBuffer) {
+            *(uint32_t *)(void *)(c + DMSH_POOL_BIAS) = DMSH_POOL_HEAD + 8u;
+            *(uint32_t *)(void *)(c + DMSH_POOL_HEAD + 8u) = 0xffffffffu;
+        }
+        if (seen) *(uint64_t *)(void *)(c + 8) = seen;
+        *(uint64_t *)(void *)(c + DMSH_POOL_HEAD) = dummy;
+        g_pool_fallback_ready[slot] = 1;
+    }
+    *out = g_pool_fallback_buf;
+    return g_pool_fallback_buf.gpuAddress + (uint64_t)slot * POOL_FALLBACK_STRIDE;
 }
 static void pool_table_give(id<MTLBuffer> b, int k, uint64_t lpos) {
     if (!b) return;
@@ -558,7 +596,7 @@ static id<MTLBuffer> pool_patch_take(const pool_snap *q) {
         if (o < 0 || s->lpos > g_pool_spare[o].lpos) o = i;
     }
     id<MTLBuffer> b;
-    if (o < 0) { g_stat_pool_copied[!own ? 0 : !fin ? 1 : 2]++; b = pool_table_take(q->buf.length); if (b) memcpy(b.contents, q->buf.contents, q->buf.length); }
+    if (o < 0) { b = pool_table_take(q->buf.length); if (b) { g_stat_pool_copied[!own ? 0 : !fin ? 1 : 2]++; memcpy(b.contents, q->buf.contents, q->buf.length); } }
     else {
         uint64_t from = g_pool_spare[o].lpos; b = spare_out(o); g_pool_reused++;
         uint64_t *e = (uint64_t *)((uint8_t *)b.contents + DMSH_POOL_HEAD);
@@ -772,7 +810,7 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
         if (!known) { g_stat_pool_nopatch[3]++; break; }
         if (nid >= POOL_IDS_MAX) { g_stat_pool_nopatch[0]++; break; }
         uint64_t *e = (uint64_t *)((uint8_t *)p->buf.contents + DMSH_POOL_HEAD), dummy = e[nn], room = samp ? UINT64_MAX : pool_room(), spent = g_walk_spent;
-        int gone = 0, left = 0, left_req = 0; id<MTLBuffer> b = nil; uint64_t *be = NULL, lpos = 0;
+        int gone = 0, left = 0, left_req = 0, alloc_failed = 0; id<MTLBuffer> b = nil; uint64_t *be = NULL, lpos = 0;
         pool_ids nd = {0}, nt = {0}; ids_begin(0); ids_begin(1);
         if (!pools) ids_keep(0, &nd, &p->dead);    // they stay on the list for the next pool change
         if (!stale) ids_keep(1, &nt, &p->trans);
@@ -783,9 +821,14 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
             if (d) ids_add(0, &nd, ids[k]);
             if (t) ids_add(1, &nt, ids[k]);
             if (r == (be ? be[i] : e[i])) continue;
-            if (!b) { b = pool_patch_take(p); be = (uint64_t *)((uint8_t *)b.contents + DMSH_POOL_HEAD); lpos = g_plog[p - g_psnap].n; }
+            if (!b) {
+                b = pool_patch_take(p);
+                if (!b) { alloc_failed = 1; g_stat_pool_nopatch[5]++; break; }
+                be = (uint64_t *)((uint8_t *)b.contents + DMSH_POOL_HEAD); lpos = g_plog[p - g_psnap].n;
+            }
             be[i] = r; plog_add(p, (uint32_t)i, r);
         }
+        if (alloc_failed) { free(nd.v); free(nt.v); break; }   // leave the snapshot and its lists untouched for the rebuild path below
         g_stat_pool_pchg += pools; g_stat_pool_schg += stale; free(p->dead.v); free(p->trans.v);
         p->reg = rg; p->ser = sg; p->sub = nt.n ? g_sub_serial : 0; p->sync_sub = g_sub_serial; p->dead = nd; p->trans = nt;
         if (left) { p->left += left; p->left_req += left_req; p->frame = atomic_load(&g_cur_frame); }
@@ -800,12 +843,18 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     if (p && p->buf && g_walk_ms >= POOL_SUB_MS && !stale && (p->sync_sub == g_sub_serial || (p->reg == rg && p->ser == sg)) && (samp || dtt != MTLTextureTypeTextureBuffer)) {
         p->sync_sub = g_sub_serial; *out = p->buf; return p->gpu;
     }
-    g_stat_pool_why[!p ? 0 : p->ser != sg ? 2 : p->reg != rg ? 1 : stale ? 3 : 4]++;
-    if (!p) p = free_ ? free_ : &g_psnap[g_psnap_next++ % POOL_SNAPS];
+    pool_snap *was = p;
     uint64_t t0 = mach_absolute_time();
     int n = (samp ? g_nsreg : g_ntreg) - base; if (n < 1) n = 1;
     size_t metadata = !samp && dtt == MTLTextureTypeTextureBuffer ? 4 * (size_t)(n + 1) : 0;
     id<MTLBuffer> b = pool_table_take(DMSH_POOL_HEAD + 8 * (size_t)(n + 1) + metadata);
+    if (!b) {
+        RED_ONCE(186, "no memory for a pool table of %d IDs at base %d (%s): keeping a resident table or the dummy", n, base, samp ? "samplers" : "textures");
+        if (was && was->buf && !stale && (was->sync_sub == g_sub_serial || (was->reg == rg && was->ser == sg))) { *out = was->buf; return was->gpu; }
+        return pool_fallback_table(samp, dtt, dpf, out);
+    }
+    g_stat_pool_why[!was ? 0 : was->ser != sg ? 2 : was->reg != rg ? 1 : stale ? 3 : 4]++;
+    if (!p) p = free_ ? free_ : &g_psnap[g_psnap_next++ % POOL_SNAPS];
     uint8_t *c = b.contents; *(uint32_t *)c = (uint32_t)n;
     if (!samp) *(uint64_t *)(c + 8) = pool_seen_gpu_t(dtt);
     uint32_t *leads = metadata ? (uint32_t *)(void *)(c + DMSH_POOL_HEAD + 8 * (size_t)(n + 1)) : NULL;
@@ -862,11 +911,11 @@ static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretai
     if (g_stat_pool_builds++ < 16 || g_stat_pool_builds % 1000 == 0 || log_gone)
         MLOG("pool for handles traced to no slot: %s pool (texture type %d, class %d) at base %d, %d IDs of which %d hold %s and %d have no storage (memory pool finalized or gone), built in %.2f ms (%llu builds, %.0f ms in all; "
              "built because new %llu, registration %llu, storage %llu, retired IDs %llu, textures left out %llu; taken alone: %llu tables patched, %llu kept (%llu over memory pool changes, %llu over a new submission); "
-             "not: too many %llu, a pool change over too many IDs without storage %llu, a new submission over too many retired IDs %llu, resized %llu, a change without a note %llu)", samp ? "sampler" : "texture",
+             "not: too many %llu, a pool change over too many IDs without storage %llu, a new submission over too many retired IDs %llu, resized %llu, a change without a note %llu, no table %llu)", samp ? "sampler" : "texture",
              samp ? -1 : dtt, samp ? -1 : dpf, base, n, real, samp ? "samplers" : "textures of the type", gone, ms, (unsigned long long)g_stat_pool_builds, g_stat_pool_ms,
              (unsigned long long)g_stat_pool_why[0], (unsigned long long)g_stat_pool_why[1], (unsigned long long)g_stat_pool_why[2], (unsigned long long)g_stat_pool_why[3], (unsigned long long)g_stat_pool_why[4],
              (unsigned long long)g_stat_pool_patched, (unsigned long long)g_stat_pool_kept, (unsigned long long)g_stat_pool_pchg, (unsigned long long)g_stat_pool_schg,
-             (unsigned long long)g_stat_pool_nopatch[0], (unsigned long long)g_stat_pool_nopatch[1], (unsigned long long)g_stat_pool_nopatch[4], (unsigned long long)g_stat_pool_nopatch[2], (unsigned long long)g_stat_pool_nopatch[3]);
+             (unsigned long long)g_stat_pool_nopatch[0], (unsigned long long)g_stat_pool_nopatch[1], (unsigned long long)g_stat_pool_nopatch[4], (unsigned long long)g_stat_pool_nopatch[2], (unsigned long long)g_stat_pool_nopatch[3], (unsigned long long)g_stat_pool_nopatch[5]);
     *out = b; return p->gpu;
 }
 // Once a second, shared render targets drawn over and unused for TU_IDLE go; TU_MAX a pass: each serial is a note.

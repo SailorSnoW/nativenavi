@@ -20,7 +20,7 @@ static BOOL obj_is_tex(id object) {
     return is_texture;
 }
 
-static int g_red_once[178];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
+static int g_red_once[188];   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
 #define RED_ONCE(k, ...) do { _Static_assert((k) < sizeof g_red_once / sizeof *g_red_once, "a RED_ONCE key past g_red_once: raise its size"); if (!g_red_once[k]++) MLOG("[RED] " __VA_ARGS__); } while (0)
 // Metal has only buffer slots 0–30 (30 is the constant fallback buffer): streams 0–13 go to 16–29, 14 and 15 stay.
 #define VB_SLOT(st) ((st) < 14 ? 16 + (st) : (st))
