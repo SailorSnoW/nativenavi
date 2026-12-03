@@ -197,3 +197,41 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertEqual({b for b, caps in mod.CAPABILITIES.items() if 'SPEEDRUN' in caps}, mains)
+
+
+class SavesTable(unittest.TestCase):   # saves.tsv → DM_GAME_SAVE_*
+    ROWS = ('slot\tslot_\n', 'caption\tcaption.sav\n', 'format\t0x01020304\t0x20\n', 'autosave\t0x25f03caa\n',
+            'time\t0x9811a3f7\t0xdfd840d3\t0xbd46f485\t0x23f3d75e\t0x27853bf7\n')
+
+    def header(self, table):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ID).mkdir()
+            (Path(d, ID) / 'game.tsv').write_text(TSV)
+            if table is not None: (Path(d, ID) / 'saves.tsv').write_text('# a comment\n' + table)
+            r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+            return r.returncode, (r.stderr + r.stdout).strip(), Path(d, ID, 'game.h').read_text() if Path(d, ID, 'game.h').exists() else ''
+
+    def test_rows(self):
+        code, out, text = self.header(''.join(self.ROWS))
+        self.assertEqual(code, 0, out)
+        for line in ('#define DM_GAME_SAVE_SLOT "slot_"', '#define DM_GAME_SAVE_CAPTION "caption.sav"', '#define DM_GAME_SAVE_MAGIC 0x01020304u',
+                     '#define DM_GAME_SAVE_ENTRIES 0x20', '#define DM_GAME_SAVE_AUTOSAVE 0x25f03caau',
+                     '#define DM_GAME_SAVE_TIME 0x9811a3f7u, 0xdfd840d3u, 0xbd46f485u, 0x23f3d75eu, 0x27853bf7u'):
+            self.assertIn(line, text)
+
+    def test_no_table(self):   # no practice saves: the host refuses DM_PRACTICE_SAVE with a red line
+        code, out, text = self.header(None)
+        self.assertEqual(code, 0, out)
+        self.assertIn('#define DM_GAME_SAVE_SLOT ""', text)
+        self.assertIn('#define DM_GAME_SAVE_TIME 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u', text)
+
+    def test_refused(self):
+        rows = ''.join(self.ROWS)
+        for table, why in ((rows.replace(self.ROWS[3], ''), 'no autosave row'), (rows + self.ROWS[0], 'more than one slot row'),
+                           (rows + self.ROWS[2], 'more than one format row'), (rows.replace('slot_', '../x'), 'is a file name'),
+                           (rows.replace('\t0x20\n', '\t0x24\n'), '8-aligned'), (rows.replace('\t0x20\n', '\t0x8\n'), '8-aligned'),
+                           (rows.replace('0x25f03caa', '0'), 'nonzero 32-bit'), (rows.replace('\t0x27853bf7', ''), 'a row is slot, caption, format'),
+                           (rows + 'slots\tx\n', 'a row is slot, caption, format'), (rows.replace('0x01020304', 'magic'), 'must be a number')):
+            code, out, _ = self.header(table)
+            self.assertNotEqual(code, 0, table)
+            self.assertIn(why, out)

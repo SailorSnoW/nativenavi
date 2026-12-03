@@ -10,6 +10,7 @@ Nothing from the game is in this repository: you build the Mac app from your own
 
 - **The game as the console runs it.** 60 fps at the game's own resolution, with versions **1.1.1** and **1.0.0**. A trick or a timing that differs from a Switch 2 is a bug ([report it](https://github.com/SailorSnoW/nativenavi/issues/new?template=2-console-parity.yml)).
 - **Practice tools.** [sloperinaGZ](https://github.com/PracticeROM/sloperina), the practice menu runners use on console and emulators, is built in: warps, watches, memfiles, frame advance, free camera, no void outs and more. It stays off until you turn it on in the settings window.
+- **Practice saves.** Import the save pack runners share for a category (such as Any%) and pick a save in the settings window: the game starts on a copy of it, made again at each reset, and your own save stays as it is.
 - **Instant reset.** ⌘R takes the game back to its first screen in under a second, as closing and reopening it does on a Switch.
 - **Controllers.** Switch Pro Controller, Joy-Con, Joy-Con 2 and Pro Controller 2, Xbox, PlayStation, 8BitDo and other Bluetooth pads, with rumble and motion controls.
 - **Few stutters.** The game's shaders are prepared when the app is built, not while you play.
@@ -63,7 +64,7 @@ The app appears beside the `.nup` file. One version is installed at a time: buil
 
 ### Playing
 
-Open the game's app. A settings window comes first: language, frame rate, controls, practice tools ([Settings](docs/settings.md)). Controls, saves and reset: [Playing](docs/playing.md). A save from an nxnative build of the game is carried over at the first start.
+Open the game's app. A settings window comes first: language, frame rate, controls, practice tools and practice saves ([Settings](docs/settings.md)). Controls, saves and reset: [Playing](docs/playing.md). A save from an nxnative build of the game is carried over at the first start.
 
 ## Reporting a problem
 

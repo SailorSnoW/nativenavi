@@ -113,6 +113,10 @@ A packed Mac app exposes `DM_MIC` in its settings list when a game imports the s
 
 The Mac launcher stores a selected input device's Core Audio UID as the string `launcher.DM_MIC_DEVICE` in the app's preferences. A `DM_MIC_DEVICE` set at launch or in an env file takes precedence. Use `default` to follow the system input. `DM_MIC_GAIN` uses the saved choices described above.
 
+## Practice saves on Mac
+
+`DM_PRACTICE_SAVE` names a folder that holds a whole save, as a save manager backs one up; the game then mounts `<parent of DM_SAVE>/practice/save` instead of `DM_SAVE`, and the host fills it from that folder at every start and reset (the player's own files of the whole save where they have them). The Mac launcher keeps the player's choice as the string `launcher.DM_PRACTICE_SAVE`, `<pack>/<folder>`, a save the settings window imported into `<parent of DM_SAVE>/practice/packs/`; it sets `DM_PRACTICE_SAVE` to that folder only when it is there, and not with `DM_SAVED_CHOICES=0`. A `DM_PRACTICE_SAVE` set at launch or in an env file takes precedence, and an empty one plays the player's save. A front end that imports packs itself puts each save's folder there under the pack's name ([Practice save](settings.md#practice-save)).
+
 ## Following main
 
 This repository has no releases or tags: a front end pins a commit of `main` and moves it forward. Between the commit it has (`A`) and the one it moves to (`B`), two things say what changed for it.

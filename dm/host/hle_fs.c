@@ -2,6 +2,7 @@
 // DirectoryEntry = {char name[0x301], pad[3], s8 type, pad[3], s64 size} (0x310 bytes).
 #include "hle.h"
 #include "account_users.h"
+#include "practice_save.h"
 #include <mach/mach.h>
 #include "front.h"
 #include <dirent.h>
@@ -696,6 +697,8 @@ static int user_save_dir(char *dd, size_t cap, const char *save, int user) {
     }
     return 0;
 }
+// users whose practice save this boot staged; a reset (dm_fs_reset) clears it
+static _Atomic uint32_t g_practice_staged;
 // <DM_SAVE>.lock: a second host on this save would delete the work directory at its mount and race the commits on .new
 // (docs/reference/services.md#two-hosts-on-one-save). Taken at the first mount and held to the process's end: a reset mounts again in this
 // process, the reset's relaunch closes it at its exec (O_CLOEXEC). One store a process: DM_SAVE changes only in the unit tests.
@@ -729,13 +732,24 @@ HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; each regis
     // No default: runs use a fresh copy of save_ref.
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
-    char dd[1024], base[1024]; if (user_save_dir(dd, sizeof dd, d, user) || user_save_dir(base, sizeof base, d, 0)) return RES_FAIL;
+    const char *segment = dm_practice_save_segment(), *root = d;
+    char practice[1024];
+    if (segment) {
+        if (dm_practice_save_dir(d, practice, sizeof practice)) return RES_FAIL;
+        char *cut = strrchr(practice, '/');
+        if (cut) { *cut = 0; mkdir(practice, 0755); *cut = '/'; }   // the lock beside the practice save is taken before the save is staged
+        root = practice;
+    }
+    char dd[1024], base[1024]; if (user_save_dir(dd, sizeof dd, root, user) || user_save_dir(base, sizeof base, root, 0)) return RES_FAIL;
     // The game drops MountSaveData's result and would play on with no save: quit before touching it. _exit: atexit would empty the temporary
     // storage, which the other copy may share
     if (save_lock(base)) {
         LOG("[RED] fs mount save data %s: another process holds %s.lock: another copy of the game is playing on this save. This one quits without touching it (exit code %d)", name, base, EX_TEMPFAIL);
         _exit(EX_TEMPFAIL);
     }
+    char player[1024];
+    if (segment && !(atomic_fetch_or(&g_practice_staged, 1u << user) & 1u << user) && !user_save_dir(player, sizeof player, d, user))
+        dm_practice_save_stage(segment, player, dd);
     return mount_ex(name, dd, 0, 1);
 }
 static _Atomic uint64_t g_save_commits;
@@ -1319,6 +1333,7 @@ void dm_fs_reset(void) {
     }
     pthread_mutex_unlock(&g_fslog_lock);
     g_nmnt = k;
+    atomic_store(&g_practice_staged, 0);
     dm_fs_temp_empty();   // the software closes and starts again: a Switch empties the temporary storage at the close
     // they were in the game's memory
     pthread_mutex_lock(&g_sdk_h_lock);

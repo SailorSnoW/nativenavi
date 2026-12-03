@@ -1,12 +1,12 @@
 # Settings
 
-The Mac app shows the game's settings in a [window](#the-mac-settings-window) before the game starts. A setting that only matters while another is on appears under it and disappears when that one is turned off. Click **Play** to start; the app remembers your choices for the next start. The settings are grouped under **Game**, **Controls** and **Performance**, and **Practice** in an app that carries the practice tools.
+The Mac app shows the game's settings in a [window](#the-mac-settings-window) before the game starts. A setting that only matters while another is on appears under it and disappears when that one is turned off. Click **Play** to start; the app remembers your choices for the next start. The settings are grouped under **Game**, **Controls**, **Performance** and **Practice**.
 
 - [Tested defaults](#tested-defaults)
 - [Game](#game): [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status), [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay)
 - [Controls](#controls): [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Stick dead zone](#stick-dead-zone), [Switch 2 controllers](#switch-2-controllers), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
-- [Practice](#practice): [Practice tools](#practice-tools)
+- [Practice](#practice): [Practice tools](#practice-tools), [Practice save](#practice-save)
 - [The Mac settings window](#the-mac-settings-window)
 - [Settings in a file](#settings-in-a-file)
 
@@ -252,15 +252,21 @@ Sets every setting back to the game's tested default; **Play** then forgets your
 
 ## Practice
 
-Shown in an app that carries the practice tools: the packing script puts them in unless it is given `--no-practice`.
+**Practice tools** is shown in an app that carries them: the packing script puts them in unless it is given `--no-practice`. **Practice save** is always shown.
 
 ### Practice tools
 
 **Off** by default. On, the game starts with sloperinaGZ, PracticeROM's practice menu for speedrunners ([the game's note](../dm/games/0400486024DEC000/README.md#practice-tools)): in the game, hold **R** and push the **right stick down** to open or close it. While it is open, the game does not see your controller. It keeps its own settings and log in `~/Library/Application Support/NativeNavi/<title ID>/sdcard/sloperinaGZ/`. Off, none of it is loaded: the game runs as in an app without the practice tools. In an `env.txt`: `DM_PRACTICE=1`.
 
+### Practice save
+
+**Off** by default: the game plays your own save. Choose a save from an imported save pack to practise one part of a run: the game then starts on a copy of that save instead of yours, and you load it from the title screen (**Continue**, then the one save the **Load** screen lists). The copy is made again at every start and at **Reset Game** (⌘R), so each reset brings the save back as the pack has it, whatever the game saved meanwhile. Your own save is not changed, and the game's options come from it. Turn it back to **Off** to play your own save again.
+
+**Import Save Pack…** takes a pack as runners share them: a folder of saves, each a save manager's backup of a whole save (`option.sav`, `account.sav` and the `slot_` folders), or that folder's zip. Name it (such as Any%); the menu then lists its saves under that name, by their folder names without the backup's date. Importing a pack under a name already there replaces it, and the old one goes to the Trash. Of each backup's six slots the game gets the one manual save, the save its runner made at the start of that part, as the save's own record says ([the game's note](../dm/games/0400486024DEC000/README.md#practice-saves)). **Show in Finder** opens the packs' folder, `~/Library/Application Support/NativeNavi/<title ID>/practice/packs/`. In an `env.txt`: `DM_PRACTICE_SAVE=<a save's folder>`.
+
 ## The Mac settings window
 
-The Mac app ([A Mac app](development.md#a-mac-app)) shows its settings in a window before the game starts. The window shows the most used ones first: **Frame rate**, **Console mode**, **Game language**, **Display mode**, **Discord status**, **Speedrun timer** (with **Hide during gameplay** under it while it is on), **Game rumble**, **Stick dead zone**, **Microphone** and, in an app that has them, **Practice tools**. The others are under **Advanced settings**, in the usual sections, with **Reset to tested defaults**. The window remembers whether Advanced settings is open.
+The Mac app ([A Mac app](development.md#a-mac-app)) shows its settings in a window before the game starts. The window shows the most used ones first: **Frame rate**, **Console mode**, **Game language**, **Display mode**, **Discord status**, **Speedrun timer** (with **Hide during gameplay** under it while it is on), **Game rumble**, **Stick dead zone**, **Microphone**, **Practice tools** in an app that has them and **Practice save**. The others are under **Advanced settings**, in the usual sections, with **Reset to tested defaults**. The window remembers whether Advanced settings is open.
 
 Click **Play** (or press Return) to start the game. **Quit**, ⌘Q or closing the window ends the app without the game. The app remembers your choices, and a game started without the window, from a front end or with the window turned off, uses them too ([Saved choices](frontends.md#saved-choices)). A setting fixed by an `env.txt` or by the program that started the app is shown greyed out.
 
@@ -299,5 +305,6 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Hold frames when late | `DM_FPS_HOLD` | `on`, `off` |
 | Performance HUD | `DM_METAL_HUD` | `1`, `0` |
 | Practice tools | `DM_PRACTICE` | `1`, `0` |
+| Practice save | `DM_PRACTICE_SAVE` | a save's folder, such as one of a pack's in `practice/packs/` |
 
 `DM_LAUNCHER=0` skips the settings window; the choices you saved there still apply. `DM_SAVED_CHOICES=0` starts with the tested defaults and keeps your saved choices for later. How the settings are listed for the game: [dm/games/settings.tsv](../dm/games/settings.tsv).

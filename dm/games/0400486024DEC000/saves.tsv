@@ -1,0 +1,15 @@
+# The game's save folder as practice saves stage it (dm/host/practice_save.c; the game's note, "Practice saves"): DM_PRACTICE_SAVE names a folder of a save pack,
+# a copy of a whole save; the host mounts a practice folder in place of the player's save and fills it with that folder's practice slot and the player's own
+# files of the whole save. game.py header writes it into game_profile.h (DM_GAME_SAVE_*). Rows, tab-separated:
+#   slot      <prefix>                           a slot is a folder named prefix and digits; the save folder's files belong to the whole save (option.sav, account.sav)
+#   caption   <file>                             a slot's caption: what the Load screen lists, in the save's hash-keyed format
+#   format    <magic> <entries>                  a save file starts with the u32 magic; its hash and value pairs (u32 each) run from +entries to the u32 offset at +8,
+#                                                and a pair whose hash is 0 starts the next value type
+#   autosave  <hash>                             the caption's Bool that an autosave sets: the practice slot is a slot whose caption does not set it, else any slot
+#   time      <year> <month> <day> <hour> <min>  the caption's UInt time fields: of the slots left, the latest
+# The format's header and fields were read from the player's saves and the any% pack's (2026-12-03): 45 folders, each with six slots, a manual save in one
+slot	slot_
+caption	caption.sav
+format	0x01020304	0x20
+autosave	0x25f03caa
+time	0x9811a3f7	0xdfd840d3	0xbd46f485	0x23f3d75e	0x27853bf7

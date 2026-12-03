@@ -83,7 +83,7 @@ def min_os(host):   # LC_BUILD_VERSION minos
 
 
 def swift_sources():
-    return [HERE / n for n in ('Launcher.swift', 'LauncherSettings.swift', 'LauncherRow.swift', 'LauncherSticks.swift')]
+    return [HERE / n for n in ('Launcher.swift', 'LauncherSettings.swift', 'LauncherRow.swift', 'LauncherSticks.swift', 'LauncherPractice.swift')]
 
 
 def build_launcher(out, minos, clang, swiftc, sdk):   # no Swift main: -parse-as-library

@@ -78,6 +78,10 @@ struct LauncherView: View {
                 if rows.contains(where: { $0.env == "DM_MIC" }) && m.values["DM_MIC"] == "1" { MicrophoneDevicePicker() }
                 if let s = rows.first(where: { $0.test == "sticks" }) { StickTestView(setting: s, m: m) }   // a row with meta test=sticks, e.g. DM_PAD_DEADZONE
             }
+            if basic && section == "Practice" { Section { PracticeSavePicker() } }
+        }
+        if basic && !m.sections(basic: true).contains(where: { $0 == "Practice" && !m.rows(in: $0, basic: true).isEmpty }) {
+            Section("Practice") { PracticeSavePicker() }
         }
     }
 }
@@ -306,14 +310,16 @@ public func dmMacRecordLaunchKeys() {
 // the same saved choices and launcher.json defaults go into the environment, nothing saved, and AppKit is not started
 @_cdecl("dm_mac_launcher")
 public func dmMacLauncher(_ showWindow: Int32) -> Int32 {
-    guard let settings = launcherSettings(), !settings.isEmpty else { return 1 }
+    guard let settings = launcherSettings(), !settings.isEmpty else { PracticeSaves.apply(); return 1 }
     if showWindow == 0 {
         LauncherModel(settings).apply(persist: false)
+        PracticeSaves.apply()
         return 1
     }
     if (UserDefaults.standard.object(forKey: "window.show") as? Bool) == false && !NSEvent.modifierFlags.contains(.option) {
         fputs("launcher: settings window off (hold Option at launch to show it)\n", stderr)
         LauncherModel(settings).apply(persist: false)
+        PracticeSaves.apply()
         return 1
     }
     let model = LauncherModel(settings)
@@ -326,5 +332,6 @@ public func dmMacLauncher(_ showWindow: Int32) -> Int32 {
     app.setActivationPolicy(.prohibited)
     guard launcher.play else { fputs("launcher: quit without starting the game\n", stderr); return 0 }
     model.apply(persist: true)
+    PracticeSaves.apply()
     return 1
 }
