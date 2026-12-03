@@ -3,12 +3,24 @@ using System.Diagnostics;
 
 namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
 {
+    [Flags]
+    enum FmulRzFlags : byte
+    {
+        None = 0,
+        Deferred = 1 << 0,
+        Ftz = 1 << 1,
+        Fmz = 1 << 2,
+    }
+
     class Operation : INode
     {
         public Instruction Inst { get; private set; }
         public StorageKind StorageKind { get; }
 
         public bool ForcePrecise { get; set; }
+
+        // nxnative: deferred unscaled f32 FMUL.RZ resolved in SSA (Optimizer.NarrowDirectedFmulRz).
+        public FmulRzFlags FmulRzFlags { get; set; }
 
         // nxnative: the words of one 64- or 128-bit global load (LDG.64 / LDG.128), which the emitters split into 32-bit loads: the access's word count (2 or 4) on each of
         // them and the word's index, 0 on none other. GlobalToStorage reads such an access through the pool table as one vector load (TryGenerateRawStorageOp)
@@ -17,9 +29,6 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         // nxnative: which LDG the word belongs to, the same on all words of one access and different for each access of a function (EmitterContext.GlobalVectorGroups):
         // two LDG.128 of one block have the same count, so the word index alone does not tell their words apart
         public int GlobalVectorGroup { get; set; }
-        // nxnative: on the result of a directed FMUL's expansion (InstEmitAluHelper.FPMultiplyRounded), the multiply it rounds: Optimizer.EliminateMultiplyByFragmentCoordW
-        // folds the perspective divide through it
-        public Operation DirectedProduct { get; set; }
 
         private Operand[] _dests;
 

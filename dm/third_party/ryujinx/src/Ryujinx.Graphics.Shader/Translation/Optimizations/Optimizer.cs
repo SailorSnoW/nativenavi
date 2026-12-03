@@ -1,4 +1,6 @@
+using Ryujinx.Graphics.Shader.Instructions;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -9,6 +11,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
     {
         public static void RunPass(TransformContext context)
         {
+            NarrowDirectedFmulRz(context.Blocks, context.Stage);
+
             for (int blkIndex = 0; blkIndex < context.Blocks.Length; blkIndex++)
             {
                 XmadOptimizer.RunPass(context.Blocks[blkIndex]);
@@ -311,63 +315,46 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
         private static void EliminateMultiplyByFragmentCoordW(BasicBlock block)
         {
-            // nxnative: a directed FMUL's result first. Its product multiplies the flushed operands, and when they are not flushed, folding that product alone would
-            // leave the expansion around it in place
             foreach (INode node in block.Operations)
             {
-                if (node is Operation operation && operation.DirectedProduct != null)
+                if (node is Operation operation)
                 {
-                    EliminateMultiplyByFragmentCoordW(operation, operation.DirectedProduct, flushed: true);
-                }
-            }
-
-            foreach (INode node in block.Operations)
-            {
-                if (node is Operation operation && operation.DirectedProduct == null)
-                {
-                    EliminateMultiplyByFragmentCoordW(operation, operation, flushed: false);
+                    EliminateMultiplyByFragmentCoordW(operation);
                 }
             }
         }
 
-        private static void EliminateMultiplyByFragmentCoordW(Operation operation, Operation product, bool flushed)
+        private static void EliminateMultiplyByFragmentCoordW(Operation operation)
         {
             // We're looking for the pattern:
             //  y = x * gl_FragCoord.w
-            //  v = y * (1.0 / gl_FragCoord.w)
+            //  v = y * (1.0 / gl_FragCoord.w)   (in either operand order)
             // Then we transform it into:
             //  v = x
             // This pattern is common on fragment shaders due to the way how perspective correction is done.
-            // nxnative: either operand order (the Ampere compiler's FMUL.RZ.FTZ puts the reciprocal first), and v may be a directed multiply's result, whose
-            // operands went through FPFlushSigned
-            if (product.Inst != (Instruction.FP32 | Instruction.Multiply))
+
+            if (operation.Inst != (Instruction.FP32 | Instruction.Multiply))
             {
                 return;
             }
 
-            Operand lhs = product.GetSource(0);
-            Operand rhs = product.GetSource(1);
+            Operand lhs = operation.GetSource(0);
+            Operand rhs = operation.GetSource(1);
 
-            if (flushed)
+            if (TryMatchMultiplyByFragmentCoordW(lhs, rhs, out Operand attr) ||
+                TryMatchMultiplyByFragmentCoordW(rhs, lhs, out attr))
             {
-                lhs = ThroughSignedFlush(lhs);
-                rhs = ThroughSignedFlush(rhs);
-            }
-
-            Operand input = PerspectiveInput(lhs, rhs) ?? PerspectiveInput(rhs, lhs);
-
-            if (input != null)
-            {
-                operation.TurnIntoCopy(input);
+                operation.TurnIntoCopy(attr);
             }
         }
 
-        // x for attrMul = x * gl_FragCoord.w (x any input) and reciprocal = 1.0 / gl_FragCoord.w, else null
-        private static Operand PerspectiveInput(Operand attrMul, Operand reciprocal)
+        private static bool TryMatchMultiplyByFragmentCoordW(Operand attrMul, Operand rcp, out Operand attr)
         {
+            attr = null;
+
             if (attrMul.AsgOp is not Operation attrMulOp || attrMulOp.Inst != (Instruction.FP32 | Instruction.Multiply))
             {
-                return null;
+                return false;
             }
 
             Operand attrMulLhs = attrMulOp.GetSource(0);
@@ -375,53 +362,307 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             if (!Utils.IsInputLoad(attrMulLhs.AsgOp) || !Utils.IsInputLoad(attrMulRhs.AsgOp, IoVariable.FragmentCoord, 3))
             {
-                return null;
+                return false;
             }
 
-            if (reciprocal.AsgOp is not Operation reciprocalOp || reciprocalOp.Inst != (Instruction.FP32 | Instruction.Divide))
+            if (rcp.AsgOp is not Operation reciprocalOp || reciprocalOp.Inst != (Instruction.FP32 | Instruction.Divide))
             {
-                return null;
+                return false;
             }
 
             Operand reciprocalLhs = reciprocalOp.GetSource(0);
             Operand reciprocalRhs = reciprocalOp.GetSource(1);
 
-            if (reciprocalLhs.Type != OperandType.Constant || reciprocalLhs.AsFloat() != 1.0f || !Utils.IsInputLoad(reciprocalRhs.AsgOp, IoVariable.FragmentCoord, 3))
+            if (reciprocalLhs.Type != OperandType.Constant || reciprocalLhs.AsFloat() != 1.0f ||
+                !Utils.IsInputLoad(reciprocalRhs.AsgOp, IoVariable.FragmentCoord, 3))
             {
-                return null;
+                return false;
             }
 
-            return attrMulLhs;
+            attr = attrMulLhs;
+            return true;
         }
 
-        // nxnative: v for InstEmitAluHelper.FPFlushSigned's |v| < 2^-126 ? v & sign : v, else the operand itself
-        private static Operand ThroughSignedFlush(Operand operand)
+        // Resolve deferred unscaled f32 FMUL.RZ ops in SSA: skip software .RZ emulation (rounding to nearest, keeping .FMZ and the result's .FTZ)
+        // for two compiler-boilerplate idioms:
+        //  1. IPA perspective divide: (attr * gl_FragCoord.w) * (1.0 / gl_FragCoord.w) in fragment shaders
+        //     (centre or exact EmitIpa pixel-offset form).
+        //  2. MUFU.SIN/COS 1/(2pi) pre-multiply: FMUL.RZ by ±0x3e22f983 whose result feeds only trig ops.
+        // All other live FMUL.RZ sites expand via InstEmitAluHelper's shared directed .RZ rounding path.
+        private static void NarrowDirectedFmulRz(BasicBlock[] blocks, ShaderStage stage)
         {
-            if (operand.AsgOp is not Operation select || select.Inst != Instruction.ConditionalSelect)
+            for (int blkIndex = 0; blkIndex < blocks.Length; blkIndex++)
             {
-                return operand;
+                BasicBlock block = blocks[blkIndex];
+
+                for (LinkedListNode<INode> node = block.Operations.First; node != null; node = node.Next)
+                {
+                    if (node.Value is not Operation op || op.FmulRzFlags == FmulRzFlags.None)
+                    {
+                        continue;
+                    }
+
+                    FmulRzFlags flags = op.FmulRzFlags;
+                    op.FmulRzFlags = FmulRzFlags.None;
+
+                    if (op.Dest == null || op.Dest.UseOps.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    Operand lhs = op.GetSource(0);
+                    Operand rhs = op.GetSource(1);
+
+                    bool skipRz = (stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs)) ||
+                                  IsTrigRecipTwoPiPreMul(op, lhs, rhs);
+
+                    if (skipRz)
+                    {
+                        InstEmitAluHelper.KeepDeferredFmulNearest(node, op, (flags & FmulRzFlags.Ftz) != 0, (flags & FmulRzFlags.Fmz) != 0);
+                        continue;
+                    }
+
+                    InstEmitAluHelper.ExpandDeferredFmulRz(node, op, (flags & FmulRzFlags.Ftz) != 0, (flags & FmulRzFlags.Fmz) != 0);
+                }
             }
-
-            Operand v = select.GetSource(2);
-
-            bool IsAndOfV(Operand o, int mask) =>
-                o.AsgOp is Operation and && and.Inst == Instruction.BitwiseAnd && and.GetSource(0) == v && IsConst(and.GetSource(1), mask);
-
-            if (select.GetSource(0).AsgOp is not Operation compare ||
-                compare.Inst != Instruction.CompareLessU32 ||
-                !IsConst(compare.GetSource(1), 0x00800000) ||
-                !IsAndOfV(compare.GetSource(0), 0x7fffffff) ||
-                !IsAndOfV(select.GetSource(1), int.MinValue))
-            {
-                return operand;
-            }
-
-            return v;
         }
 
-        private static bool IsConst(Operand operand, int value)
+        private static Operand UnwrapCopy(Operand op)
         {
-            return operand.Type == OperandType.Constant && operand.Value == value;
+            for (int depth = 0; depth < 16 && op is { Type: OperandType.LocalVariable, AsgOp: Operation asg } && asg.Inst == Instruction.Copy; depth++)
+            {
+                op = asg.GetSource(0);
+            }
+
+            return op;
+        }
+
+        // Unwrap at most the single Negate/Absolute source modifier emitted by AFmul / EmitFmul.
+        private static Operand UnwrapAbsNeg(Operand op)
+        {
+            op = UnwrapCopy(op);
+            if (op.AsgOp is Operation negOp && negOp.Inst == (Instruction.FP32 | Instruction.Negate))
+            {
+                op = UnwrapCopy(negOp.GetSource(0));
+            }
+
+            if (op.AsgOp is Operation absOp && absOp.Inst == (Instruction.FP32 | Instruction.Absolute))
+            {
+                op = UnwrapCopy(absOp.GetSource(0));
+            }
+
+            return op;
+        }
+
+        // Match only the exact pixel-offset IPA expansion emitted by InstEmitAttribute.EmitIpa:
+        //   base + (ddx(base) * ox + ddy(base) * oy)
+        private static bool TryUnwrapIpaOffset(Operand op, out Operand baseVal)
+        {
+            baseVal = UnwrapCopy(op);
+            if (baseVal.AsgOp is not Operation addOp || addOp.Inst != (Instruction.FP32 | Instruction.Add))
+            {
+                return false;
+            }
+
+            Operand center = UnwrapCopy(addOp.GetSource(0));
+            Operand delta = UnwrapCopy(addOp.GetSource(1));
+            if (delta.AsgOp is not Operation deltaOp || deltaOp.Inst != (Instruction.FP32 | Instruction.Add))
+            {
+                return false;
+            }
+
+            if (IsDerivativeProduct(deltaOp.GetSource(0), Instruction.Ddx, center) &&
+                IsDerivativeProduct(deltaOp.GetSource(1), Instruction.Ddy, center))
+            {
+                baseVal = center;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsDerivativeProduct(Operand op, Instruction derivInst, Operand target)
+        {
+            op = UnwrapCopy(op);
+            if (op.AsgOp is not Operation mulOp || mulOp.Inst != (Instruction.FP32 | Instruction.Multiply))
+            {
+                return false;
+            }
+
+            Operand deriv = UnwrapCopy(mulOp.GetSource(0));
+            return deriv.AsgOp is Operation derivOp &&
+                   derivOp.Inst == derivInst &&
+                   UnwrapCopy(derivOp.GetSource(0)) == target;
+        }
+
+        private static bool IsFragCoordW(Operand op, out bool isOffset)
+        {
+            isOffset = TryUnwrapIpaOffset(op, out Operand center);
+            return Utils.IsInputLoad(center.AsgOp, IoVariable.FragmentCoord, 3);
+        }
+
+        private static bool IsRcpFragCoordW(Operand op, out bool isOffset)
+        {
+            op = UnwrapAbsNeg(op);
+            isOffset = false;
+            if (op.AsgOp is not Operation divOp || divOp.Inst != (Instruction.FP32 | Instruction.Divide))
+            {
+                return false;
+            }
+
+            Operand num = UnwrapCopy(divOp.GetSource(0));
+            return num.Type == OperandType.Constant && num.AsFloat() == 1.0f && IsFragCoordW(divOp.GetSource(1), out isOffset);
+        }
+
+        private static bool IsIpaPerspectiveValue(Operand op, out bool isOffset)
+        {
+            op = UnwrapAbsNeg(op);
+            isOffset = TryUnwrapIpaOffset(op, out Operand center);
+            if (center.AsgOp is not Operation mulOp || mulOp.Inst != (Instruction.FP32 | Instruction.Multiply))
+            {
+                return false;
+            }
+
+            Operand a = UnwrapCopy(mulOp.GetSource(0));
+            Operand b = UnwrapCopy(mulOp.GetSource(1));
+            return (Utils.IsInputLoad(a.AsgOp) && Utils.IsInputLoad(b.AsgOp, IoVariable.FragmentCoord, 3)) ||
+                   (Utils.IsInputLoad(b.AsgOp) && Utils.IsInputLoad(a.AsgOp, IoVariable.FragmentCoord, 3));
+        }
+
+        private static bool IsIpaPerspectiveDivide(Operand lhs, Operand rhs)
+        {
+            return (IsIpaPerspectiveValue(lhs, out bool attrOffset) && IsRcpFragCoordW(rhs, out bool wOffset) && attrOffset == wOffset) ||
+                   (IsIpaPerspectiveValue(rhs, out attrOffset) && IsRcpFragCoordW(lhs, out wOffset) && attrOffset == wOffset);
+        }
+
+        private static bool IsRecipTwoPiConst(Operand op)
+        {
+            return InstEmitAluHelper.TryGetConstF32Bits(op, out int bits) && (bits & 0x7fffffff) == 0x3e22f983;
+        }
+
+        private static bool IsTrigRecipTwoPiPreMul(Operation op, Operand lhs, Operand rhs)
+        {
+            if (!IsRecipTwoPiConst(lhs) && !IsRecipTwoPiConst(rhs))
+            {
+                return false;
+            }
+
+            return FeedsOnlyTrig(op.Dest, 0);
+        }
+
+        private static bool FeedsOnlyTrig(Operand val, int depth)
+        {
+            if (depth > 8 || val.Type != OperandType.LocalVariable || val.UseOps.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (INode use in val.UseOps)
+            {
+                if (use is not Operation useOp)
+                {
+                    return false;
+                }
+
+                if (useOp.Inst == (Instruction.FP32 | Instruction.Sine) ||
+                    useOp.Inst == (Instruction.FP32 | Instruction.Cosine))
+                {
+                    continue;
+                }
+
+                if (useOp.Inst == Instruction.Copy ||
+                    useOp.Inst == (Instruction.FP32 | Instruction.Negate) ||
+                    useOp.Inst == (Instruction.FP32 | Instruction.Absolute))
+                {
+                    if (useOp.Dest == null || !FeedsOnlyTrig(useOp.Dest, depth + 1))
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (IsTurnsToRadiansTrigUse(val, useOp))
+                {
+                    continue;
+                }
+
+                return false;
+            }
+
+            return true;
+        }
+
+        // Ampere AMufu lowers MUFU.SIN/COS(turns) via ATurnsToRadians:
+        //   rnd = rint(turns); frac = turns - rnd; rad = frac * (2*pi); sin/cos(rad)
+        private static bool IsTurnsToRadiansTrigUse(Operand turns, Operation useOp)
+        {
+            if (useOp.Inst == (Instruction.FP32 | Instruction.Round))
+            {
+                if (useOp.Dest == null || useOp.Dest.UseOps.Count == 0)
+                {
+                    return false;
+                }
+
+                foreach (INode rndUse in useOp.Dest.UseOps)
+                {
+                    if (rndUse is not Operation subOp ||
+                        subOp.Inst != (Instruction.FP32 | Instruction.Subtract) ||
+                        subOp.GetSource(0) != turns ||
+                        subOp.GetSource(1) != useOp.Dest ||
+                        !FeedsOnlyTwoPiTrig(subOp.Dest))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            return useOp.Inst == (Instruction.FP32 | Instruction.Subtract) &&
+                   useOp.GetSource(0) == turns &&
+                   useOp.GetSource(1).AsgOp is Operation rndOp &&
+                   rndOp.Inst == (Instruction.FP32 | Instruction.Round) &&
+                   rndOp.GetSource(0) == turns &&
+                   FeedsOnlyTwoPiTrig(useOp.Dest);
+        }
+
+        private static bool FeedsOnlyTwoPiTrig(Operand fracTurns)
+        {
+            if (fracTurns == null || fracTurns.Type != OperandType.LocalVariable || fracTurns.UseOps.Count == 0)
+            {
+                return false;
+            }
+
+            int twoPiBits = BitConverter.SingleToInt32Bits(2f * MathF.PI);
+            foreach (INode use in fracTurns.UseOps)
+            {
+                if (use is not Operation mulOp ||
+                    mulOp.Inst != (Instruction.FP32 | Instruction.Multiply) ||
+                    mulOp.Dest == null ||
+                    mulOp.Dest.UseOps.Count == 0)
+                {
+                    return false;
+                }
+
+                Operand other = mulOp.GetSource(0) == fracTurns ? mulOp.GetSource(1) : mulOp.GetSource(0);
+                if (!InstEmitAluHelper.TryGetConstF32Bits(other, out int bits) || bits != twoPiBits)
+                {
+                    return false;
+                }
+
+                foreach (INode trigUse in mulOp.Dest.UseOps)
+                {
+                    if (trigUse is not Operation trigOp ||
+                        (trigOp.Inst != (Instruction.FP32 | Instruction.Sine) &&
+                         trigOp.Inst != (Instruction.FP32 | Instruction.Cosine)))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         public static void RemoveNode(BasicBlock block, LinkedListNode<INode> llNode)
