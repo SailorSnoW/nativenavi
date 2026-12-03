@@ -38,7 +38,7 @@ RULES = (
     (r'^dm/sanitizers/', ('host', 'tex', 'gfx', 'python')),
     (r'^docs/|^[^/]*\.md$|^dm/games/[^/]*/README\.md$', ('docs',)),
     (r'^dm/third_party/', ('host', 'pygpu', 'python')),   # dav1d is linked by the host's tests, the translator's sources are built by the tools'
-    (r'^(dm/tools|dm/games|dm/gui|dm/mac|dm/nix|scripts|\.github|\.claude)/|^dm/(gfx/)?[^/]*$|^[^/]*$', ('python',)),
+    (r'^(dm/tools|dm/games|dm/gui|dm/mac|dm/nix|scripts|\.github|\.agents)/|^dm/(gfx/)?[^/]*$|^[^/]*$', ('python',)),
 )
 
 

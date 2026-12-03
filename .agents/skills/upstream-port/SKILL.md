@@ -23,7 +23,7 @@ files, commits and code comments stay in English.
 ## 0. Before starting
 
 - Read AGENTS.md and `docs/agents/06-dev-loop.md`. They are the rules the ports must follow.
-- Run `git status` in the main checkout and `ListAgents`. Another session may be editing the same files in the main tree; if anything is uncommitted there, or might be, work in a git worktree of your own (`git worktree add -b port/upstream-<date> <scratchpad>/wt main`). Never discard or stage another session's changes: a revert of yours goes by `git apply -R` of your own diff, not by `git checkout --`.
+- Run `git status` in the main checkout and check for other running agent sessions. Another session may be editing the same files in the main tree; if anything is uncommitted there, or might be, work in a git worktree of your own (`git worktree add -b port/upstream-<date> <scratchpad>/wt main`). Never discard or stage another session's changes: a revert of yours goes by `git apply -R` of your own diff, not by `git checkout --`.
 - Check the disk (`df -h ~`). A change to the shader chain writes a new compile cache and a new library, about 9 GB each, beside the old ones, and the app rebuild needs room on top.
 
 ## 1. Fetch and list

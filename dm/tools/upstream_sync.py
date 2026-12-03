@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Upstream nxnative's commits for the agents that port them (.claude/skills/upstream-port/SKILL.md) and the ledger of verdicts (upstream_ledger.tsv).
+# Upstream nxnative's commits for the agents that port them (.agents/skills/upstream-port/SKILL.md) and the ledger of verdicts (upstream_ledger.tsv).
 # Usage: upstream_sync.py fetch   [--mirror DIR] [--url URL]
 #        upstream_sync.py list    [--mirror DIR] [--tree DIR] [--since REF] [--all] [--tsv]
 #        upstream_sync.py show    <sha> [--mirror DIR] [path ...]
