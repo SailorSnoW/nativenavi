@@ -148,7 +148,7 @@ def fixture(out, mtl=None):   # Actual build reflection and libraries, starting 
     ns.update(loc={key: ('synthetic', 0)}, pc_of={key: []}, out=str(out), w=str(work), CHAIN=dmsh_chain.version(),
               BF_WANT=set(), DUAL_WANT=set(), VARYING={}, SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
               SPIRV_CROSS='synthetic-msl', XC=[], clone=shutil.copyfile,
-              subprocess=types.SimpleNamespace(run=lambda *a, **kw: subprocess.CompletedProcess(a, 0), CalledProcessError=subprocess.CalledProcessError),
+              dmsh_pch=types.SimpleNamespace(spawn_run=lambda *a, **kw: subprocess.CompletedProcess(a, 0)),
               MTL=mtl)
     fns = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {'finish', 'ps_libraries', 'late_discard', 'ps_omap', 'write_refl', 'atomic_json'}], type_ignores=[])
     exec(compile(fns, 'dmsh_build.py', 'exec'), ns)
