@@ -176,6 +176,17 @@ int main(void) { @autoreleasepool {
         CHECK(tex_by_id(963) == vt0 && tex_by_id(964).parentTexture == vt0, "resolved bindless descriptors share the existing g_alias texture without new allocations");
         os_unfair_lock_unlock(&g_rmu);
 
+        // Without retired views kept across submissions (upstream 7ba14f79, not ported), a retired alias-backed descriptor stays on the dummy
+        tex_t v0_ret = v0_dup; v0_ret.serial = 99805; mtl_tex_init(&v0_ret);
+        mtl_reg_tex(968, &v0_ret, NULL); mtl_tex_release(&v0_ret);
+        os_unfair_lock_lock(&g_rmu);
+        gpu = pool_gpu(0, MTLTextureType2D, NVN_DPF_FLOAT, 0, &pbuf);
+        pn = pbuf ? *(const uint32_t *)pbuf.contents : 0;
+        pe = pbuf ? (const uint64_t *)((const uint8_t *)pbuf.contents + DMSH_POOL_HEAD) : NULL;
+        dummy = pe ? pe[pn] : 0;
+        CHECK(gpu != 0 && pe && pn > 968 && pe[968] == dummy && pe[963] != dummy, "a retired alias-backed compressible descriptor stays dummy while a live one binds");
+        os_unfair_lock_unlock(&g_rmu);
+
         // 2. A retired non-COMPRESSIBLE descriptor whose storage is taken over by another description in g_alias must not allocate a fresh zeroed texture or evict the replacement.
         tex_t r1 = a, r2 = a;
         r1.pool = r2.pool = &tpool; r1.off = r2.off = 0x20000; r1.mem = r2.mem = mem + 0x20000;

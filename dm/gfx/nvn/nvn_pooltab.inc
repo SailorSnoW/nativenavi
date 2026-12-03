@@ -213,6 +213,12 @@ static int alias_overlaps_tex(const tex_t *t) {
 }
 static int tex_already_made(const tex_t *t) { return own_resolve_ref(t->serial) != NULL || pkg_shared(t) != nil || alias_shared(t); }
 static int pool_unwritten_target(const tex_t *t) { return (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && t->serial && !tex_already_made(t); }
+// A retired registration reads the sharing table's texture only once retired views are kept across submissions (upstream 7ba14f79, not ported): until then the game's
+// ~20,000 retired targets would be made again at every submission (docs/reference/rendering.md#alias-backed-compressible-descriptors-and-retired-taken-over-descriptors-in-bindless-pools)
+static int treg_unwritten(const treg_t *r) {
+    const tex_t *t = &r->t;
+    return r->retired ? (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && t->serial && !own_resolve_ref(t->serial) && !pkg_shared(t) : pool_unwritten_target(t);
+}
 static int pool_budget_full(void) { return g_dev.currentAllocatedSize >= pool_budget(); }
 static uint64_t pool_room(void) {
     walk_frame_now();
@@ -228,7 +234,7 @@ static uint64_t pool_walk_limit(int base, int n) {   // UINT64_MAX while they al
     if (!z) return UINT64_MAX;
     for (int i = 0; i < n; i++) {
         int id_ = base + i;
-        if (id_ > 0 && g_treg[id_].ok && !g_treg[id_].gone && !g_treg[id_].view && !pkg_shared(&g_treg[id_].t)) { z[m] = pool_tex_size(&g_treg[id_].t); sum += z[m]; m++; }
+        if (id_ > 0 && g_treg[id_].ok && !g_treg[id_].gone && !g_treg[id_].view && !tex_already_made(&g_treg[id_].t)) { z[m] = pool_tex_size(&g_treg[id_].t); sum += z[m]; m++; }
     }
     uint64_t limit = UINT64_MAX;
     if (sum > room) {
@@ -442,7 +448,7 @@ static void pool_stand_scan(uint32_t *forked) {
             g_stand_todo[i] &= ~(1u << b); g_stand_todo_n--;   // NOLINT(clang-analyzer-core.BitwiseShift): bits is nonzero, so ctz returns 0..31
             if (id_ <= 0 || id_ >= g_ntreg) continue;
             treg_t *r = &g_treg[id_];
-            if (!r->ok || r->gone || r->view || r->stand || r->stand_no || !tex_storage_live(&r->t) || pool_unwritten_target(&r->t) || pkg_shared(&r->t) || tex_get(r->t.serial)) continue;
+            if (!r->ok || r->gone || r->view || r->stand || r->stand_no || !tex_storage_live(&r->t) || treg_unwritten(r) || tex_already_made(&r->t)) continue;
             if (!stand_make(id_)) continue;
             g_stand_frame_n++;
             for (int k = 0; k < POOL_SNAPS; k++) {
@@ -458,7 +464,7 @@ static void pool_stand_scan(uint32_t *forked) {
 static void pool_first_read(int id_, uint64_t f) {
     if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone) return;
     treg_t *r = &g_treg[id_]; const tex_t *t = &r->t;
-    if (r->view || !tex_storage_live(t) || pool_unwritten_target(t) || pkg_shared(t) || tex_get(t->serial)) return;
+    if (r->view || !tex_storage_live(t) || treg_unwritten(r) || tex_already_made(t)) return;
     int log_on = pool_first_log(), stale = 0;
     if (r->stand && log_on) {
         unsigned s0, ns; MTLTextureType tt; stand_shape sh; uint64_t sum = 0;
@@ -509,8 +515,8 @@ static void pool_seen_scan(void) {
         for (uint32_t bits = g_seen_todo[i]; bits; bits &= bits - 1) {
             int b = __builtin_ctz(bits), id_ = (int)i * 32 + b;
             if (id_ <= 0 || id_ >= g_ntreg || !g_treg[id_].ok || g_treg[id_].gone || (!g_treg[id_].view && !tex_storage_live(&g_treg[id_].t))) { g_seen_todo[i] &= ~(1u << b); continue; } // NOLINT(clang-analyzer-core.BitwiseShift): bits is nonzero, so ctz returns 0..31
-            if (!g_treg[id_].view && pool_unwritten_target(&g_treg[id_].t)) { g_seen_todo[i] &= ~(1u << b); continue; }
-            if (!g_treg[id_].view && !pkg_shared(&g_treg[id_].t) && !tex_get(g_treg[id_].t.serial)) { if (g_walk_req >= POOL_REQ_BYTES) return; g_walk_req += pool_tex_size(&g_treg[id_].t); }
+            if (!g_treg[id_].view && treg_unwritten(&g_treg[id_])) { g_seen_todo[i] &= ~(1u << b); continue; }
+            if (!g_treg[id_].view && !tex_already_made(&g_treg[id_].t)) { if (g_walk_req >= POOL_REQ_BYTES) return; g_walk_req += pool_tex_size(&g_treg[id_].t); }
             g_seen_todo[i] &= ~(1u << b);
             void *tv = NULL; uint64_t tr = tex_fast_rid(id_, &tv); if (!tv || !tr) continue;
             MTLTextureType tt = ((__bridge id<MTLTexture>)tv).textureType; int trans = g_treg[id_].retired && g_treg[id_].transient_sub == g_sub_serial;
@@ -653,15 +659,15 @@ static uint64_t pool_entry(int samp, int dtt, int id_, uint64_t limit, int *gone
     const treg_t *r = &g_treg[id_];
     if (r->gone) { ++*gone; return 0; }
     if (!r->view && !tex_storage_live(&r->t)) { ++*gone; *dead = 1; return 0; }
-    if (!r->view && pool_unwritten_target(&r->t)) return 0;   // dummy until a pass writes it
+    if (!r->view && treg_unwritten(r)) return 0;   // dummy until a pass writes it
     if (!r->view && r->retired && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && !tex_from_storage(&r->t) && !fmt_compressed(r->t.d.format) && !tex_already_made(&r->t) && alias_overlaps_tex(&r->t)) {
         tex_t pair;
         if (!bcp_find(&r->t, &pair)) return 0;   // retired descriptor over storage taken by another description: dummy, without spending walk budget
     }
-    if (r->evicted && !r->view && !pool_seen(id_) && !tex_get(r->t.serial) && !pkg_shared(&r->t)) return pool_stand(id_, dtt);   // freed idle or at memory pressure: made again when a shader reads it
-    if (!r->view && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && pool_tex_size(&r->t) > limit && !pkg_shared(&r->t) && !tex_get(r->t.serial) && !(pool_seen(id_) && g_walk_req < POOL_REQ_BYTES)) { ++*left; *left_req += pool_seen(id_); return pool_stand(id_, dtt); }
+    if (r->evicted && !r->view && !pool_seen(id_) && !tex_already_made(&r->t)) return pool_stand(id_, dtt);   // freed idle or at memory pressure: made again when a shader reads it
+    if (!r->view && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && pool_tex_size(&r->t) > limit && !tex_already_made(&r->t) && !(pool_seen(id_) && g_walk_req < POOL_REQ_BYTES)) { ++*left; *left_req += pool_seen(id_); return pool_stand(id_, dtt); }
     if (r->tt1 && r->tt1 - 1 != dtt && !(pool_bridge_pair(r->tt1 - 1, dtt) && pool_seen_t(id_, dtt))) { pool_type_note(id_, r->tt1 - 1, dtt); return 0; }
-    if (!r->view && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && !pkg_shared(&r->t)) { g_walk_spent += pool_tex_size(&r->t); if (pool_seen(id_)) g_walk_req += pool_tex_size(&r->t); }
+    if (!r->view && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && !pkg_shared(&r->t) && !alias_shared(&r->t)) { g_walk_spent += pool_tex_size(&r->t); if (pool_seen(id_)) g_walk_req += pool_tex_size(&r->t); }
     void *tv = NULL; uint8_t vtt = 0; uint64_t tr = tex_fast_rid_meta(id_, &tv, &vtt, NULL);
     if (!tv) return 0;
     MTLTextureType got = (MTLTextureType)vtt; g_treg[id_].tt1 = vtt + 1;
