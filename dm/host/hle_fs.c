@@ -647,13 +647,41 @@ HLE_FORCE("_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc", "fsp-srv; host mounts
 HLE_FORCE("_ZN2nn2fs21MountTemporaryStorageEPKc", "fsp-srv; temporary storage → host directory", Result, h_fs_MountTemp, const char *name) {
     char b[1024]; return mount(name, envdir("DM_TEMP", "run/platform/temp", b, sizeof b), 0);
 }
-// Only the practice tools mount the SD card: DM_SDCARD or <DM_ROOT>/sdcard, for MountSdCard and MountSdCardForDebug alike.
-HLE_ADDON("_ZN2nn2fs11MountSdCardEPKc", "fsp-srv; the SD card → host directory (practice tools)", Result, h_fs_MountSd, const char *name) {
-    char b[1024]; return mount(name, envdir("DM_SDCARD", "sdcard", b, sizeof b), 0);
+static int mkdir_p(const char *path) {
+    char buf[1024];
+    if (!path || !*path || strlcpy(buf, path, sizeof buf) >= sizeof buf) { errno = ENAMETOOLONG; return -1; }
+    size_t len = strlen(buf);
+    while (len > 1 && buf[len - 1] == '/') buf[--len] = 0;
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(buf, 0755) && errno != EEXIST) return -1;
+        *p = '/';
+    }
+    if (mkdir(buf, 0755) && errno != EEXIST) return -1;
+    struct stat st;
+    if (stat(buf, &st)) return -1;
+    if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+    return 0;
 }
-HLE_ADDON("_ZN2nn2fs19MountSdCardForDebugEPKc", "fsp-srv; the SD card → host directory (practice tools)", Result, h_fs_MountSdDebug, const char *name) {
-    char b[1024]; return mount(name, envdir("DM_SDCARD", "sdcard", b, sizeof b), 0);
+static Result mount_sd_card(const char *name) {
+    if (!name || !*name) return RES_FAIL;
+    char b[1024];
+    const char *dir = envdir("DM_SDCARD", "sdcard", b, sizeof b);
+    if (mkdir_p(dir)) {
+        LOG("[RED] fs mount SD card %s: cannot create %s (%s)", name, dir, strerror(errno));
+        return RES_FAIL;
+    }
+    return mount(name, dir, 0);
 }
+// Only the practice tools and mods mount the SD card: DM_SDCARD or <DM_ROOT>/sdcard, for MountSdCard and MountSdCardForDebug alike.
+HLE_ADDON("_ZN2nn2fs11MountSdCardEPKc", "fsp-srv; the SD card → host directory (practice tools / mods)", Result, h_fs_MountSd, const char *name) {
+    return mount_sd_card(name);
+}
+HLE_ADDON("_ZN2nn2fs19MountSdCardForDebugEPKc", "fsp-srv; the SD card → host directory (practice tools / mods)", Result, h_fs_MountSdDebug, const char *name) {
+    return mount_sd_card(name);
+}
+HLE_ADDON("_ZN2nn2fs16IsSdCardInsertedEv", "fsp-srv; the SD card is the host directory, always inserted", int, h_fs_IsSdCardInserted, void) { return 1; }   // bool in w0
 HLE_FORCE("_ZN2nn2fs16GetFreeSpaceSizeEPlPKc", "fsp-srv; free space of a mount: 256 MB (the host directory has no size limit of its own)", Result, h_fs_FreeSpace, int64_t *out, const char *path) {
     (void)path; if (out) *out = 256 << 20; return RES_OK;
 }
@@ -760,16 +788,18 @@ static Result commit_mount_locked(int i, int *notify_error) {
     char neu[1100]; snprintf(neu, sizeof neu, "%s.new", g_mnt[i].commit);
     Result r = RES_OK;
     if (!access(neu, F_OK) && rm_tree(neu)) {
-        LOG("[RED] save commit: cannot clear the %s left over errno=%d (committed version unchanged)", neu, errno);
-        r = RES_FAIL;
-    }
-    else if (clonefile(g_mnt[i].dir, neu, 0)) { LOG("[RED] save commit: clonefile %s failed errno=%d (committed version unchanged)", neu, errno); r = RES_FAIL; }
-    else if (renamex_np(neu, g_mnt[i].commit, RENAME_SWAP)) {
-        LOG("[RED] save commit: atomic swap failed errno=%d (committed version unchanged)", errno);
-        rm_tree(neu);
-        r = RES_FAIL;
-    }
-    else rm_tree(neu);
+        int err = errno ? errno : EIO;
+        LOG("[RED] save commit: cannot clear the %s left over errno=%d (committed version unchanged)", neu, err);
+        *notify_error = err; r = RES_FAIL;
+    } else if (clonefile(g_mnt[i].dir, neu, 0)) {
+        int err = errno ? errno : EIO;
+        LOG("[RED] save commit: clonefile %s failed errno=%d (committed version unchanged)", neu, err);
+        rm_tree(neu); *notify_error = err; r = RES_FAIL;
+    } else if (renamex_np(neu, g_mnt[i].commit, RENAME_SWAP)) {
+        int err = errno ? errno : EIO;
+        LOG("[RED] save commit: atomic swap failed errno=%d (committed version unchanged)", err);
+        rm_tree(neu); *notify_error = err; r = RES_FAIL;
+    } else rm_tree(neu);                                                  // the old version that was swapped out
     // microseconds: clone + swap; first save write to commit end (0 = none)
     static int n; if (r == RES_OK) { uint64_t tc2 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
         LOG("save commit #%d: %s swapped atomically into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, g_mnt[i].commit, atomic_load(&g_save_writes),

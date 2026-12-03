@@ -3,7 +3,7 @@
 The Mac app shows the game's settings in a [window](#the-mac-settings-window) before the game starts. A setting that only matters while another is on appears under it and disappears when that one is turned off. Click **Play** to start; the app remembers your choices for the next start. The settings are grouped under **Game**, **Controls** and **Performance**, and **Practice** in an app that carries the practice tools.
 
 - [Tested defaults](#tested-defaults)
-- [Game](#game): [Frame rate](#frame-rate), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status), [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay)
+- [Game](#game): [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Dynamic resolution](#dynamic-resolution), [Render scale](#render-scale), [Console mode](#console-mode), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr), [Game language](#game-language), [Display mode](#display-mode), [Discord status](#discord-status), [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay)
 - [Controls](#controls): [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Stick dead zone](#stick-dead-zone), [Switch 2 controllers](#switch-2-controllers), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [Practice](#practice): [Practice tools](#practice-tools)
@@ -23,6 +23,14 @@ The app carries the list as `Contents/Resources/dm/launcher.json`, for a front e
 ### Frame rate
 
 **30 fps** or **60 fps** (the default). 60 is smoother; 30 uses less power. The game runs at real speed either way.
+
+### Frame generation
+
+Offered with **30 fps**. The game draws 30 frames a second and the screen shows 60: between each two of the game's frames, the host synthesizes the halfway picture and shows it on the first 60 Hz tick, followed by the game's own picture on the next tick. Motion looks like 60 fps for roughly the CPU/GPU work and heat of 30.
+
+- **Cost:** a few milliseconds of GPU time per generated frame, and half a frame (about 16.7 ms) more display delay than real 60 fps. Fast motion or parallax can smear or show edge artifacts.
+- **When frames drop**, generation pauses and shows the game's own frames until three consecutive presents arrive on time, avoiding flicker between generated and held pictures.
+- **When to use it:** when 60 fps drops frames or makes the Mac hot, and 30 looks too choppy.
 
 ### Dynamic resolution
 
@@ -208,7 +216,7 @@ Builds a stand-in for every pair of shaders the game has and puts them into the 
 
 ### Encode thread
 
-The app turns the game's graphics commands into Metal commands on a thread of its own instead of the game's submitting thread, so the game's thread can go on sooner. On by default for Ocarina of Time: its profile sets it, with the measurement ([game.tsv](../dm/games/0400486024DEC000/game.tsv), `enc_thread`).
+The app turns the game's graphics commands into Metal commands on a thread of its own instead of the game's submitting thread, so the game's thread can go on sooner. It is on by default.
 
 - **When to change it:** leave it on unless the game misbehaves with it; turning it off is a diagnostic step.
 

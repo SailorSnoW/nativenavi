@@ -1033,6 +1033,134 @@ faa911ca63a9	2026-12-01	skip	-	host/fs: publish one atomic committed save snapsh
 fcfb33034aa9	2026-12-01	skip	-	game: port Grand Theft Auto III 1.0.8	another game's profile only
 fef587afb4f0	2026-12-01	ported	e8ce158	gfx/tools: stream shader package writes per source group	NVN2 offsets only; the game's 14 packages byte-identical
 ffd304ee3efe	2026-12-01	skip	-	game: port Core Keeper 1.3.0.5	another game's profile only
+005ab1286d6e	2026-12-02	ported	8a59014	tools/bench: synchronize synthetic host startup in tests	bench tests wait for the synthetic host to start
+037c9f69e96a	2026-12-02	ported	93e9afa	host/front_mac: clean async screenshots from Capture button and Window menu	Mac screenshots from the Capture button and the Window menu
+0587672c7e1e	2026-12-02	skip	-	host/ldn: fix AP advertise/policy preservation, auto LCID, and iOS LAN routing	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+05e9a1c02631	2026-12-02	skip	-	game: add Monster Boy and the Cursed Kingdom 1.0.5	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+0ab309956541	2026-12-02	skip	-	game: port Minecraft Dungeons 1.17.0.0	another game's profile only
+0ce16c1fc5e4	2026-12-02	skip	-	game: add Mini Motorways 1.22	another game's profile only
+1079249999c0	2026-12-02	ported	53c6aba	nvn/tests: assert mdx_run count in t_mdx_prescan after indirect barrier	t_mdx_prescan's run count after an indirect barrier
+14c5075e82d7	2026-12-02	skip	-	chain/ampere: translate MUFU.TANH (PR #2058)	MUFU.TANH: a shader form this game's 42,816 shaders do not use (they translate without it; checked against the 8d94 library and CAS)
+17af146f1357	2026-12-02	ported	7928f65	nvn/uniform: snapshot small CPU-written uniform ranges at submit	small CPU-written uniform ranges snapshot at submit (DM_NVN_UB_SNAP=2); Stage E: GPU and submission unchanged on this game
+17fe7069834a	2026-12-02	skip	-	game: run Wolfenstein II at 60 fps	Wolfenstein II's id Tech swap interval argument and its docs_patches row
+1947b1f1bf7e	2026-12-02	skip	-	game: What Remains of Edith Finch targets 60 fps	another game's profile only
+1c57515f7a1a	2026-12-02	skip	-	host/net: wire LAN peer discovery, launcher UI, and plists	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+1d0d6c29d02a	2026-12-02	skip	-	game: run Uncharted Waters IV HD at 60 fps	another game's profile only
+20498f7a6215	2026-12-02	partial	53c6aba	nvn/indirect: order draw-written indirect caches on barriers (PR #1888)	adapted to nvn_mesh.inc / nvn_indirect.inc; the geometry-stage parts are not in this fork
+24dca52c9ae5	2026-12-02	skip	-	tools/docs_games: refresh the games table frame rates	docs_games.py's multi-game table: this fork has one game
+28ce9f7fbd7c	2026-12-02	skip	-	game/yo-kai: port Yo-kai Gakuen Y 4.0.0	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+2b42f47cfcaf	2026-12-02	skip	-	host/ldn: add AP/Station local wireless and pctl/friends opt-in under DM_NETWORK=lan	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+2c147a6a62e5	2026-12-02	skip	-	host/net: make descriptor and receive checks explicit	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+2da152b29d08	2026-12-02	skip	-	game: port Wargroove 2 v1.2.12	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+2faee591789c	2026-12-02	skip	-	game: target 60 fps in Green Hell	another game's profile only
+304df4d65f84	2026-12-02	partial	fae9c1d	gfx/nvn: handle pool table allocation failure in pool_walk and img_pool_gpu	pool_walk only; img_pool_gpu is not in this fork
+388d4f163edd	2026-12-02	skip	-	nvn/geometry: track buffer image writes before CPU indirect reads	Immortals Fenyx Rising: buffer images read by its geometry shaders' CPU indirect draws; this game has no geometry shader
+3aa26e46d27b	2026-12-02	skip	-	packing/shader-split: port BioShock Infinite	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+3c5f810377a0	2026-12-02	skip	-	game: port Wolfenstein II: The New Colossus 1.2	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+3d3f4c5bbdb7	2026-12-02	skip	-	host/movie: read VideoToolbox H.264 planes directly in nn::codec	H.264 in nn::codec: this game decodes AV1 only
+3e5d9aa8446b	2026-12-02	no-op	-	tools/tests: isolate NSO registry checks from timing setup	this fork's patch_nso.py has no timing-page allocation between SHARED and KEYS, and its test already compiles that block alone
+41f9c100b652	2026-12-02	skip	-	game: port Monument Valley 1.0.643	another game's profile only
+42177a499ec2	2026-12-02	ported	d118617	nvn/timing: measure elapsed acquire pacing wait in @wait_ms	@wait_ms measures the elapsed acquire pacing wait
+45c10e29c739	2026-12-02	skip	-	game: add Vampire Survivors 1.14.111 profile	another game's profile only
+473690c1f88b	2026-12-02	ported	7f2f5b9	tools/regress: decode each base shader reflection once in nvn_manifest	regress.py nvn_manifest decodes each base reflection once
+49fd2894e0cb	2026-12-02	ported	bf81a4f	tools/nup: validate child names during NUP reader construction	NUP child names validated when the reader is built
+4eeef21f3167	2026-12-02	skip	-	game/kakarot: default to 60 fps	another game's profile only
+50666f86c822	2026-12-02	skip	-	games/manual-samuel: register the base Switch build	another game's profile only
+5478086ee4be	2026-12-02	ported	3be1322	nvn/sampler: defer-release replaced sampler states and skip no-op re-registrations	replaced sampler states released behind the fence; identical re-registrations skipped
+55d32282b6b2	2026-12-02	ported	370e5e7,55036374	gfx/nvn: add opt-in host frame generation for 30 fps NVN	opt-in DM_FRAMEGEN for the 30 fps target, off by default (faithful output unchanged)
+583949827cd9	2026-12-02	skip	-	nvn/shaders: reach later pages in sized sparse storage bindings	sized sparse storage bindings: this game has no sparse pool
+584db5a37278	2026-12-02	skip	-	game: target 60 fps in Minecraft Dungeons	another game's profile only
+599ad45d6d71	2026-12-02	ported	a77a048	tools/romfs: remove partial image on failed or cancelled folder pack	a failed or cancelled folder pack removes its partial RomFS image
+599e680f98d4	2026-12-02	skip	-	game: run Batman: Arkham City at 60 fps	another game's profile only
 5b6180e05c99	2026-12-02	skip	-	game: add Uncharted Waters IV HD profile	another game's profile only
 5d7afcaf2fc0	2026-12-02	skip	-	game: port Green Hell 1.0	another game's profile only
+5edba6ba2a57	2026-12-02	skip	-	packing/shader-split: port Ni no Kuni II with VFS3 support	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+600196d14408	2026-12-02	skip	-	game/starlink: default to 60 fps with display pacing	another game's profile only
+6065bdf420ef	2026-12-02	skip	-	game: register Valkyria Chronicles 4 base build	another game's profile only
+606b8eda4bdd	2026-12-02	ported	d988e36,55036374	nvn/fstep: guard post-step snapshot lag and clamp failed probes	found on this game: stale post-step screen intervals no longer cascade the hold, failed probes clamped
+615bc7f63ff1	2026-12-02	partial	a77a048,d988e36,3be1322,7928f65,370e5e7	ci/checks: fix lint findings and reject oversized Unreal pak entries	its lint fixes in the ported files; the Unreal pak entry check left out (uepak.py is not in this fork)
+68956542b173	2026-12-02	skip	-	games/kirby-dream-buffet: use the native 60 fps scene timing	Kirby's Dream Buffet's basil engine defaults (basil_defaults.py)
+689a4a81c8fc	2026-12-02	skip	-	packing/uepak: read version 5 paks and port Edith Finch	Unreal pak reader for another game: uepak.py is not in this fork
+6a3c8632f17e	2026-12-02	skip	-	games/atelier-ryza-dx: default to 60 fps	another game's profile only
+6bff8abe6708	2026-12-02	skip	-	packing/gl: port Unrailed!	Unrailed!, an OpenGL game: GL is not in this fork
+6e0c4e43ec99	2026-12-02	skip	-	game: port Monument Valley 3 1.5.20461	another game's profile only
+71480507b047	2026-12-02	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+7163009a5e1e	2026-12-02	docs	b5849eb	docs/ocarina: record 25b9d2fe7 pass, M2 Air/Max reports and 39-buffer AIR check	the game's note: upstream's #2909 figures (25b9d2fe pass, M2 Air/Max reports, 39-buffer AIR check)
+7177eaf6b8ac	2026-12-02	skip	-	game: run BioShock Remastered at 60 fps	another game's profile only
+731e30f6943c	2026-12-02	skip	-	game: add Sifu Mac profile	another game's profile only
+75747dcddf97	2026-12-02	ported	2c59c47	tools/regress: lock and atomically mark worktree snapshot publication	regress.py worktree snapshots published under a lock
+76d2d9c9658c	2026-12-02	partial	ece13e9	rewriter/fs: bake ExeFS code patches before rewriting and add SD card mounts	IsSdCardInserted and nested DM_SDCARD folders; the ExeFS pre-rewrite patches left out (this fork has its own mods pipeline)
+77eda7541584	2026-12-02	skip	-	host/tests: stop the LDN test when the scan finds no room	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+795758eb2e75	2026-12-02	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+7e31662103d3	2026-12-02	skip	-	game: register Immortals Fenyx Rising 1.3.4	another game's profile only
+82890e3a60ef	2026-12-02	no-op	-	front/settings: remove Picture Fit/Fill option and Fill code	DM_PICTURE_FIT and its Fill code are not in this fork
+8805195c8878	2026-12-02	skip	-	games/bioshock-infinite: default to 60 fps	another game's profile only
+8f2046bca578	2026-12-02	skip	-	games/0100CF5010FEC000: default Bayonetta Origins to 60 fps	another game's profile only
+8f33ecac5b5f	2026-12-02	ported	79f74e9,e8cbc2b	nvn/pools: keep live descriptor ranges disjoint	live descriptor pool ranges kept disjoint; its reference entry came with c2ba5cb4
+90e43476e047	2026-12-02	skip	-	game: port Voice of Cards: The Beasts of Burden 1.0.1	another game's profile only
+913907944f7f	2026-12-02	skip	-	game/yo-kai: run Yo-kai Gakuen Y at 60 fps	another game's frame rate through the fps lock (hle_fpslock.c, fps_target.py), which this fork does not have
+946d1d0a2a5c	2026-12-02	skip	-	game: port Monument Valley 2 1.0.385	another game's profile only
+948dbcc7a6c4	2026-12-02	skip	-	game: port Starlink: Battle for Atlas 1.0.6	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+9810700bfc2c	2026-12-02	skip	-	game: Atelier Ryza 2 DX defaults to 60 fps	another game's profile only
+9962a2949f90	2026-12-02	skip	-	game: Animal Crossing: New Horizons gets an opt-in 60 fps Mac launcher	Animal Crossing's 60 fps launcher script
+9b842ef85e50	2026-12-02	skip	-	game/bioshock-2: default BioShock 2 Remastered to 60 fps	another game's profile only
+9c78124209dd	2026-12-02	skip	-	host/net: split DM_NETWORK lan/online modes, decouple LAN hooks, preserve broadcast, fix OOB poll	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+9cd5cc5630b7	2026-12-02	skip	-	tools/tests: check the Unreal Pak offset type	Unreal pak test: uepak.py is not in this fork
+9fc98342d69c	2026-12-02	skip	-	packing/tiger: port Tomb Raider Definitive Edition	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+a4167f002e88	2026-12-02	skip	-	chain/ampere: translate PRMT byte-select modes (PR #2055)	PRMT byte-select modes: a shader form this game's 42,816 shaders do not use (they translate without it; checked against the 8d94 library and CAS)
+a7c714a9e3d3	2026-12-02	ported	2361569	gfx/nvn: normalize sRGB present snapshots for frame generation	sRGB present snapshots normalized; the HDR check adapted to this fork's ROUTE_SRGB_LINEAR
+a96826609bcd	2026-12-02	skip	-	anvil/graphics: order terrain count clear before culling	an Anvil engine patch for Fenyx Rising (engine_patches.py, not in this fork)
+aaea3096ad3e	2026-12-02	skip	-	game: port Voice of Cards: The Forsaken Maiden 1.0.3	another game's profile only
+ad3ce0bf011c	2026-12-02	skip	-	host/net: cancellable IPv4 DNS resolution in DM_NETWORK=online	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play
+b256b06dc43a	2026-12-02	ported	798ec5d	nvn/pools: refresh sampled textures after CPU writes	sampled CPU-written textures noted at the next submission (Stage E: no cost of its own on this game)
+b26102cf139e	2026-12-02	ported	d1712a2	host/fs: notify front end when final save publication fails	a failed final save publication tells the front end and drops the .new file
+b2c9cee44da4	2026-12-02	skip	-	chain/halley: split Switch shaders from asset packs	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+b3a958359126	2026-12-02	skip	-	game: port Voice of Cards: The Isle Dragon Roars 1.0.3	another game's profile only
+b4c6942dcfbd	2026-12-02	skip	-	game: Valkyria Chronicles 4 targets 60 fps	another game's profile only
+b9f48bd3c180	2026-12-02	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+bc832068e640	2026-12-02	skip	-	host/movie: report decoded MIME and SDK AAC capacity	nn::movie AAC: this fork plays AV1 movies only
+c14e5337bdbf	2026-12-02	ported	91a23de	nvn/replay: default encode thread on Mac and count queued pass splits	encode thread on by default on the Mac; queued pass splits counted
+c2ba5cb4fc76	2026-12-02	partial	e8cbc2b	game: port Wargroove 2.1.7 with Double Trouble	the reference entry for 8f33ecac's disjoint pool ranges; Wargroove's profile and Halley AAC docs_patches row left out
+c2ff0758dec2	2026-12-02	skip	-	game: Tomb Raider defaults to 60 fps	another game's profile only
+ca164b60f68a	2026-12-02	skip	-	docs: list the native Yaz0 decoder switch	a native Yaz0 decoder switch's doc: the switch is not in this fork
+cb021c91d777	2026-12-02	skip	-	game/dave: target 60 fps through Unity frame pacing	another game's profile only
+cbb5993d5113	2026-12-02	skip	-	host/movie: detect Halley's AAC buffer capacity	Halley's AAC buffer capacity: nn::movie AAC is not in this fork
+cd6fa78e833c	2026-12-02	skip	-	ios/packing: add an opt-in 60 fps build for Animal Crossing	an iOS build for Animal Crossing: iOS is not in this fork
+d6c6c13a2a5f	2026-12-02	ported	5b4db00	gfx/nvn: scan prewarm manifests in one pass from raw UTF-8 bytes	prewarm manifests scanned in one pass from raw bytes
+d6f265001a7d	2026-12-02	skip	-	docs/witcher3: record 4.04d histogram barrier confirmation	The Witcher 3's note and its histogram barrier's Found on
+d83d77fdaea7	2026-12-02	skip	-	game: port WITCH ON THE HOLY NIGHT 1.0.3	another game's profile only
+db0c6fec1b75	2026-12-02	skip	-	game: port Kirby and the Forgotten Land Switch 2 Edition	another game's profile only
+dbdd313bda72	2026-12-02	skip	-	shaders/ue3: support Batman: Arkham City	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+dc9d82841a9e	2026-12-02	partial	93e9afa	host/front_ios: add clean HDR-correct in-game screenshots to Photos	the shared screenshot capture; the iOS Photos half left out
 dcecd27d644d	2026-12-02	skip	-	game: port Wingspan 1.7.723	another game's profile only
+dec836a37c97	2026-12-02	skip	-	game: Kirby and the Forgotten Land defaults to 60 fps	Kirby's basil engine defaults (basil_defaults.py)
+e0b4fa5e56dd	2026-12-02	skip	-	game/lanoire: default to 60 fps	another game's frame rate through the fps lock (hle_fpslock.c, fps_target.py), which this fork does not have
+e237dca70272	2026-12-02	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+e333418dce05	2026-12-02	skip	-	gfx/nvn: use Metal 3 acceleration structures on pre-Apple9 GPUs	Metal 3 ray tracing acceleration structures: not in this fork
+e381c5b6dda4	2026-12-02	ported	808e76e	chain/rounding: narrow deferred FMUL.RZ on IPA divides and trig pre-multiplies (PR #3612)	chain 919e4ab2a591; replaces the fork's DirectedProduct fold and keeps the result's FTZ
+e70198d7c29c	2026-12-02	skip	-	game: Batman: Arkham Knight defaults to 60 fps	another game's profile only
+e707fe35c8c7	2026-12-02	skip	-	chain/f2i: lower 64-bit F2I from float bits (PR #2059)	64-bit F2I: a shader form this game's 42,816 shaders do not use (they translate without it; checked against the 8d94 library and CAS)
+ec4b28dc9b50	2026-12-02	skip	-	game: Sifu defaults to 60 fps	another game's profile only
+f3093a03eb82	2026-12-02	skip	-	game: port Vampire Crawlers v1.5.1	another game's profile only
+f9755b237f02	2026-12-02	skip	-	game: Batman: Arkham Asylum defaults to 60 fps	Batman: Arkham Asylum's UE3 defaults (ue3_defaults.py)
+fee1fdb380bd	2026-12-02	skip	-	host/ro: load registered online SDK NROs offline	nn::ro online SDK NROs: not in this fork
+fff9406c2103	2026-12-02	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+04308104db54	2026-12-03	partial	82dcbc0,76b642a	gfx/nvn: preserve alias-backed and retired pool bounds and BC render-target writeback	every pool check asks tex_already_made; a retired registration stays on the dummy until retired views are kept across submissions (7ba14f79, deferred): without that the game's ~20,000 retired targets rebuilt the pool tables whole, 210-275 k instructions a draw
+0da979e92ae3	2026-12-03	skip	-	host/fs: add mod overlay folders for add-on content (DM_AOC_OVERLAY_<n>)	DM_AOC_OVERLAY_<n>: this game has no add-on content
+1f3cd98d6f65	2026-12-03	skip	-	chain/split: read shaders from loose Monolith DMXM model containers (PR #371)	another engine's shader reader (shader_split.py, a chain file): this game's BNSH packages need none of it
+319a99038b18	2026-12-03	skip	-	game/yokai-watch-4: default to 60 fps through the engine startup interval	another game's frame rate through the fps lock (hle_fpslock.c, fps_target.py), which this fork does not have
+33ac4f73adc7	2026-12-03	skip	-	game: add Yo-kai Watch 4 PuraPura 2.2.0	another game's profile only
+442acc3773cc	2026-12-03	partial	f915074,395bdb8,8c883d61	chain/build: use locked posix_spawn and resolve iOS Metal tools once	chain 411dd97303b3; the ios_metal.py half left out with the iOS target; the logic fixture's stand-in follows spawn_run (upstream's test still mocks subprocess.run); spawn_run's result typed for pyright
+4c00dc58aec3	2026-12-03	skip	-	game: port Tomb Raider I-III Remastered 1.1.4	another game's profile only
+591127af2631	2026-12-03	skip	-	chain: refresh version after Windows RomFS shader scan changes	chain version after the Windows RomFS change: not in this fork
+5e05125be070	2026-12-03	skip	-	game: port Library of Ruina 1.03 and fix its intro stall	another game's profile only
+60795286093a	2026-12-03	skip	-	chain/ampere: translate I2I.SAT integer narrowing (PR #2054)	I2I.SAT narrowing: a shader form this game's 42,816 shaders do not use (they translate without it; checked against the 8d94 library and CAS)
+a841a80c6c3b	2026-12-03	skip	-	packing/ios: add --default-gpu / DM_PSO_DEFAULT_GPU for pso_mtl4 on profiles (#3599)	iOS --default-gpu: iOS is not in this fork
+a863179c44ed	2026-12-03	skip	-	gfx/shaders: round per-thread HMMA.16816 f16 accumulators per block of 8 (PR #2067)	HMMA.16816 f16 outside compute: this game's 71 HMMA shaders are all compute shaders
+b5a399f26933	2026-12-03	skip	-	game/crystal-chronicles: default to 60 fps	a Unity targetFrameRate cut for another game: this game is not Unity
+b5ef57be5446	2026-12-03	partial	05b758e	tools/prewarm: import inbox seed lists	this game's inbox rows only (168 R and M rows over the six imports, no S row); other games' seed lists left out
+b74876cf2f7f	2026-12-03	skip	-	gfx: normalize line endings in GL and Vulkan shader manifests	GL and Vulkan shader manifests: not in this fork
+bbf0c93c23b3	2026-12-03	skip	-	tools/romfs: support RomFS image readers and shader labels on Windows (PR #591)	Windows RomFS readers: not in this fork
+c85b1f5a2d04	2026-12-03	skip	-	game/engage: lower stdalloc_cap to 1.5 GB for Somniel (#658)	Fire Emblem Engage's allocator cap
+e95d1fcdf2aa	2026-12-03	skip	-	game: FINAL FANTASY XII THE ZODIAC AGE defaults to 60 fps	another game's profile only
+f1affd24ae28	2026-12-03	skip	-	host/fs: virtualize Monolith ARH1 archive members from mod folders	Monolith ARH1 archive members for another game's mods

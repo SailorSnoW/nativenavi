@@ -153,6 +153,14 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Check:** `check_t_vpool_first_map` (a 4,000-entry pool, IDs 4095 and 300). In the game, Super Mario Party's opening, `sampler ID 4095 outside the pool (capacity 4000)`, no red line.
 - **Found on:** Super Mario Party (`010036B0034E4000`, no profile yet), [#2513](https://github.com/seedds/nxnative/issues/2513): one sampler pool of 4,000 entries.
 
+### Texture and sampler pools have independent descriptor IDs
+
+- **Symptom:** `[RED] texture pools exceed 16` or `[RED] sampler pools exceed 16`, with sprites drawing pieces of unrelated texture atlases.
+- **Cause:** the seventeenth pool of each kind fell back to the first pool's host ID range. Registrations in one pool replaced the same relative IDs in other pools. Finalized pools never returned their ranges.
+- **Fix:** `dpool_init` (`hle_nvn.c`) allocates a distinct range for each live pool and stores its base in the NVN object. The finalize calls clear registrations before returning the range. Queue replay still resolves IDs against the bound pool, and frame captures carry its base through replay.
+- **Check:** `make -C dm/gfx/tests check_t_descriptor_pools` initializes 20 pools of each kind, registers beyond the former limit, then checks that a reused range starts empty.
+- **Found on:** Wargroove, whose first story scene it corrupted (upstream nxnative `8f33ecac`, documented in `c2ba5cb4`).
+
 ### The sparse tile layout of a texture
 
 - **Symptom:** `[RED] NVN unimplemented function called: nvnTextureBuilderGetSparseTileLayout`, then an out-of-memory abort in Unreal's allocator (`Failed to allocate 1879113728 bytes from Standard Allocator`, on `DM_DBG=1`).

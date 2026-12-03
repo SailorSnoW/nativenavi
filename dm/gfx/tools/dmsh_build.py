@@ -47,7 +47,7 @@ METAL_DEPTH = ['-fbracket-depth=1024']
 METAL_FP = dmsh_mtlcache.compiler_id('macosx')
 def mac_compile(msl, air, lib):   # the precompiled header and METAL_DEPTH change no output, so MAC_RECORD does not name them
     dmsh_pch.compile(MAC_RUN + METAL_DEPTH, msl, air)
-    subprocess.run([*MAC_LINK, air, '-o', lib], check=True)
+    dmsh_pch.spawn_run([*MAC_LINK, air, '-o', lib], check=True)
 
 def record_index(path):   # shader_split.py writes each record's key at +0x08, its bytes from its marker to the next one
     # a mapping closed again: a process holding the packages makes every fork (each compile) slow
@@ -664,7 +664,7 @@ def finish(key, w, j, c1):
     msl = os.path.join(w, key + '.metal')
     lib = os.path.join(out, key + '_b.metallib')
     if j['stage'] == 'vs': spv_single_lane(os.path.join(w, key + '.spv'))
-    r = subprocess.run([SPIRV_CROSS, *XC, os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
+    r = dmsh_pch.spawn_run([SPIRV_CROSS, *XC, os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
     if r.returncode: return 'MSL failed', r.stderr.strip()[:160], None
     src = open(msl).read()
     if j['stage'] == 'vs':   # second pass: inputs used only as integers reported as uint
@@ -673,10 +673,10 @@ def finish(key, w, j, c1):
             j['attr'].update(extra)
             jp = os.path.join(w, f'job1_{key}.json')
             json.dump([j], open(jp, 'w'))
-            rx = subprocess.run([XLATE, jp, w], capture_output=True, text=True)
+            rx = dmsh_pch.spawn_run([XLATE, jp, w], capture_output=True, text=True)
             if rx.returncode or not os.path.exists(os.path.join(w, key + '.spv')): return 'translation failed', ('integer-input retranslation: ' + rx.stderr.strip())[:160], None
             spv_single_lane(os.path.join(w, key + '.spv'))
-            r = subprocess.run([SPIRV_CROSS, *XC, os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
+            r = dmsh_pch.spawn_run([SPIRV_CROSS, *XC, os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
             if r.returncode: return 'MSL failed', r.stderr.strip()[:160], None
             src = open(msl).read()
     try: src = dmsh_atomic.check_msl(src)
@@ -936,7 +936,7 @@ def translate(batch):
     def xl(ch):
         jp = os.path.join(wb, f'job_{abs(hash(ch[0]))}.json')
         json.dump([jobs[k] for k in ch], open(jp, 'w'))
-        return subprocess.run([XLATE, jp, wb], capture_output=True, text=True)
+        return dmsh_pch.spawn_run([XLATE, jp, wb], capture_output=True, text=True)
     with cf.ThreadPoolExecutor(NJ) as ex:
         for r in ex.map(xl, [c for c in (miss[i::NJ] for i in range(NJ)) if c]): xlate_errors(r)
     return wb
@@ -949,7 +949,7 @@ def restored(key, wb):
     jobs[key], c1s[key] = job_for(key, loc[key][0], rec_of(key)[1], wb)
     jp = os.path.join(wb, f'job1_{key}.json')
     json.dump([jobs[key]], open(jp, 'w'))
-    xlate_errors(subprocess.run([XLATE, jp, wb], capture_output=True, text=True))
+    xlate_errors(dmsh_pch.spawn_run([XLATE, jp, wb], capture_output=True, text=True))
     return False
 DONE = collections.Counter()
 def fin(key, wb):

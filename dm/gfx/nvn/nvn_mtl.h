@@ -15,6 +15,7 @@ void mtl_pool_add(const void *mem, uint64_t size);
 void mtl_pool_addressed(const void *mem, uint64_t size);   // raw global memory may reach it
 void mtl_pool_del(const void *mem);
 void mtl_pool_replace(const void *const *del, int ndel, const void *const *add, const uint64_t *size, int nadd);   // all at once for every lookup
+void mtl_sparse_alias_delta(int delta);   // active sparse virtual pools with mapped runs (resource_vis MTL4VisibilityOptionResourceAlias)
 void dm_gfx_addr_note(uint64_t a, char *note, size_t n);
 void mtl_alias_drop_pool(const void *pool);
 // its shared sparse tiles go once no texture maps them
@@ -22,6 +23,16 @@ void mtl_sp_phys_gone(const void *mem, uint64_t size);
 int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off);   // buf: a (__bridge) id<MTLBuffer>
 void mtl_pc_claim(void);   // the replay thread, at its start: its address-to-pool cache is a plain global (nvn_pool.inc pc_tab)
 int mtl_addr_known(uint64_t addr, uint64_t len);   // does not make the pool resident
+int mtl_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi);   // guest range [lo, hi) of the pool holding addr, making no buffer or chunk
+
+// Submit-time uniform snapshots (DM_NVN_UB_SNAP): small CPU-written uniform ranges copied once at submit into pooled GPU buffers.
+int mtl_ub_snap_mode(void);
+typedef struct mtl_ubq mtl_ubq;
+mtl_ubq *mtl_ubq_begin(void);
+void mtl_ubq_take(mtl_ubq *t, uint64_t addr, uint64_t size);
+void mtl_ubq_seal(mtl_ubq *t);
+void mtl_ubq_set(mtl_ubq *t);
+void mtl_ubq_release(mtl_ubq *t, uint64_t fence);
 
 void mtl_prepare(void);                                // no GPU work; called outside the graphics gate
 void mtl_sub_begin(void);

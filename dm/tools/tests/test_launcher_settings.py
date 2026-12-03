@@ -77,7 +77,7 @@ class LauncherSettingsTests(unittest.TestCase):
     def test_sections_keep_the_host_defaults(self):
         oot = build(OOT)
         self.assertEqual([e for e, s in oot.items() if s['section'] == 'Performance'], PERFORMANCE_NVN)
-        # nvn_archive.inc pso4_on: on; nvn_rec.h rec_on: off unless the profile says enc_thread on, as this game's does
+        # nvn_archive.inc pso4_on: on; nvn_rec.h rec_on: on by default
         self.assertEqual((oot['DM_PSO_MTL4']['default'], oot['DM_PSO_PREBUILD']['default'], oot['DM_NVN_ENC_THREAD']['default'], oot['DM_METAL_HUD']['default']), ('1', '1', '1', '0'))
         self.assertEqual(list(dict.fromkeys(s['section'] for s in oot.values())), ['Game', 'Controls', 'Performance'])
         self.assertIn('DM_FPS_HOLD', oot)   # a frame step (fps_target), as the Frame rate row

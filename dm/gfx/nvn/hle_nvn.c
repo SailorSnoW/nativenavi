@@ -297,43 +297,75 @@ NVN(nvnMemoryPoolGetBufferAddress, NVNbufferAddress, const NVNmemoryPool *p) {
 
 // NVN numbers IDs per descriptor pool; the replay keeps one table per kind, so each pool gets a base there, in creation order.
 // The capacity is the end of the last numbering, not the last pool's size: an earlier, larger pool's IDs would read as empty
-enum { NDPOOL = 16 };
-static struct dpool_base { const void *pool; int base; } g_tpb[NDPOOL], g_spb[NDPOOL];
-static int g_ntpb, g_nspb, g_tnext, g_snext, g_tend, g_send;   // next: the next pool's base (256-aligned); end: one past any pool's last ID
+typedef struct { int base, size, used; } dpool_range;
+typedef struct { dpool_range *ranges; size_t count, cap; int next, end; } dpool_table;
+static dpool_table g_tpb, g_spb;
 static pthread_mutex_t g_dpool_mu = PTHREAD_MUTEX_INITIALIZER;
-static int dpool_add(struct dpool_base *t, int *nt, int *next, int *end, const void *pool, int n, const char *kind) {
+static NVNboolean dpool_init(dpool_t *pool, const pool_t *storage, ptrdiff_t off, int n, int tex) {
+    const int limit = (1 << 20) - 1;   // Keep the all-ones texture ID outside the host table.
+    if (n <= 0 || n > limit) return 0;
+    int size = (n + 255) & ~255;
+    dpool_table *t = tex ? &g_tpb : &g_spb;
     pthread_mutex_lock(&g_dpool_mu);
-    int i = 0; while (i < *nt && t[i].pool != pool) i++;
-    if (i == *nt) {
-        if (*nt == NDPOOL) { pthread_mutex_unlock(&g_dpool_mu); LOG("[RED] %s pools exceed %d: later ones share the first pool's numbering", kind, NDPOOL); return 0; }
-        t[i] = (struct dpool_base){pool, *next}; (*nt)++; *next += (n + 255) & ~255;
-        if (i) LOG("[nvn] pool #%d (%s, %d entries): numbered from %d in the host table, separate from the earlier pools", i + 1, kind, n, t[i].base);
+    size_t i = 0;
+    while (i < t->count && (t->ranges[i].used || t->ranges[i].size < size)) i++;
+    if (i == t->count) {
+        if (n > limit - t->next) {
+            pthread_mutex_unlock(&g_dpool_mu);
+            LOG("[RED] %s descriptor table has no range for %d entries", tex ? "texture" : "sampler", n);
+            return 0;
+        }
+        if (i == t->cap) t->ranges = dm_realloc(t->ranges, (t->cap = t->cap ? 2 * t->cap : 16) * sizeof *t->ranges, "descriptor pool");
+        t->ranges[i] = (dpool_range){.base = t->next, .size = size};
+        t->next += size;
+        t->count++;
     }
-    int b = t[i].base; if (b + n > *end) *end = b + n;
-    pthread_mutex_unlock(&g_dpool_mu); return b;
-}
-static int dpool_base(const struct dpool_base *t, int nt, const void *pool) { for (int i = 0; i < nt; i++) if (t[i].pool == pool) return t[i].base; return 0; }
-int nvn_dpool_base(const void *pool, int tex) { return tex ? dpool_base(g_tpb, g_ntpb, pool) : dpool_base(g_spb, g_nspb, pool); }
-// pool selection is queue state at execution, inherited by command lists that bind none
-NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
-    *(dpool_t *)tp = (dpool_t){(const pool_t *)p, off, n}; OLOG("TexturePool n=%d", n);
-    dpool_add(g_tpb, &g_ntpb, &g_tnext, &g_tend, tp, n, "texture"); mtl_set_tex_pool_n(g_tend);
+    int b = t->ranges[i].base;
+    t->ranges[i].used = 1;
+    if (b + n > t->end) {
+        t->end = b + n;
+        if (tex) mtl_set_tex_pool_n(t->end); else mtl_set_samp_pool_n(t->end);
+    }
+    *pool = (dpool_t){storage, off, n, tex ? b : ~b};
+    pthread_mutex_unlock(&g_dpool_mu);
+    OLOG("%s pool n=%d, host base=%d", tex ? "texture" : "sampler", n, b);
     return 1;
 }
-NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { (void)tp; }
+int nvn_dpool_base(const void *pool, int tex) {   // bound pools at replay, and their original base in captures
+    int base = pool ? ((const dpool_t *)pool)->base : 0;
+    return tex ? (base >= 0 ? base : 0) : (base < 0 ? ~base : 0);
+}
+static void dpool_finalize(dpool_t *pool, int tex) {
+    if (!pool->n) return;
+    int b = nvn_dpool_base(pool, tex);
+    // NVN requires the game to finish using the pool before finalizing it. Retire its registrations before the range can be reused.
+    for (int id = b; id < b + pool->n; id++) {
+        if (tex) mtl_reg_tex(id, NULL, NULL); else mtl_reg_samp(id, NULL);
+    }
+    pool->n = 0;
+    dpool_table *t = tex ? &g_tpb : &g_spb;
+    pthread_mutex_lock(&g_dpool_mu);
+    for (size_t i = 0; i < t->count; i++) if (t->ranges[i].base == b) { t->ranges[i].used = 0; break; }
+    pthread_mutex_unlock(&g_dpool_mu);
+}
+// pool selection is queue state at execution, inherited by command lists that bind none
+NVN(nvnTexturePoolInitialize, NVNboolean, NVNtexturePool *tp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
+    return dpool_init((dpool_t *)tp, (const pool_t *)p, off, n, 1);
+}
+NVN(nvnTexturePoolFinalize, void, NVNtexturePool *tp) { dpool_finalize((dpool_t *)tp, 1); }
 NVN(nvnTexturePoolRegisterTexture, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
-    mtl_reg_tex(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+    mtl_reg_tex(nvn_dpool_base(tp, 1) + id, (const tex_t *)t, (const view_t *)v);
 }
 // image handles index the texture pool's table
 NVN(nvnTexturePoolRegisterImage, void, const NVNtexturePool *tp, int id, const NVNtexture *t, const NVNtextureView *v) {
-    mtl_reg_image(dpool_base(g_tpb, g_ntpb, tp) + id, (const tex_t *)t, (const view_t *)v);
+    mtl_reg_image(nvn_dpool_base(tp, 1) + id, (const tex_t *)t, (const view_t *)v);
 }
 NVN(nvnSamplerPoolInitialize, NVNboolean, NVNsamplerPool *sp, const NVNmemoryPool *p, ptrdiff_t off, int n) {
-    *(dpool_t *)sp = (dpool_t){(const pool_t *)p, off, n}; OLOG("SamplerPool n=%d", n); dpool_add(g_spb, &g_nspb, &g_snext, &g_send, sp, n, "sampler"); mtl_set_samp_pool_n(g_send); return 1;
+    return dpool_init((dpool_t *)sp, (const pool_t *)p, off, n, 0);
 }
-NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { (void)sp; }
-NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_t *)s)->p); }
-NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { mtl_reg_samp(dpool_base(g_spb, g_nspb, sp) + id, &((const samp_builder_t *)b)->p); }
+NVN(nvnSamplerPoolFinalize, void, NVNsamplerPool *sp) { dpool_finalize((dpool_t *)sp, 0); }
+NVN(nvnSamplerPoolRegisterSampler, void, const NVNsamplerPool *sp, int id, const NVNsampler *s) { mtl_reg_samp(nvn_dpool_base(sp, 0) + id, &((const samp_t *)s)->p); }
+NVN(nvnSamplerPoolRegisterSamplerBuilder, void, const NVNsamplerPool *sp, int id, const NVNsamplerBuilder *b) { mtl_reg_samp(nvn_dpool_base(sp, 0) + id, &((const samp_builder_t *)b)->p); }
 NVN(nvnTexturePoolGetMemoryPool, const NVNmemoryPool *, const NVNtexturePool *tp) { return (const NVNmemoryPool *)((const dpool_t *)tp)->pool; }
 NVN(nvnTexturePoolGetMemoryOffset, ptrdiff_t, const NVNtexturePool *tp) { return (ptrdiff_t)((const dpool_t *)tp)->off; }
 NVN(nvnTexturePoolGetSize, int, const NVNtexturePool *tp) { return ((const dpool_t *)tp)->n; }
@@ -1925,7 +1957,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
         if (pace) { if (last && now_ns() < last + step) sleep_until_ns(last + step); last = now_ns(); }
     }
     pace_ns += mtl_snap_acquire_wait();   // ring capacity is waited for at acquire, where the game holds no present lock
-    g_acq_wait_ns += wait;
+    g_acq_wait_ns += pace_ns;
     uint64_t woke = wait ? now_ns() : at;
     trow(g_frame, "@late_ms", woke > at ? (woke - at) / 1e6 : 0);   // a display-link tick can wake the acquire before the slot
     // this texture's previous present not yet taken by the present thread (a whole swap-chain round behind): wait for it
@@ -2341,6 +2373,7 @@ static int fps_present_cap(void) {
 }
 static nvn_fstep g_fs;   // present thread only
 static nvn_fgpu g_fg;   // GPU time at kmin and at the current hold
+static nvn_fstep_screen g_fscr;   // present snapshots' on-screen lateness judge and hold-change epoch (nvn_fstep_screen_verdict)
 static _Atomic int g_fs_k;   // 0 = not decided yet
 // GetDisplayVsyncEvent's rate: 60, or 120 at 120 fps with hold 1; a game waiting for each vblank is held to it, so the trial at 120 needs it at 120.
 // nvn_game_fps: the display link runs at 30 Hz at a 30 cap, except while the game fixes its own step at 1
@@ -2457,12 +2490,8 @@ static void fstep_tick(const win_t *o, int c) {
     // Present snapshots: the game runs up to a frame ahead, so a long frame is absorbed and its cost is no evidence. Lateness is the on-screen interval 8 presents back
     // against its hold (a quarter late, or dropped), or 12 of the last 16 starts late
     if (judged && mtl_snap_on() && mtl_link_active() && !mtl_link_stalled() && o->presents > 9) {   // frames the stall fallback drops say nothing: judged by cost then
-        uint64_t pn = o->presents - 8; double a = mtl_presented_time(pn + g_present_base), b = mtl_presented_time(pn - 1 + g_present_base);
-        if (a < 0) g_fs.screen = 2; else if (a > 0 && b > 0) g_fs.screen = (a - b) * 1e3 > 1.25 * pres_expect_ms(pn) ? 2 : 1;
-        static uint16_t slow_bits; static int slow_k; int k = g_fs.k ? g_fs.k : kmin;
-        if (k != slow_k) { slow_k = k; slow_bits = 0; }   // judged against the hold in force
-        slow_bits = (uint16_t)(slow_bits << 1 | (shown > k + FSTEP_LATE));
-        if (__builtin_popcount(slow_bits) >= 12) g_fs.screen = 2;
+        uint64_t pn = o->presents - 8; int k = g_fs.k ? g_fs.k : kmin;
+        g_fs.screen = nvn_fstep_screen_verdict(&g_fscr, pn, mtl_presented_time(pn + g_present_base), mtl_presented_time(pn - 1 + g_present_base), pres_expect_ms(pn), shown > k + FSTEP_LATE);
     }
     // a probe's grace lasts while its frames get cheaper: macOS raises the GPU clock over seconds, not within a probe's 30 frames
     g_fs.ramp = mtl_probe_ramp_on();
@@ -2472,6 +2501,7 @@ static void fstep_tick(const win_t *o, int c) {
     g_fs.settle = settled;   // this frame and its grace are not the scene's cost, and the pause is not time owed
     g_fs.gpu_to = gto;
     int n = judged ? nvn_fstep_next(&g_fs, shown, cost, kmin, kmax, fixed, cslow ? FSTEP_SLOW_FAST : gslow) : kmin;
+    if (judged) nvn_fstep_screen_note_hold(&g_fscr, g_fs.k, o->presents);
     if (!judged) { g_fs.screen = 0; g_fs.gpu_on = 0; g_fs.gpu = 0; g_fs.settle = 0; g_fs.gpu_to = 0; }   // reset for a call that did not come
     static double measured_sum;   // vsyncs the game stepped beyond the host's
     if (dm_fps_state && !fixed && __atomic_load_n((uint32_t *)(dm_fps_state + 0x3c), __ATOMIC_RELAXED) && !dm_detclock_enabled()) {   // a stub that steps by the frame time when longer (state +0x38; the profile's patches.py)
@@ -2733,10 +2763,11 @@ _Static_assert(sizeof(map_req) == 0x28, "NVNmappingRequest");
 // at 16 KB, so a 4 KB page table backs sparse texture reads. A first mapping over the whole pool keeps the alias unless an address of the range left the host.
 enum { VPT_LEAF = 512 };   // a page-table leaf covers 2 MB
 typedef struct { const uint8_t *phys; uint64_t gen; uint32_t live; } vpte;   // live: mapped, and may still be under a zero-copy buffer the GPU uses (vunmap_defer)
-struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun, taken; struct vrun { uint64_t lo, hi; } *run; vpte **pt; struct vlog_ent *log; _Atomic uint64_t nlog; };   // len: reserved; top: highest mapped end so far
+struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun, taken, alias_reg; struct vrun { uint64_t lo, hi; } *run; vpte **pt; struct vlog_ent *log; _Atomic uint64_t nlog; };   // len: reserved; top: highest mapped end so far
 struct vlog_ent { uint64_t off, len; };   // the pool's change log, kept once a placement sparse texture asks for it
 enum { VLOG_N = 4096 };
 static struct vpool **g_vp; static int g_nvp, g_cvp;   // under g_vp_mu
+static _Atomic int g_nvp_count;   // mirror of g_nvp for lockless fast-path checks when no sparse virtual pools exist
 static pthread_mutex_t g_vp_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_vp_gen;
 // each request's host range by generation, for the textures they overlap (nvn_sparse_notes)
@@ -2760,6 +2791,7 @@ static uint8_t *vpool_reserve(pool_t *o) {
     pthread_mutex_lock(&g_vp_mu);
     if (g_nvp == g_cvp) g_vp = dm_realloc(g_vp, (g_cvp = g_cvp ? 2 * g_cvp : 64) * sizeof *g_vp, "the sparse pool table");
     g_vp[g_nvp++] = v; o->vp = v;
+    atomic_store_explicit(&g_nvp_count, g_nvp, memory_order_release);
     o->vmode = o->size > DM_GAME_APP_POOL ? 2 : 0;
     pthread_mutex_unlock(&g_vp_mu);
     if (o->vmode == 2) LOG("[nvn] virtual pool %p (%#llx bytes, flags %#x): sparse, own address range %p+%#llx, physical pages are remapped into it", (const void *)o, (unsigned long long)o->size, o->flags, a, (unsigned long long)len);
@@ -2767,10 +2799,12 @@ static uint8_t *vpool_reserve(pool_t *o) {
 }
 static void vpool_drop(pool_t *o) {   // caller holds g_vp_mu
     struct vpool *v = o->vp; if (!v) return;
+    if (v->alias_reg) { mtl_sparse_alias_delta(-1); v->alias_reg = 0; }
     for (int k = 0; k < v->nrun; k++) mtl_pool_del(v->base + v->run[k].lo);
     munmap(v->base, v->len);
     for (uint64_t l = 0; l < (v->size + (2u << 20) - 1) >> 21; l++) free(v->pt[l]);
     for (int i = 0; i < g_nvp; i++) if (g_vp[i] == v) { g_vp[i] = g_vp[--g_nvp]; break; }
+    atomic_store_explicit(&g_nvp_count, g_nvp, memory_order_release);
     free(v->pt); free(v->log); free(v->run); free(v); o->vp = NULL;
 }
 static void vunmap_run(int all); static int g_nvun;
@@ -2797,6 +2831,8 @@ static void vrun_set(struct vpool *v, uint64_t lo, uint64_t hi, int mapped) {
     for (int a = 1; a < nn; a++) for (int b = a; b > 0 && nl[b].lo < nl[b - 1].lo; b--) { struct vrun t = nl[b]; nl[b] = nl[b - 1]; nl[b - 1] = t; }
     if (nn > v->nrun && nn >= 1024 && !(nn & (nn - 1))) LOG("[nvn] virtual pool %p: %d separate mapped runs", (const void *)v->pool, nn);
     free(v->run); v->run = nl; v->nrun = nn;
+    if (nn && !v->alias_reg) { mtl_sparse_alias_delta(1); v->alias_reg = 1; }
+    else if (!nn && v->alias_reg) { mtl_sparse_alias_delta(-1); v->alias_reg = 0; }
 }
 // caller holds g_vp_mu
 static const vpte *vpt_get(const struct vpool *v, uint64_t o) { const vpte *l = v->pt[o >> 21]; return l ? &l[(o >> 12) & (VPT_LEAF - 1)] : NULL; }
@@ -3349,6 +3385,7 @@ NVN(nvnCommandBufferMultiDrawArraysIndirectCount, void, NVNcommandBuffer *c, NVN
 }
 // outside a sparse virtual pool always; inside one only where pages are mapped
 int nvn_host_readable(uint64_t a, uint64_t n) {
+    if (!atomic_load_explicit(&g_nvp_count, memory_order_acquire)) return 1;
     int ok = 1; pthread_mutex_lock(&g_vp_mu);
     for (int k = 0; k < g_nvp; k++) { struct vpool *v = g_vp[k]; if (a < (uint64_t)(uintptr_t)v->base || a >= (uint64_t)(uintptr_t)v->base + v->len) continue;
         uint64_t o = a - (uint64_t)(uintptr_t)v->base; ok = 0;
@@ -3359,7 +3396,7 @@ int nvn_host_readable(uint64_t a, uint64_t n) {
 // Sparse virtual addresses alias physical pools, so guest ranges alone cannot
 // prove copy independence.
 int nvn_sparse_alias(uint64_t lo, uint64_t hi) {
-    if (hi <= lo) return 0;
+    if (hi <= lo || !atomic_load_explicit(&g_nvp_count, memory_order_acquire)) return 0;
     int r = 0; pthread_mutex_lock(&g_vp_mu);
     for (int k = 0; k < g_nvp && !r; k++) { const struct vpool *v = g_vp[k];
         uint64_t base = (uint64_t)(uintptr_t)v->base;
@@ -3672,7 +3709,7 @@ void dm_gfx_reset(void) {
         free(v); ms[k] = now_ns() - tk;
     }
     mtl_defer_batch(0);
-    pthread_mutex_lock(&g_dpool_mu); memset(g_tpb, 0, sizeof g_tpb); memset(g_spb, 0, sizeof g_spb); g_ntpb = g_nspb = g_tnext = g_snext = g_tend = g_send = 0; pthread_mutex_unlock(&g_dpool_mu);
+    pthread_mutex_lock(&g_dpool_mu); free(g_tpb.ranges); free(g_spb.ranges); g_tpb = (dpool_table){0}; g_spb = (dpool_table){0}; pthread_mutex_unlock(&g_dpool_mu);
     mtl_set_tex_pool_n(0); mtl_set_samp_pool_n(0);
     pthread_mutex_lock(&g_pk_mu); if (g_pk) { CFIndex n = CFDictionaryGetCount(g_pk); const void **vals = calloc((size_t)n + 1, sizeof *vals); CFDictionaryGetKeysAndValues(g_pk, NULL, vals); for (CFIndex i = 0; i < n; i++) free((void *)vals[i]); free(vals); CFDictionaryRemoveAllValues(g_pk); } pthread_mutex_unlock(&g_pk_mu);
     pthread_mutex_lock(&g_hostseg_mu); for (int i = 0; i < g_nhostseg; i++) free(g_hostseg[i].mem); g_nhostseg = 0; g_hostseg_bytes = 0; atomic_store(&g_hostseg_held, 0); pthread_mutex_unlock(&g_hostseg_mu);

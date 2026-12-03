@@ -321,12 +321,14 @@ static int g_nhw_sub, g_hw_cap;
 static uint32_t g_sbw_gen;   // bumped by every write this submission's shadows must respect
 static void drw_note(uint64_t lo, uint64_t n);
 static void vk_gpu_write(uint64_t dst, uint64_t n);   // n = 0: a write anywhere
+static void ubd_dirty(uint64_t lo, uint64_t hi);   // invalidate cached argument blocks whose bound UBOs overlap a GPU write
 static void sbw_note(uint64_t lo, uint64_t n, int src) {
     if (src == SBW_GPU) {
         rc_gpu_write(lo, n);
         g_sbw_gen++;
         drw_note(lo, n);
         vk_gpu_write(lo, n);
+        if (mtl_ub_snap_mode()) ubd_dirty(n ? lo : 0, n ? (n > UINT64_MAX - lo ? UINT64_MAX : lo + n) : UINT64_MAX);
     }
     if (!n) { if (src == SBW_GPU) g_sbw_over = 1; return; }
     uint64_t hi = lo + n;

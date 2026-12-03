@@ -16,9 +16,10 @@ static int fake_clonefile(const char *src, const char *dst, uint32_t flags);
 #undef clonefile
 ssize_t pwrite(int, const void *, size_t, off_t);
 static const uint64_t k_user1[2] = {DM_UID0, DM_UID1};
-static int g_clone_enotsup;                   // 1: clonefile fails with ENOTSUP, as on HFS+ and exFAT
+static int g_clone_enotsup, g_clone_err;      // g_clone_enotsup: clonefile fails as on HFS+ and exFAT (ENOTSUP); g_clone_err: injected clonefile errno
 static int fake_clonefile(const char *src, const char *dst, uint32_t flags) {
     if (g_clone_enotsup) { errno = ENOTSUP; return -1; }
+    if (g_clone_err) { errno = g_clone_err; return -1; }
     return clonefile(src, dst, flags);
 }
 
@@ -497,6 +498,55 @@ int main(void) {
         setenv("DM_SAVE", other, 1); g_nmnt = 0;
         CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL && h_fs_MountSave("save", k_user1) == RES_OK, "a lock goes with its killed process: this one mounts that save after it");
         setenv("DM_SAVE", save, 1);
+    }
+
+    printf("⑪ final save publication failure notifies the front end and stays retryable\n");
+    {   char s3[1100], w3[1200], f3[1200], wf3[1200], neu[1200], tgt[1200];
+        snprintf(s3, sizeof s3, "%s/pubfail", root); snprintf(w3, sizeof w3, "%s.work", s3);
+        snprintf(f3, sizeof f3, "%s/slot", s3); snprintf(wf3, sizeof wf3, "%s/slot", w3);
+        snprintf(neu, sizeof neu, "%s.new", s3); snprintf(tgt, sizeof tgt, "%s/pubtarget", root);
+        mkdir(s3, 0755); mkdir(tgt, 0755);
+        unsetenv("DM_TEST_FS_FAIL"); unsetenv("DM_TEST_FS_FAILAT");
+        setenv("DM_SAVE", s3, 1); g_nmnt = 0;
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK, "mount transactional save for final-publish test");
+        CHECK(h_fs_CreateFile("save:/slot", 0) == RES_OK && write_save("save:/slot", "base") == RES_OK && h_fs_Commit("save") == RES_OK, "commit initial base bytes");
+        // Single-mount Commit: final clone ENOSPC notifies once with ENOSPC, preserves committed bytes and clean work tree, and retry publishes without another alert.
+        CHECK(write_save("save:/slot", "edit1") == RES_OK, "write edit1 to working save");
+        int nf0 = g_nfail; g_lasterr = 0; g_clone_err = ENOSPC;
+        CHECK(h_fs_Commit("save") == RES_FAIL && g_nfail == nf0 + 1 && g_lasterr == ENOSPC,
+              "Commit returns failure and notifies once with ENOSPC on final clone failure (count=%d errno=%d)", g_nfail - nf0, g_lasterr);
+        CHECK(same(f3, "base") && same(wf3, "edit1") && access(neu, F_OK) != 0,
+              "Commit failure keeps previous committed bytes, preserves clean work save, and leaves no .new");
+        g_clone_err = 0;
+        CHECK(h_fs_Commit("save") == RES_OK && g_nfail == nf0 + 1 && same(f3, "edit1"),
+              "clearing fault and retrying Commit publishes edit1 without another alert");
+        // Stale .new cleanup failure (rm_tree refuses symlink to directory with ENOTDIR) also notifies with original errno and stays retryable.
+        CHECK(write_save("save:/slot", "edit3") == RES_OK && symlink(tgt, neu) == 0, "stage edit3 with unremovable stale .new symlink");
+        nf0 = g_nfail; g_lasterr = 0;
+        CHECK(h_fs_Commit("save") == RES_FAIL && g_nfail == nf0 + 1 && g_lasterr == ENOTDIR && same(f3, "edit1") && same(wf3, "edit3"),
+              "Commit notifies once with ENOTDIR when clearing stale .new fails and preserves committed/work saves");
+        CHECK(unlink(neu) == 0 && h_fs_Commit("save") == RES_OK && g_nfail == nf0 + 1 && same(f3, "edit3"),
+              "removing stale .new and retrying Commit publishes edit3 without another alert");
+        g_nmnt = 0;
+    }
+
+    printf("⑫ SD card mount creates nested folder and serves read/write\n");
+    {   char sd[1100], sdfile[1200], blocker[1100], got[64] = {0};
+        snprintf(sd, sizeof sd, "%s/nested/sdcard", root);
+        snprintf(sdfile, sizeof sdfile, "%s/mod.txt", sd);
+        snprintf(blocker, sizeof blocker, "%s/sd_blocker", root);
+        put(blocker, "not-a-dir");
+        g_nmnt = 0;
+        CHECK(h_fs_IsSdCardInserted() == 1, "IsSdCardInserted reports inserted");
+        setenv("DM_SDCARD", blocker, 1);
+        CHECK(h_fs_MountSd("sdmc") == RES_FAIL && g_nmnt == 0, "MountSdCard fails when DM_SDCARD is a regular file");
+        setenv("DM_SDCARD", sd, 1);
+        CHECK(h_fs_MountSd("sdmc") == RES_OK && g_nmnt == 1, "MountSdCard creates missing nested DM_SDCARD and mounts it");
+        CHECK(h_fs_CreateFile("sdmc:/mod.txt", 0) == RES_OK && write_save("sdmc:/mod.txt", "fast") == RES_OK, "write file on sdmc:");
+        CHECK(same(sdfile, "fast") && read_fs("sdmc:/mod.txt", got, sizeof got) && !strcmp(got, "fast"), "read file back from sdmc:");
+        CHECK(h_fs_MountSdDebug("sdmc2") == RES_OK && g_nmnt == 2, "MountSdCardForDebug mounts SD card");
+        unsetenv("DM_SDCARD");
+        g_nmnt = 0;
     }
 
     t_rmtree(root);

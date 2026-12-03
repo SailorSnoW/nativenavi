@@ -1,6 +1,7 @@
 // The present (swapchain texture to the CAMetalLayer), screenshots, texture dumps, presentation times and upscaling in the present.
 static id<MTLSamplerState> g_blit_samp;
 static uint64_t g_present_n;
+static uint64_t g_present_ser;   // serial of the texture present_now last showed (tests: which of a present's pictures the display link showed)
 // screenshot requests, checked at every present
 #define SHOTQ_MAX 8
 static struct { uint64_t frame; char path[1024]; } g_shotq[SHOTQ_MAX];
@@ -8,25 +9,36 @@ static int g_nshotq;
 static pthread_mutex_t g_shotq_mu = PTHREAD_MUTEX_INITIALIZER;
 static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4]);
 static int present_crop_rect(id<MTLTexture> src, const int crop[4], NSUInteger r[4]);
+static double g_present_shape[2];
 enum { PRESENT_FAILED, PRESENT_STANDARD, PRESENT_METALFX };
+static int present_offscreen_m4_ex(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, int use_fx, void (^done)(int));
 static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, void (^done)(int));
 static int present_offscreen_wait(id<MTLTexture> src, const int crop[4], id<MTLTexture> out);
-// The whole-window screenshot: the present thread draws the next frame into an offscreen texture of the view's size. Under g_shotq_mu.
-static void (^g_grab_cb)(CGImageRef img);
-void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
-static void grab_present(id<MTLTexture> src, const int crop[4], CGSize sz) {
-    pthread_mutex_lock(&g_shotq_mu);
-    void (^cb)(CGImageRef) = g_grab_cb;
-    g_grab_cb = nil;
-    pthread_mutex_unlock(&g_shotq_mu);
-    if (!cb) return;
-    size_t w = (size_t)sz.width, h = (size_t)sz.height, row = w * 4;
+// Native game picture size for a clean screenshot: the valid cropped rectangle from src, expanded along one axis when the game draws anamorphically
+// so the picture keeps its presented aspect without downscaling either axis or letterboxing into the backing texture's shape.
+static int present_capture_size(id<MTLTexture> src, const int crop[4], size_t *out_w, size_t *out_h) {
+    NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
+    double sw = g_present_shape[0], sh = g_present_shape[1];
+    size_t w = r[2], h = r[3];
+    if (sw > 0 && sh > 0) {
+        double want = sw / sh, have = (double)w / (double)h;
+        if (fabs(have / want - 1.0) >= 0.01) {
+            if (have < want) w = (size_t)llround((double)h * want);
+            else h = (size_t)llround((double)w / want);
+        }
+    }
+    if (!w || !h) return 0;
+    *out_w = w; *out_h = h;
+    return 1;
+}
+static void grab_present_into(id<MTLTexture> src, const int crop[4], size_t w, size_t h, int use_fx, void (^cb)(CGImageRef)) {
+    size_t row = w * 4;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
     id<MTLTexture> out = w && h ? [g_dev newTextureWithDescriptor:d] : nil;
     id<MTLBuffer> buf = out ? [g_dev newBufferWithLength:row * h options:MTLResourceStorageModeShared] : nil;
     if (!buf) {
-        MLOG("[RED] full-window screenshot: cannot create output (%zux%zu)", w, h);
+        MLOG("[RED] screenshot capture: cannot create output (%zux%zu)", w, h);
         cb(NULL);
         return;
     }
@@ -38,24 +50,71 @@ static void grab_present(id<MTLTexture> src, const int crop[4], CGSize sz) {
         [b copyFromTexture:out sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:buf destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * h];
         [b endEncoding];
         [cb2 addCompletedHandler:^(id<MTLCommandBuffer> c) {
-            (void)c;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx = CGBitmapContextCreate(buf.contents, w, h, 8, row, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-            CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+            CGImageRef img = NULL;
+            if (c.status == MTLCommandBufferStatusCompleted) {
+                CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                CGContextRef ctx = CGBitmapContextCreate(buf.contents, w, h, 8, row, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+                img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+                CGContextRelease(ctx);
+                CGColorSpaceRelease(cs);
+            }
             cb(img);
             CGImageRelease(img);
-            CGContextRelease(ctx);
-            CGColorSpaceRelease(cs);
         }];
         [cb2 commit];
     };
-    if (g_q4) { if (!present_offscreen_m4(src, crop, out, readback)) cb(NULL); }
+    if (g_q4) { if (!present_offscreen_m4_ex(src, crop, out, use_fx, readback)) cb(NULL); }
     else {
         id<MTLCommandBuffer> draw = q_cb();
         if (!present_encode(draw, src, out, crop)) { cb(NULL); return; }
         [draw addCompletedHandler:^(id<MTLCommandBuffer> c) { readback(c.status == MTLCommandBufferStatusCompleted); }];
         [draw commit];
     }
+}
+// The whole-window screenshot: the present thread draws the next frame into an offscreen texture of the view's size. Under g_shotq_mu.
+static void (^g_grab_cb)(CGImageRef img);
+void mtl_grab_next_present(void (^cb)(CGImageRef img)) { pthread_mutex_lock(&g_shotq_mu); g_grab_cb = [cb copy]; pthread_mutex_unlock(&g_shotq_mu); }
+static void grab_present(id<MTLTexture> src, const int crop[4], CGSize sz) {
+    pthread_mutex_lock(&g_shotq_mu);
+    void (^cb)(CGImageRef) = g_grab_cb;
+    g_grab_cb = nil;
+    pthread_mutex_unlock(&g_shotq_mu);
+    if (!cb) return;
+    grab_present_into(src, crop, (size_t)sz.width, (size_t)sz.height, 1, cb);
+}
+// Async clean screenshot of the next presented frame at the game's cropped presented size (dm.h dm_gfx_capture_next): skips MetalFX / screen scaling and, for SDR games,
+// skips the inverse tone map (BGRA8Unorm -> ROUTE_COPY); PQ HDR games decode to SDR (ROUTE_PQ_SDR). Every non-NULL callback runs once with a CGImageRef or NULL.
+static void (*g_cap_cb)(void *, void *); static void *g_cap_ctx; static uint64_t g_cap_id;
+static _Atomic int g_cap_pending;
+uint64_t dm_gfx_capture_next(void (*cb)(void *cgimage, void *ctx), void *ctx) {
+    pthread_mutex_lock(&g_shotq_mu);
+    void (*prev_cb)(void *, void *) = g_cap_cb; void *prev_ctx = g_cap_ctx;
+    uint64_t id = cb ? ++g_cap_id : 0;
+    g_cap_cb = cb; g_cap_ctx = cb ? ctx : NULL;
+    atomic_store_explicit(&g_cap_pending, cb != NULL, memory_order_release);
+    pthread_mutex_unlock(&g_shotq_mu);
+    if (prev_cb) prev_cb(NULL, prev_ctx);
+    return id;
+}
+void dm_gfx_capture_cancel(uint64_t id) {
+    pthread_mutex_lock(&g_shotq_mu);
+    void (*prev_cb)(void *, void *) = NULL; void *prev_ctx = NULL;
+    if (g_cap_cb && (!id || g_cap_id == id)) {
+        prev_cb = g_cap_cb; prev_ctx = g_cap_ctx; g_cap_cb = NULL; g_cap_ctx = NULL;
+        atomic_store_explicit(&g_cap_pending, 0, memory_order_release);
+    }
+    pthread_mutex_unlock(&g_shotq_mu);
+    if (prev_cb) prev_cb(NULL, prev_ctx);
+}
+static void grab_capture(id<MTLTexture> src, const int crop[4]) {
+    pthread_mutex_lock(&g_shotq_mu);
+    void (*cb)(void *, void *) = g_cap_cb; void *ctx = g_cap_ctx; g_cap_cb = NULL; g_cap_ctx = NULL;
+    atomic_store_explicit(&g_cap_pending, 0, memory_order_release);
+    pthread_mutex_unlock(&g_shotq_mu);
+    if (!cb) return;
+    size_t w = 0, h = 0;
+    if (!present_capture_size(src, crop, &w, &h)) { cb(NULL, ctx); return; }
+    grab_present_into(src, crop, w, h, 0, ^(CGImageRef img) { cb((void *)img, ctx); });
 }
 void dm_gfx_shot_at(long k, const char *path) {
     pthread_mutex_lock(&g_shotq_mu);
@@ -792,12 +851,14 @@ typedef struct { id<MTL4FXSpatialScaler> sc; id<MTLTexture> in, out; uint64_t ma
 static fx_state g_fx_present;   // only the present thread encodes or replaces the scaler
 static id<MTL4Compiler> g_fx_comp;
 static int g_fx_mode = -1;   // 1 = metalfx, 0 = off
+static int fg_on(void); static double fg_fixed_scale(void);
 static int fx_mode(void) {
     if (g_fx_mode >= 0) return g_fx_mode;
     const char *e = getenv("DM_PRESENT_UPSCALE"); int v = 0;
     if (e && (!strcmp(e, "metalfx") || !strcmp(e, "1"))) v = 1;
     else if (e && (!strcmp(e, "off") || !strcmp(e, "0"))) v = 0;
     else if (e && *e) MLOG("[RED] DM_PRESENT_UPSCALE=%s: metalfx or off; keeping %s", e, v ? "metalfx" : "off");
+    if (!v && fg_on() && fg_fixed_scale() > 0 && fg_fixed_scale() < 1.0) { v = 1; MLOG("present upscaling: metalfx, as frame generation scales its frames below shown size (DM_FRAMEGEN_SCALE)"); }
     if (v && !(g_q4 && [MTLFXSpatialScalerDescriptor supportsMetal4FX:g_dev])) {
         MLOG("present upscaling: this GPU has no Metal 4 MetalFX spatial scaler; the present scales bilinearly");
         v = 0;

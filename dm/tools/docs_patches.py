@@ -78,8 +78,6 @@ SWITCH_BINDING = [
      'why': 'as tex_flush_upload, for pools the CPU writes without a flush'}),
     ('tex_dyn_slots', '', {'what': "buffer-texture handles indexed through c2's tables", 'now': 'game', 'goal': 'host', 'purpose': 'shaders',
      'why': "right only where the handle comes from c2's tables: the translator could prove that per shader"}),
-    ('enc_thread', '', {'what': 'Metal encoding on its own thread on the Mac', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
-     'why': f'a setting the game was tested with: {DEFAULT_SOON}'}),
     ('replay_ahead', '', {'what': "a queue parked on the game's CPU event translated before the signal, its commits held until it", 'now': 'game', 'goal': 'host',
      'purpose': 'frame rate', 'why': f'a setting the game was tested with: {DEFAULT_SOON}'}),
     ('gpu_ts_hz', '', {'what': "raw timestamp reports at the counter rate the game converts them with", 'now': 'game', 'goal': 'game', 'purpose': 'runtime',

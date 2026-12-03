@@ -91,7 +91,7 @@ class PatchIndex(unittest.TestCase):
 
     def test_switches_cover_header_and_header_one(self):   # header() is a wrapper of header_one(), which reads the keys
         keys = {k for k, _, _ in docs_patches.switches(docs_patches.games())}
-        self.assertLessEqual({'enc_thread', 'replay_ahead', 'gpu_ts_hz', 'tex_flush_upload'}, keys)
+        self.assertLessEqual({'replay_ahead', 'gpu_ts_hz', 'tex_flush_upload'}, keys)
 
 
 class Length(unittest.TestCase):

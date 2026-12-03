@@ -66,7 +66,7 @@ typedef struct {
     double debt;              // vsyncs the game is behind
     int late_run, fit_run, trial;   // trial: frames left of a trial at k − 1 (0 = none)
     int sgrace;               // grace frames left after a stall
-    int probe, grace;         // probe 1: the trial is a probe; 2: it held, its run at its hold not over yet
+    int probe, grace, pk;     // probe 1: the trial is a probe; 2: it held, its run at its hold not over yet; pk: hold the active probe started from (clamps failed probe step-up)
     int ramp;                 // set by the caller: renew the grace (FSTEP_RAMP)
     double pa, pb; int plate, ptotal;   // the grace window's half costs and late frames; grace frames taken in all
     double hold, since;       // hold: vsyncs a trial waits after a step up
@@ -102,6 +102,36 @@ static inline uint64_t nvn_fstep_drain_cut(uint64_t span, uint64_t hold, uint64_
     return span - cut;
 }
 
+// Snapshot screen-lateness judge (hle_nvn.c fstep_tick, with present snapshots): on-screen intervals are read 8 presents back (pn = presents - 8). A hold change at present P
+// takes effect on present P itself (g_hold_ring[P]), while frame P was produced under the previous hold and interval pn == P (P − 1 → P) straddles the change (showing frame
+// P − 1 until frame P lands). The first on-screen interval belonging wholly to the new hold is P → P + 1 (pn == P + 1). Pre-step and straddling intervals (pn <= k_at) count
+// as on time (1) so late frames from the old hold cannot immediately cascade the new hold up again (e.g. 2 → 3 within 3 presents); slow_bits still catches sustained
+// lateness at the new hold once 12 of the last 16 frames start late.
+typedef struct {
+    uint64_t k_at;            // present number P at which the current hold took effect (0 = unset)
+    uint16_t slow_bits;       // bitmask of the last 16 frames that started late against the current hold
+    int k;                    // the hold slow_bits and k_at belong to
+} nvn_fstep_screen;
+
+static inline void nvn_fstep_screen_note_hold(nvn_fstep_screen *sc, int k, uint64_t present) {
+    if (k == sc->k) return;
+    sc->k_at = present;
+    sc->k = k;
+    sc->slow_bits = 0;
+}
+
+// Verdict for nvn_fstep.screen (0 = no reading, 1 = on time, 2 = late) from the on-screen interval of present pn (presented times a = t(pn), b = t(pn − 1), expected duration
+// expect_ms) and whether the current frame started late against the current hold (shown_late).
+static inline int nvn_fstep_screen_verdict(nvn_fstep_screen *sc, uint64_t pn, double a, double b, double expect_ms, int shown_late) {
+    int scr = 0;
+    if (sc->k_at && pn <= sc->k_at) scr = 1;
+    else if (a < 0) scr = 2;
+    else if (a > 0 && b > 0) scr = (a - b) * 1e3 > 1.25 * expect_ms ? 2 : 1;
+    sc->slow_bits = (uint16_t)((sc->slow_bits << 1) | (shown_late != 0));
+    if (__builtin_popcount(sc->slow_bits) >= 12) scr = 2;
+    return scr;
+}
+
 static inline int nvn_fstep_same(const nvn_fstep *s) { return s->cref > 0 && s->cn >= FSTEP_RUN && s->ccur <= FSTEP_SAME * s->cref; }
 static inline int nvn_fstep_unpaced(const nvn_fstep *s) { return s->urun >= FSTEP_RUN; }
 
@@ -130,7 +160,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
     if (fixed > 0) {   // the game's own step: nothing to pay back
         s->k = s->step = fixed < FSTEP_MAX ? fixed : FSTEP_MAX;
         s->debt = 0;
-        s->late_run = s->ilate_run = s->fit_run = s->trial = s->probe = s->grace = s->sgrace = s->tpend = 0;
+        s->late_run = s->ilate_run = s->fit_run = s->trial = s->probe = s->grace = s->pk = s->sgrace = s->tpend = 0;
         s->run = 0;
         s->kmin = FSTEP_MAX + 1;
         return s->step;
@@ -186,6 +216,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
     }
     int cap_probe = kmin < s->kmin && s->kmin <= FSTEP_MAX && s->k > kmin;
     if (cap_probe) {   // the cap rose: a probe at once, its grace covering clocks still set for the longer hold
+        s->pk = s->k;
         s->k = kmin;
         s->probes++;
         s->trial = FSTEP_RUN;
@@ -195,8 +226,8 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         s->fit_run = s->late_run = s->ilate_run = 0;
         s->pa = s->pb = 0;
         s->plate = s->ptotal = 0;
-    } else if (kmin < s->kmin || s->k < kmin) s->k = kmin;
-    if (s->k > kmax) s->k = kmax;
+    } else if (kmin < s->kmin || s->k < kmin) { s->k = kmin; s->pk = 0; }
+    if (s->k > kmax) { s->k = kmax; s->pk = 0; }
     s->kmin = kmin;
     int idle = gpu_on && gpu < FSTEP_GPU_IDLE;   // nothing drawn: lateness is load work, not the scene
     int late = scr ? scr == 2 : shown > held + FSTEP_LATE + s->shown_slack || cost > held + FSTEP_LATE, grace = s->grace > 0;
@@ -259,6 +290,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         if (s->last_cost[2] < c3) c3 = s->last_cost[2];
         int want = (int)ceil(c3 - 0.05);
         if (want < s->k + 1) want = s->k + 1;
+        if (s->probe == 1 && s->pk > 0 && s->pk >= s->k + 1 && want > s->pk) want = s->pk;   // a failed probe returns at most to the hold it started from: a cold GPU or brief spike must not jump 2 → 1 → 3
         if (want > kmax) want = kmax;
         if (s->trial || s->tpend || (s->probe == 2 && s->since < hold_max)) {
             s->failed++;
@@ -280,11 +312,12 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         s->ups++;
         s->late_run = s->ilate_run = s->fit_run = s->urun = 0;
         s->since = 0;
-        s->probe = s->uprobe = 0;
+        s->probe = s->uprobe = s->pk = 0;
         s->tpend = 0;
     } else if (s->trial && !grace && !sgrace && !--s->trial) {   // a held trial is judged by how long its run lasts
         if (s->probe) {
             s->probe = 2;
+            s->pk = 0;
             s->since = 0;
         } else {
             s->tpend = 1;
@@ -307,6 +340,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
         int to = fast || backoff ? kmin : between && s->since >= s->uhold ? gto : slow == FSTEP_SLOW_RETRY && !between && s->since >= s->rhold ? kmin : 0;
         if (to) {
             s->uprobe = to > kmin ? 2 : fast ? 0 : backoff ? 1 : 3;
+            s->pk = s->k;
             s->k = to;
             s->downs++;
             s->probes++;

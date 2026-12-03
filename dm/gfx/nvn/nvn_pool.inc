@@ -20,6 +20,7 @@ static NSDictionary<NSString *, NSString *> *g_cb_ext;   // shader key → "reg:
 static os_unfair_lock g_c1_lock = OS_UNFAIR_LOCK_INIT;
 
 // DM_UDC_SELFTEST=1 (diagnostic): DontCare load / store without drawing, checked pixel by pixel
+static void pool_fallback_init(void);
 static void udc_selftest(void) {
     if (!getenv("DM_UDC_SELFTEST")) return;
     id<MTLCommandQueue> q = [g_dev newCommandQueue];
@@ -139,6 +140,7 @@ static void mtl_init_once(void) {
     if (!g_nvn_deswz_gpu) MLOG("[RED] GPU deswizzle init failed; swizzled textures fall back to the CPU");
     MLOG("Metal device %s", g_dev.name.UTF8String);
     udc_selftest();
+    pool_fallback_init();
 }
 
 void mtl_init(void) {
@@ -541,6 +543,14 @@ static int pool_peek(uint64_t addr) {
 int mtl_addr_known(uint64_t addr, uint64_t len) {
     pthread_mutex_lock(&g_mu);
     int b = big_of(addr), ok = b >= 0 ? addr + len <= g_big[b].hi : pool_find(addr, len) >= 0;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
+int mtl_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi) {   // The guest range [lo, hi) of the pool holding addr, from any thread, making no buffer or chunk
+    pthread_mutex_lock(&g_mu);
+    int ok = 0;
+    if (g_nbig) { int b = big_of(addr); if (b >= 0) { *lo = g_big[b].lo; *hi = g_big[b].hi; ok = 1; } }
+    if (!ok) { int i = pool_held(addr, 1); if (i >= 0) { *lo = g_pools[i].lo; *hi = g_pools[i].hi; ok = 1; } }
     pthread_mutex_unlock(&g_mu);
     return ok;
 }

@@ -391,10 +391,12 @@ static void gws_drop_pool(const pool_t *p) {
     g_ngws -= j - i;
     pthread_mutex_unlock(&g_gws_mu);
 }
+// Block-compressed textures rendered through a shadow (bcrt_attach) cannot carry MTLTextureUsageRenderTarget in Metal and carry g_bcrt_gpu_key instead.
+static char g_bcrt_gpu_key;
 int mtl_tex_gpu_owned(uint64_t serial) {
     __unsafe_unretained id o = tex_get(serial);
     if (!obj_is_tex(o)) return 0;
-    return (((id<MTLTexture>)o).usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) != 0;
+    return (((id<MTLTexture>)o).usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) != 0 || objc_getAssociatedObject(o, &g_bcrt_gpu_key) != nil;
 }
 void mtl_tex_cpu_written(const tex_t *t) {
     uint64_t serial = t->serial;
@@ -560,18 +562,19 @@ static int tex_storage_readable(const tex_t *t) {
            && !(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
 }
 // in_storage (may be NULL): set off the submit thread when making the host texture would take an upload; nil is returned and the caller reads the storage
-static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, id<MTLTexture> __strong *owned);
+static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<MTLTexture> __strong *owned);
 // Present and ReadTexels can outlast a replay fence: a strong reference, taken inside the resolver before its local owners go away
 static id<MTLTexture> tex_mtl_(const tex_t *ct, int *in_storage) {
     id<MTLTexture> owned = nil;
-    tex_mtl_resolve(ct, in_storage, &owned);
+    tex_mtl_resolve(ct, in_storage, 0, &owned);
     return owned;
 }
 static int bcp_up_fill(const tex_t *t, id<MTLTexture> mt);
 static void bcp_up_follow(const tex_t *t, id<MTLTexture> mt);
+static int bcp_find(const tex_t *t, tex_t *o);
 static id<MTLTexture> tex_mtl(const tex_t *ct) { AP_B; id<MTLTexture> r = tex_mtl_(ct, NULL); AP_E(4); return r; }
 // a serial or package holds the result until the submission fence (nvn_owner.h)
-static void *tex_mtl_replay_ref(const tex_t *ct) { AP_B; void *r = tex_mtl_resolve(ct, NULL, NULL); AP_E(4); return r; }
+static void *tex_mtl_replay_ref(const tex_t *ct) { AP_B; void *r = tex_mtl_resolve(ct, NULL, 0, NULL); AP_E(4); return r; }
 #define tex_mtl_replay(ct) ((__bridge id<MTLTexture>)tex_mtl_replay_ref(ct))
 static inline void *tex_mtl_result(id<MTLTexture> texture, id<MTLTexture> __strong *owned) {
     if (owned) *owned = texture;
@@ -876,7 +879,7 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
     if (!mt) RED_ONCE(39, "cannot create buffer texture: %u elements format %#x", t->d.width, t->d.format);
     return mt;
 }
-static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, id<MTLTexture> __strong *owned) {
+static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<MTLTexture> __strong *owned) {
     tex_t *t = (tex_t *)ct;
     if (!t || !t->serial) return NULL;
     if (on_sub_thread()) cpu_unc_drop();
@@ -1154,6 +1157,12 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, id<MTLTexture> __
             if (!g_pool_walk) tu_stamp(v, 0);
             return tex_mtl_result(v, owned);
         }
+    }
+    // A finalized (retired) descriptor whose storage in the sharing table is now held under another description (not an exact match, mip prefix, sRGB twin, or compressed-alias pair)
+    // must not allocate a fresh zeroed Metal texture or evict the live replacement via alias_take_over.
+    if (retired && !own_tex_live(t->serial) && own_alias_overlaps(&ak)) {
+        tex_t pair;
+        if (!bcp_find(t, &pair)) return NULL;
     }
     // Unresolved and read off the submit thread: its storage holds its content. Made here, its first use on the submit thread (tex_cpu_content) would never come.
     if (off && in_storage && tex_storage_readable(t)) { *in_storage = 1; return NULL; }

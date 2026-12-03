@@ -159,8 +159,8 @@ enum { SUB_FLIGHT_MAX = ALLOC_MAX * ALLOC_SHARE };
 static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX];   // a finished allocator is reused, else a new one (wait only at the cap)
 static int g_alloc_n, g_alloc_cur;
 static id<MTL4CommandAllocator> g_up_alloc4[3];
-static id<MTL4CommandAllocator> g_present_alloc4[3];
-static id<MTL4CommandBuffer> g_present_cb[3];
+static id<MTL4CommandAllocator> g_present_alloc4[6];
+static id<MTL4CommandBuffer> g_present_cb[6];
 static id<MTL4ArgumentTable> g_vt, g_ft, g_ct, g_up_ct, g_ot;   // g_ot: a task / mesh draw's object stage
 static int g_vbuf_cache = 1;
 static uint64_t g_vt_addr[31];
@@ -171,11 +171,11 @@ static unsigned g_vbuf_dirty = 0xffffu;   // vertex streams whose table slot (VB
 static uint64_t g_vbuf_resolve, g_vbuf_reuse, g_vbuf_set, g_vbuf_skip, g_vbuf_copies, g_vbuf_copy_bytes;
 static id<MTL4ArgumentTable> g_present_args;
 enum { PRESENT_UNIFORMS = 12 };   // floats of the present pass's constants (present.metal Crop, present_uniforms)
-static id<MTLBuffer> g_present_uv[3];
-static uint64_t g_present_alloc_fence[3];
+static id<MTLBuffer> g_present_uv[6];
+static uint64_t g_present_alloc_fence[6];
 // Under g_pq_mu: per present allocator, the newest ticket its feedback reported done; reset only once it reaches the ticket that last used it. Not g_pq_done, which runs
 // ahead (a reset under an unrun present reads back black: t_present_alloc)
-static uint64_t g_present_alloc_done[3];
+static uint64_t g_present_alloc_done[6];
 static pthread_mutex_t g_pq_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_pq_cv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t g_link_cv = PTHREAD_COND_INITIALIZER;
@@ -439,8 +439,12 @@ static void cb_end(id cb, id<MTLResidencySet> also) {
 // nothing else calls commandBuffer on g_q (the same test)
 static id<MTLCommandBuffer> cl_cb(void) { id<MTLCommandBuffer> cb = [g_q commandBuffer]; res_name(cb, nil); return cb; }
 static NSHashTable *g_res_objects;
-static _Atomic unsigned g_image_heap_n, g_big_n, g_pair_n;   // g_big_n: large pools in overlapping chunks (BIG_MIN); g_pair_n: storage pairs
-static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n || g_pair_n ? MTL4VisibilityOptionResourceAlias : 0); }
+static _Atomic unsigned g_image_heap_n, g_big_n, g_pair_n, g_sparse_n;   // g_big_n: large pools in overlapping chunks (BIG_MIN); g_pair_n: storage pairs; g_sparse_n: sparse virtual pools whose runs alias physical pools
+static inline MTL4VisibilityOptions resource_vis(void) { return MTL4VisibilityOptionDevice | (g_image_heap_n || g_big_n || g_pair_n || g_sparse_n ? MTL4VisibilityOptionResourceAlias : 0); }
+void mtl_sparse_alias_delta(int delta) {
+    if (delta > 0) atomic_fetch_add(&g_sparse_n, (unsigned)delta);
+    else if (delta < 0) atomic_fetch_sub(&g_sparse_n, (unsigned)(-delta));
+}
 // residency churn by call site (file:line) for the power line
 enum { RS_SITES = 16 };
 static struct { const char *file; int line; uint64_t n, bytes; } g_rs_site[RS_SITES];

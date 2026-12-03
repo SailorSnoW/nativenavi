@@ -402,7 +402,7 @@ int main(void) {
       win_t w = {.interval = 1}; _Alignas(8) uint8_t state[64] = {0}; float cap = 60; memcpy(state, &cap, 4);
       // the game's stub adds the step to the count at +0x30 (nvn_fheld_judged)
       void (^game_frame)(uint8_t *) = ^(uint8_t *st) { uint64_t c; uint32_t k; memcpy(&c, st + 0x30, 8); memcpy(&k, st + 0x20, 4); c += k ? k : 1; memcpy(st + 0x30, &c, 8); };
-      dm_fps_state = state; g_fs = (nvn_fstep){0}; g_fg = (nvn_fgpu){0}; atomic_store(&g_fs_k, 0);
+      dm_fps_state = state; g_fs = (nvn_fstep){0}; g_fg = (nvn_fgpu){0}; g_fscr = (nvn_fstep_screen){0}; atomic_store(&g_fs_k, 0);
       const uint64_t vs = 16666667ull; uint64_t t = 1000000000ull;
       atomic_store(&g_test_focus_in, t - 5000000ull); dm_fstep_settle();
       g_fs_start = t; g_fs_focus_at = dm_focus_in_since(); g_fs_settle_at = atomic_load(&g_fs_settle_seq);

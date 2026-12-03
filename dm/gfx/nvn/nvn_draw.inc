@@ -642,7 +642,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     if (__builtin_expect(passdump(), 0)) draw_passdump(pr, dw, di, prim, g_ed.sc, tw, th);
     g_kd_force = 0;
     udc_note_draw(pr, raster_mask);
-    if (__builtin_expect(g_pass_swrite || !pr || pr->c_sw != 1, 0)) swrite_note(pr);   // c_sw 1: the program writes nothing
+    if (__builtin_expect(pr && pr->c_sw != 1, 0)) swrite_note(pr);   // c_sw 1: the program writes nothing
     if (__builtin_expect(!g_pass_late_res, 0)) order_note(pr);
     if (g_fsp_pass) { fsp_encode(en, mp, dw, di); if (g_fsm_na) fsm_run(en); rp_end(); return; }
     if (g_mtk.on) { if (!mtk_encode(en)) draw_again(dw, di); return; }
