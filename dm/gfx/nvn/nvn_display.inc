@@ -862,16 +862,20 @@ static uint64_t snap_take(id<MTLTexture> src, double period, const int crop[4], 
             if (!g_snap_alloc[i] || !g_snap_cb[i]) MDIE("present snapshots: no command allocator / buffer");
         }
     }
-    NSUInteger tw = src.width, th = src.height, cr[4];
-    int fgc = fg_on() && present_crop_rect(src, crop, cr);
+    // Scan-out and present_encode_m4 read an sRGB swapchain's stored bytes undecoded (present_raw_src): the snapshot keeps those bytes in a compute-writable format
+    // (RGBA8Unorm / BGRA8Unorm), so frame generation and every present route see the encoding the real frame has.
+    id<MTLTexture> raw = present_raw_src(src);
+    MTLPixelFormat dst_pf = raw.pixelFormat;
+    NSUInteger tw = raw.width, th = raw.height, cr[4];
+    int fgc = fg_on() && present_crop_rect(raw, crop, cr);
     int scaled = fgc && fg_shown_size(cr[2], cr[3], &tw, &th);
-    int sub = fgc && !scaled && (cr[0] || cr[1] || cr[2] != src.width || cr[3] != src.height);
-    if (!scaled) { tw = sub ? cr[2] : src.width; th = sub ? cr[3] : src.height; }
+    int sub = fgc && !scaled && (cr[0] || cr[1] || cr[2] != raw.width || cr[3] != raw.height);
+    if (!scaled) { tw = sub ? cr[2] : raw.width; th = sub ? cr[3] : raw.height; }
     if (whole) *whole = scaled || sub;
     id<MTLTexture> dst = g_snap[k].tex;
     MTLTextureUsage want_u = MTLTextureUsageShaderRead | (fg_on() ? MTLTextureUsageRenderTarget : 0);
-    if (!dst || dst.width != tw || dst.height != th || dst.pixelFormat != src.pixelFormat || (dst.usage & want_u) != want_u) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:src.pixelFormat width:tw height:th mipmapped:NO];
+    if (!dst || dst.width != tw || dst.height != th || dst.pixelFormat != dst_pf || (dst.usage & want_u) != want_u) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:dst_pf width:tw height:th mipmapped:NO];
         d.storageMode = MTLStorageModePrivate; d.usage = want_u;
         // resident until the slot's next use: its last present was committed, not necessarily run
         g_snap[k].old = dst;
@@ -880,18 +884,19 @@ static uint64_t snap_take(id<MTLTexture> src, double period, const int crop[4], 
         [g_snap_res addAllocation:dst]; [g_snap_res commit]; atomic_fetch_add_explicit(&g_snap_bytes, dst.allocatedSize, memory_order_relaxed);
         if (!g_snap[k].serial) { static _Atomic uint64_t n; g_snap[k].serial = (1ull << 61) + atomic_fetch_add(&n, 1) + 1; }
         serial_put(g_snap[k].serial, dst); g_snap[k].tex = dst;
-        MLOG("present snapshots: ring slot %d %lux%lu format %lu%s", k, (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat,
+        MLOG("present snapshots: ring slot %d %lux%lu format %lu%s%s", k, (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat,
+             dst_pf != src.pixelFormat ? " (raw bytes of sRGB)" : "",
              scaled ? " (the crop at the size it is shown at: frame generation)" : sub ? " (the crop alone: frame generation)" : "");
     }
     [g_snap_alloc[k] reset];
     id<MTL4CommandBuffer> cb = g_snap_cb[k];
     [cb beginCommandBufferWithAllocator:g_snap_alloc[k]];
     if (scaled) {
-        if (!fg_scale(cb, k, src, dst, cr)) { cb_end(cb, nil); return 0; }
+        if (!fg_scale(cb, k, raw, dst, cr)) { cb_end(cb, nil); return 0; }
     } else {
         id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
         [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:resource_vis()];   // after the frame's work and the slot's last blit to the screen
-        [ce copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(sub ? cr[0] : 0, sub ? cr[1] : 0, 0) sourceSize:MTLSizeMake(tw, th, 1) toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [ce copyFromTexture:raw sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(sub ? cr[0] : 0, sub ? cr[1] : 0, 0) sourceSize:MTLSizeMake(tw, th, 1) toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
         [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:resource_vis()];   // the game's next writes to its texture come after the copy
         [ce endEncoding];
     }
