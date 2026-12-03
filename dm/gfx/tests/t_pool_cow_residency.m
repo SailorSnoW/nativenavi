@@ -154,7 +154,8 @@ int main(void) { @autoreleasepool {
     rt20 = nil;
     mtl_sub_begin();
     CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "drain submission completed");
-    defer_drain(); res_commit();
+    // the submission's completion handler drains on kick_q and may hold rt20's entry: wait for it
+    defer_settle(); res_commit();
     CHECK(!weak_rt20 || !in_res_objects(weak_rt20), "retired placed texture t20 has left residency");
     (void)rt20_heap;
 
