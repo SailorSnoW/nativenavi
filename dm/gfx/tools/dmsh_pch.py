@@ -2,6 +2,7 @@
 # A precompiled header of the Metal texture class instantiations translated shaders use, most of a compile's front end. It declares no name and the output is
 # byte-identical (checked on every kind in make()), so it is outside the compile records and the chain version. DMSH_PCH=0 compiles without it.
 import atexit, os, shutil, subprocess, sys, tempfile, threading
+from typing import Any
 
 SAMPLED = ('texture2d', 'texture2d_array', 'texture3d', 'texturecube', 'texturecube_array', 'depth2d', 'depth2d_array', 'depthcube', 'depthcube_array')
 WRITTEN = ('texture2d', 'texture2d_array', 'texture3d')
@@ -27,7 +28,7 @@ if hasattr(os, 'register_at_fork'):
     os.register_at_fork(after_in_child=_reset_spawn_lock)
 
 
-def spawn_run(args, *, input=None, capture_output=False, timeout=None, check=False, **kwargs):
+def spawn_run(args, *, input=None, capture_output=False, timeout=None, check=False, **kwargs) -> subprocess.CompletedProcess[Any]:
     """Run a child process with posix_spawn on macOS (close_fds=False) without leaking pipes across threads.
     CPython falls back to fork_exec on macOS whenever close_fds=True (_HAVE_POSIX_SPAWN_CLOSEFROM is False).
     Because macOS lacks pipe2(), os.pipe() creates fds briefly before setting FD_CLOEXEC; holding _spawn_lock
