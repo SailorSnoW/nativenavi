@@ -178,6 +178,8 @@ void dm_gfx_quit_begin(void);   // stops the prewarm and starts the archive writ
 enum { DM_QUIT_ARCH_MS = 10000 };   // the archive write at a controlled exit; 900 bases took up to 4 s
 void dm_gfx_enter(void);   // the gate dm_gfx_suspend closes
 void dm_gfx_shot_at(long k, const char *path);   // k frames after the current one
+uint64_t dm_gfx_capture_next(void (*cb)(void *cgimage, void *ctx), void *ctx);   // async screenshot of the next presented frame at the game's cropped presented size; cb runs once with a CGImageRef or NULL
+void dm_gfx_capture_cancel(uint64_t id);         // cancel a pending dm_gfx_capture_next request (0 = any); invokes its callback with NULL if not yet consumed
 void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg);   // then(arg) replaces the last _exit(0) (oe::ExecuteProgram's execve)
 void dm_host_shutdown(const char *why);   // stops threads, audio and the prewarm, drains graphics, writes the archive, _exit(0)
 // The game's reset (Home > close > start again) inside this process; any thread, one at a time

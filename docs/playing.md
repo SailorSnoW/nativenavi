@@ -41,6 +41,10 @@ Joy-Con 2 and the Pro Controller 2 do not appear in macOS's Bluetooth settings: 
 
 Game vibration plays on a connected controller that has it. Controllers with separate left/right haptic outputs keep those effects separate. The settings window's **Game rumble**, **Rumble strength** and **Rumble cutoff** control it ([Controls](settings.md#controls)). It approximates the Switch's effects: Apple's haptics cannot reproduce the Switch's exact waveforms.
 
+## Screenshots
+
+To take a screenshot, press **Capture** (**Share** on an Xbox or PlayStation controller, including Switch 2 controllers over Bluetooth) or ⌘⇧S (**Window › Take Screenshot**). It saves the next presented frame at the game's cropped picture resolution, before window scaling and properly tone-mapped when HDR output is on, in `~/Pictures/NativeNavi/<title ID>/` (overridable with `DM_ALBUM_DIR`; **Window › Show Screenshots** opens the folder).
+
 ## Motion (gyro)
 
 A controller that supplies gyro data through Apple's controller support (a DualSense, a DualShock 4 over USB) drives the game's motion controls. Where the motion data macOS gives for a pad is empty (a Switch Pro Controller, a DualShock 4 over Bluetooth, an 8BitDo Ultimate 2 Wireless over Bluetooth with firmware 1.03 or later), the host reads the sensor from the controller's own reports instead (`DM_MOTION_HID=0` in `env.txt` turns that off). Joy-Con 2 and Pro Controller 2 gyro come over Bluetooth LE ([Switch 2 controllers](#switch-2-controllers)).

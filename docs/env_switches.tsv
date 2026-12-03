@@ -1,5 +1,6 @@
 name	class	meaning
 DM_AB	diagnostic	`=<frames>` splits the run into phases of that many frames and alternates every switch set to `ab` (on in the odd phases); logs an `[ab]` line per phase with GPU and frame time and attachment traffic
+DM_ALBUM_DIR	path	Folder where in-game screenshots (Capture / ⌘⇧S) are saved as PNG files; default `~/Pictures/NativeNavi/<title ID>/` (`front_mac.m`)
 DM_ALIAS_SIZE	diagnostic	`=<bytes>` gives the guest an alias region of that size (at least 256 MB, whole host pages; the heap and stacks stay as they are) instead of the default, the larger of the Switch's 64 GB and the profile's `mem_alias`: the profile's value keeps the heap and stacks at lower addresses (`hle_svc.c`)
 DM_ALIAS_WINDOWS	diagnostic	`=<MB>` logs every 30 s how much of each window of that size in the alias region is mapped (windows aligned to their size in absolute addresses)
 DM_ALLOW_OTHER_METAL	switch	`1` lets `own_compilers.py` build the shader libraries with a Metal compiler other than the one in `dmsh_chain.lock` (it stops otherwise, GitHub issue #242); the packing script sets it for `--allow-other-metal`

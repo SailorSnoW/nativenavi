@@ -41,8 +41,8 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
     m4_end(en);
     return up ? PRESENT_METALFX : PRESENT_STANDARD;
 }
-// out: private, render target. Resources stay resident and retained until GPU completion.
-static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, void (^done)(int)) {
+// out: private, render target. MetalFX optional (use_fx). Resources stay resident and retained until GPU completion.
+static int present_offscreen_m4_ex(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, int use_fx, void (^done)(int)) {
     id<MTL4CommandAllocator> al = [g_dev newCommandAllocator];
     id<MTL4CommandBuffer> cb = [g_dev newCommandBuffer];
     id<MTLBuffer> uvb = [g_dev newBufferWithLength:sizeof(float) * PRESENT_UNIFORMS options:MTLResourceStorageModeShared];
@@ -51,7 +51,7 @@ static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTex
     fx_state fx = {0};
     res_add(out); res_add(uvb); res_commit();
     [cb beginCommandBufferWithAllocator:al];
-    int kind = present_encode_m4(cb, raw, out, crop, uvb, &fx);
+    int kind = present_encode_m4(cb, raw, out, crop, uvb, use_fx ? &fx : NULL);
     cb_end(cb, nil);
     if (!kind) { res_remove(out); res_remove(uvb); res_remove(fx.in); res_remove(fx.out); return 0; }
     MTL4CommitOptions *options = [MTL4CommitOptions new];
@@ -63,6 +63,9 @@ static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTex
     }];
     [g_q4 commit:&cb count:1 options:options];
     return 1;
+}
+static int present_offscreen_m4(id<MTLTexture> src, const int crop[4], id<MTLTexture> out, void (^done)(int)) {
+    return present_offscreen_m4_ex(src, crop, out, 1, done);
 }
 // a timeout leaves cleanup with the GPU completion handler
 static int present_offscreen_wait(id<MTLTexture> src, const int crop[4], id<MTLTexture> out) {
@@ -168,6 +171,7 @@ static int present_now(const tex_t *t, double period, uint64_t ticket, const int
     hdr_layer_update(src.pixelFormat);
     present_pipeline(layer.pixelFormat, present_route(src.pixelFormat, layer.pixelFormat));   // the first frame compiles the pipeline before it takes the drawable
     if (g_grab_cb) grab_present(src, crop, layer.drawableSize);   // a peek without the lock; grab_present locks
+    if (atomic_load_explicit(&g_cap_pending, memory_order_acquire)) grab_capture(src, crop);   // Clean native-resolution screenshot (dm_gfx_capture_next)
     uint64_t dt0 = now_ns();
     id<CAMetalDrawable> dr = supplied ? supplied : [layer nextDrawable];
     if (!supplied) g_drawable_ns += now_ns() - dt0;
