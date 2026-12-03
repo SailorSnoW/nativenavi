@@ -3,6 +3,7 @@ again without it when it fails, so what a failure reports is the plain compile's
 compile to byte-identical output with and without it, in the flags of the real builds; a shader with an error raises as a plain compile does. The source goes on standard input, so a
 library does not depend on its file's name. No game files."""
 import ast
+import concurrent.futures as cf
 import os
 from pathlib import Path
 import shutil
@@ -50,26 +51,26 @@ class Choice(Tmp):
         return subprocess.CompletedProcess([], code, b'', err)
 
     def test_a_good_header_is_used_and_the_compile_runs_once(self):
-        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)) as make, mock.patch.object(subprocess, 'run', return_value=self.result()) as run:
+        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)) as make, mock.patch.object(dmsh_pch, 'spawn_run', return_value=self.result()) as run:
             dmsh_pch.compile(['metal', '-c'], 'a.metal', 'a.air'); dmsh_pch.compile(['metal', '-c'], 'b.metal', 'b.air')
         make.assert_called_once()   # one header per convention
         self.assertEqual([c.args[0] for c in run.call_args_list], [['metal', '-c', '-include-pch', '/p.pch', '-x', 'metal', '-', '-o', n + '.air'] for n in 'ab'])
 
     def test_a_failure_with_the_header_runs_the_plain_compile(self):
-        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)), mock.patch.object(subprocess, 'run', side_effect=[self.result(1), self.result()]) as run:
+        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)), mock.patch.object(dmsh_pch, 'spawn_run', side_effect=[self.result(1), self.result()]) as run:
             dmsh_pch.compile(['metal', '-c'], 'a.metal', 'a.air')
         self.assertEqual(run.call_args_list[1].args[0], ['metal', '-c', '-x', 'metal', '-', '-o', 'a.air'])
         self.assertTrue(run.call_args_list[1].kwargs.get('check'))
 
     def test_a_header_that_cannot_be_used_is_said_once_and_compiles_stay_plain(self):
-        with mock.patch.object(dmsh_pch, 'make', return_value=(None, 'a test shader compiled with it differs')) as make, mock.patch.object(subprocess, 'run', return_value=self.result()) as run, mock.patch('builtins.print') as say:
+        with mock.patch.object(dmsh_pch, 'make', return_value=(None, 'a test shader compiled with it differs')) as make, mock.patch.object(dmsh_pch, 'spawn_run', return_value=self.result()) as run, mock.patch('builtins.print') as say:
             dmsh_pch.compile(['metal', '-c'], 'a.metal', 'a.air'); dmsh_pch.compile(['metal', '-c'], 'b.metal', 'b.air')
         make.assert_called_once(); say.assert_called_once()
         self.assertIn('differs', say.call_args.args[0])
         self.assertTrue(all('-include-pch' not in c.args[0] for c in run.call_args_list))
 
     def test_dmsh_pch_0_turns_it_off(self):
-        with mock.patch.dict(os.environ, {'DMSH_PCH': '0'}), mock.patch.object(dmsh_pch, 'make') as make, mock.patch.object(subprocess, 'run', return_value=self.result()) as run:
+        with mock.patch.dict(os.environ, {'DMSH_PCH': '0'}), mock.patch.object(dmsh_pch, 'make') as make, mock.patch.object(dmsh_pch, 'spawn_run', return_value=self.result()) as run:
             dmsh_pch.compile(['metal', '-c'], 'a.metal', 'a.air')
         make.assert_not_called()
         self.assertEqual(run.call_args.args[0], ['metal', '-c', '-x', 'metal', '-', '-o', 'a.air'])
@@ -79,7 +80,7 @@ class Choice(Tmp):
         def run(cmd, stdin, **kw):
             read.append(stdin.read())   # the first run fails, having read the whole source
             return self.result(len(read) == 1)
-        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)), mock.patch.object(subprocess, 'run', side_effect=run):
+        with mock.patch.object(dmsh_pch, 'make', return_value=('/p.pch', None)), mock.patch.object(dmsh_pch, 'spawn_run', side_effect=run):
             dmsh_pch.compile(['metal', '-c'], 'a.metal', 'a.air')
         self.assertEqual(read, [b'a', b'a'])
 
@@ -88,7 +89,7 @@ class Choice(Tmp):
             if '-o' in cmd and cmd[cmd.index('-o') + 1].endswith('.air'):
                 Path(cmd[cmd.index('-o') + 1]).write_bytes(b'with' if '-include-pch' in cmd else b'without')
             return subprocess.CompletedProcess(cmd, 0, '', '')
-        with mock.patch.object(subprocess, 'run', side_effect=run):
+        with mock.patch.object(dmsh_pch, 'spawn_run', side_effect=run):
             self.assertEqual(dmsh_pch.make(['metal', '-c']), (None, 'a test shader compiled with it differs'))
 
     def test_the_header_declares_no_name(self):
@@ -104,7 +105,7 @@ class RealCompiler(Tmp):
             src = self.tmp / f'{name}.metal'; src.write_text('#pragma clang diagnostic ignored "-Wmissing-prototypes"\n\n#include <metal_stdlib>\n#include <simd/simd.h>\n\nusing namespace metal;\n\n' + body)
             plain, used = self.tmp / f'{name}.plain.air', self.tmp / f'{name}.air'
             with open(src, 'rb') as f: subprocess.run([*metal, '-x', 'metal', '-', '-o', plain], stdin=f, check=True, capture_output=True)   # as compile runs it: an .air records a named source's path
-            with mock.patch.dict(dmsh_pch._headers, {tuple(metal): pch}), mock.patch.object(subprocess, 'run', wraps=subprocess.run) as run:
+            with mock.patch.dict(dmsh_pch._headers, {tuple(metal): pch}), mock.patch.object(dmsh_pch, 'spawn_run', wraps=dmsh_pch.spawn_run) as run:
                 dmsh_pch.compile(metal, str(src), str(used))
             self.assertIn('-include-pch', run.call_args_list[0].args[0]); self.assertEqual(run.call_count, 1, f'{name}: the compile with the header failed')
             self.assertEqual(plain.read_bytes(), used.read_bytes(), name)
@@ -168,6 +169,36 @@ class BracketDepth(Tmp):
 
     @unittest.skipUnless(has_sdk('macosx'), 'no macOS Metal compiler')
     def test_mac(self): self.check(MAC)
+
+class SpawnRun(Tmp):
+    def test_spawn_run_defaults_close_fds_false_and_releases_lock_while_running(self):
+        states = []
+        real_init, real_comm = subprocess.Popen.__init__, subprocess.Popen.communicate
+        def track_init(proc, *a, **kw):
+            states.append(('init', dmsh_pch._spawn_lock.locked(), kw.get('close_fds')))
+            return real_init(proc, *a, **kw)
+        def track_comm(proc, *a, **kw):
+            states.append(('communicate', dmsh_pch._spawn_lock.locked()))
+            return real_comm(proc, *a, **kw)
+        with mock.patch.object(subprocess.Popen, '__init__', track_init), mock.patch.object(subprocess.Popen, 'communicate', track_comm):
+            r = dmsh_pch.spawn_run([sys.executable, '-c', 'print("ok")'], capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout.strip(), 'ok')
+        self.assertEqual(states, [('init', True, False), ('communicate', False)])
+        with self.assertRaises(subprocess.CalledProcessError):
+            dmsh_pch.spawn_run([sys.executable, '-c', 'import sys; sys.exit(3)'], check=True)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and os.path.isdir('/dev/fd'), 'macOS /dev/fd pipe-inheritance check')
+    def test_spawn_run_does_not_leak_pipes_across_threads(self):
+        # Without a lock around Popen(..., close_fds=False), concurrent os.pipe() calls leak pipe fds into sibling spawns.
+        probe = 'import os; print(len(os.listdir("/dev/fd")))'
+        def one(_):
+            r = dmsh_pch.spawn_run([sys.executable, '-c', probe], capture_output=True, text=True, check=True)
+            return int(r.stdout.strip())
+        base = one(0)   # accounts for any inheritable fd the test runner itself left open
+        with cf.ThreadPoolExecutor(12) as ex:
+            counts = list(ex.map(one, range(120)))
+        self.assertTrue(all(n <= base for n in counts), f'leaked fds into children: base={base}, max={max(counts)}')
+
 
 if __name__ == '__main__':
     unittest.main()
