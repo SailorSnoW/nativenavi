@@ -118,7 +118,7 @@ class BuildModules(unittest.TestCase):
 class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
     NODE = 'node\t0x8\t0x1c\t0x10\t0x10\t0x8\t0x24\n'
     START = 'start\tConfirmationNewGame.module\t19\tPa_Button_00\tA\n'
-    END = 'end\tGameSystemActor.event.root\t277\t0x80000\tY\tFinalBattleField_DefeatGanonStart\n'
+    END = 'end\tGameSystemActor.event.root\t277\t0x10\tY\tFinalBattleField_DefeatGanonStart\n'
     EVENT = 'event\t33fa6c2c23848282a77e8b88a0a93f48\t0x4e243e0\nevents\t0x68\t0xeb8\t0xeb0\t0xf18\t0x8\t0x254\ncutscene\t1\t2\n'
 
     def header(self, table):
@@ -134,7 +134,7 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
         self.assertEqual(code, 0, out)
         self.assertIn('#define DM_GAME_SR_NODE 0x8, 0x1c, 0x10, 0x10, 0x8, 0x24', text)
         self.assertIn('#define DM_GAME_SR_STARTS {"ConfirmationNewGame.module", 19, "Pa_Button_00", 0}', text)
-        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x80000u, 3, 0x8b3406ccu}', text)   # Y is NpadButton bit 3; the flag's MurmurHash3
+        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x10u, 3, 0x8b3406ccu}', text)   # Y is NpadButton bit 3; the flag's MurmurHash3
         self.assertIn('#define DM_GAME_SR_LOAD {0, 0, -1, 0, 0}', text)   # no load row: no time without loads
         self.assertIn('#define DM_GAME_SR_NEVENT_BUILDS 0', text)
         self.assertIn('#define DM_GAME_SR_CUTSCENES -1', text)   # no event rows: Hide during gameplay shows the timer through loads alone
@@ -147,7 +147,7 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
         code, out, text = self.header(self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x8b3406cc')
                                       + 'load\tBeforeChangeBanc.module\t5\t19\tAfterChangeBanc.module\t82\n')
         self.assertEqual(code, 0, out)
-        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x80000u, 3, 0x8b3406ccu}', text)
+        self.assertIn('#define DM_GAME_SR_ENDS {"GameSystemActor.event.root", 277, 0x10u, 3, 0x8b3406ccu}', text)
         self.assertIn('#define DM_GAME_SR_LOAD {"BeforeChangeBanc.module", 5, 19, "AfterChangeBanc.module", 82}', text)
 
     def test_no_table(self):
@@ -165,7 +165,7 @@ class SpeedrunTable(unittest.TestCase):   # speedrun.tsv → DM_GAME_SR_*
                            (self.NODE.replace('0x8', '-1', 1) + self.START + self.END, 'must not be negative'),
                            (self.NODE + self.START.replace('\t19\t', '\t70000\t') + self.END, '0 to 65535'),
                            (self.NODE + self.START.replace('\tA\n', '\tQ\n') + self.END, 'a key is one of'),
-                           (self.NODE + self.START + self.END.replace('0x80000', '0'), 'nonzero 32-bit'),
+                           (self.NODE + self.START + self.END.replace('0x10', '0'), 'nonzero 32-bit'),
                            (self.NODE + self.START + self.END.replace('FinalBattleField_DefeatGanonStart', '0x0'), 'nonzero 32-bit'),
                            (self.NODE + 'stop\tx\n', 'a row is node, start, end, load, event, events or cutscene'),
                            (self.NODE + self.START + self.END + self.EVENT.split('\n', 1)[1], 'event rows and a cutscene row'),

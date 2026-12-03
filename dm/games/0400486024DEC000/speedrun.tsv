@@ -19,9 +19,9 @@ node	0x8	0x1c	0x10	0x10	0x8	0x24
 start	ConfirmationNewGame.module	19	Pa_Button_00	A
 # With no save the menu's Pa_Button_00 is New Game (node 5; with a save, node 0's Pa_Button_00 is Continue). It completes after the decide animation
 start	NormalTitle.module	5	Pa_Button_00	A
-# The cutscene Dm_FinalBattle_BossOut waits for the blow with EventWaitForKeyInput KeyInputValue 4, the TrigY output (bit 19) of the file's one checker (node 277).
+# The cutscene Dm_FinalBattle_BossOut waits for the blow with EventWaitForKeyInput KeyInputValue 4, the TrigY output (bit 4) of the file's one checker (node 277).
 # The event InsideGanonCastle_Dungeon_BossDie_2 sets FinalBattleField_DefeatGanonStart before the cutscene; the game's three other key waits (A, X) come before it
-end	GameSystemActor.event.root	277	0x80000	Y	FinalBattleField_DefeatGanonStart
+end	GameSystemActor.event.root	277	0x10	Y	FinalBattleField_DefeatGanonStart
 # Every map change (ChangeBanc.module) begins with BeforeChangeBanc setting the full-screen UI type (GameData UI_CurrentFullScreenUIType) to Loading, 19 of its 21
 # values, at node 5 (SeqOneShotSetCurrentFullScreenUIType). PrepareScreensOfLoading sets Loading too, before a new file's opening movie: its Loading starts no load.
 # The load ends as AfterChangeBanc's main path fades the loading icon out (node 82, SeqExecuteFadeOutLoadingIcon), before SceneBeginning runs the map's boot event; the

@@ -93,7 +93,7 @@ int main(void) {
     // the rows of the profile: the confirmation's Start and the no-save menu's New Game; the final blow
     const sr_start *yes = start_row("ConfirmationNewGame.module"), *menu = start_row("NormalTitle.module");
     const sr_end *blow = &g_ends[0];
-    CHECK(yes && menu && DM_GAME_SR_NENDS == 1 && !strcmp(blow->file, "GameSystemActor.event.root") && blow->mask == 0x80000 && blow->key == 3, "speedrun.tsv: two starts and the final blow on Y");
+    CHECK(yes && menu && DM_GAME_SR_NENDS == 1 && !strcmp(blow->file, "GameSystemActor.event.root") && blow->mask == 0x10 && blow->key == 3, "speedrun.tsv: two starts and the final blow on Y");
 
     fake_node *conf = fake(yes->file, (uint16_t)yes->node), *other = fake(yes->file, (uint16_t)(yes->node + 1)), *title = fake(menu->file, (uint16_t)menu->node);
     fake_node *with_save = fake(menu->file, 0), *gsa = fake(blow->file, (uint16_t)blow->node), *seq = fake("Event.module", (uint16_t)blow->node);
@@ -105,7 +105,7 @@ int main(void) {
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_IDLE, "the same button of another node of the file starts nothing");
     decide(with_save, menu->button);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_IDLE, "Continue, the first button of the menu with a save (node 0), starts nothing");
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_IDLE && !g_armed_asked, "a final blow before any start ends nothing and reads no GameData");
 
     // a button name right before an unmapped page (< 64 bytes readable) still starts the timer
@@ -188,13 +188,15 @@ int main(void) {
     g_now += 3600000000000ull;
     trig(gsa, 0x1);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING && !g_armed_asked, "A (bit 0) at the key wait ends nothing");
-    trig(seq, 0x80000);
+    trig(gsa, 0x80000);
+    CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING && !g_armed_asked, "D-pad Right (bit 19, 0x80000) at the key wait ends nothing");
+    trig(seq, 0x10);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING && !g_armed_asked, "Y read by another file's checker ends nothing");
     g_armed = 0;
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING && g_armed_asked == blow->armed, "Y at an earlier key wait, its flag clear, ends nothing");
     g_armed = -1;
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_RUNNING, "an unread flag ends nothing");
 
     const char *tmp = getenv("TMPDIR");
@@ -211,13 +213,13 @@ int main(void) {
     // tagged AINB input pointers on both indirections
     gsa->mask_slot = (uint64_t)(uintptr_t)&gsa->mask | 2;
     put64(gsa->node + 0x20, (uint64_t)(uintptr_t)&gsa->mask_slot | 1);
-    trig(gsa, 0x80000 | 0x1);
+    trig(gsa, 0x10 | 0x1);
     CHECK(dm_speedrun_read(&elapsed, &lrt, NULL) == DM_SR_DONE && elapsed == g_now - 17000000 - t0 && elapsed - lrt == 9000000000ull,
           "Y at the final key wait (tagged pointers, flag set) ends it at the press; the time without loads 9 s less");
     uint64_t done = elapsed, done_lrt = lrt;
     g_now += 1000000000ull;
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_DONE && elapsed == done, "a finished time stays still");
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     CHECK(dm_speedrun_read(&elapsed, NULL, NULL) == DM_SR_DONE && elapsed == done, "the next frame's read changes nothing");
 
     FILE *f = fopen(path, "r");
@@ -244,7 +246,7 @@ int main(void) {
     CHECK(dm_speedrun_read(&rta, &lrt, &paused) == DM_SR_RUNNING && !paused && g_loads == 1, "and runs once it ends");
     g_now += 5000000000ull;
     g_press[blow->key] = g_now;
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     rows = 0;
     int headers = 0;
     f = fopen(path, "r");
@@ -394,7 +396,7 @@ int main(void) {
     g_now += 3100000000ull;
     CHECK(!dm_speedrun_visible(), "for 3 s");
     g_press[blow->key] = g_now;
-    trig(gsa, 0x80000);
+    trig(gsa, 0x10);
     CHECK(dm_speedrun_read(NULL, NULL, NULL) == DM_SR_DONE && dm_speedrun_visible(), "a finished run stays on screen");
     dm_speedrun_set_hide(0);
     dm_speedrun_set_on(0);
