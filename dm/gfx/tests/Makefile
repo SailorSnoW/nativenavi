@@ -277,6 +277,15 @@ t_ixc_mesh: t_ixc_mesh.m $(MTL_T_DEP)
 check_t_ixc_mesh: t_ixc_mesh
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./t_ixc_mesh
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./t_ixc_mesh
+
+# Submit-time and encode-time uniform snapshots (DM_NVN_UB_SNAP)
+t_ub_snap: t_ub_snap.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_ub_snap.m $(MTL_T_OBJ_NOHLE) $(FW)
+.PHONY: check_t_ub_snap
+check_t_ub_snap: t_ub_snap
+	MTL_DEBUG_LAYER=1 DM_NVN_UB_SNAP=2 ./t_ub_snap
+	MTL_DEBUG_LAYER=1 DM_NVN_UB_SNAP=1 ./t_ub_snap
+	MTL_DEBUG_LAYER=1 DM_NVN_UB_SNAP=0 ./t_ub_snap
 t_capture_live: t_capture_live.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_capture_live.m $(MTL_T_OBJ_NOHLE) $(FW)
 .PHONY: check_t_capture_live
