@@ -28,6 +28,7 @@ typedef struct {
     size_t cap;
     _Atomic int live, pins;
     _Atomic uint64_t born;
+    int shared_n;   // live ranges sharing a host page with this one; g_slot_mu held
 } range_t;
 static inline uintptr_t rb(range_t *r) { return atomic_load_explicit(&r->base, memory_order_relaxed); }
 static inline uintptr_t re(range_t *r) { return atomic_load_explicit(&r->end, memory_order_relaxed); }
@@ -49,6 +50,8 @@ static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;   // serializes po
 static _Atomic uint64_t g_range_epoch;
 static _Atomic uint64_t g_mp_calls, g_mp_pages, g_mp_ticks;   // mprotect calls, pages, mach ticks
 static _Atomic uint64_t g_mp_begun, g_mp_done;   // on_fault tells from them whether its scan saw the protection as it is
+// read-only protections begun and finished: a scan that released a page rescans if one ran meanwhile, since it may have marked a range the scan had passed
+static _Atomic uint64_t g_prot_begun, g_prot_done;
 static void mp(uintptr_t a, size_t len, int prot) {
     atomic_fetch_add(&g_mp_begun, 1);
     uint64_t t = mach_absolute_time();
@@ -266,8 +269,9 @@ static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     if (!is_write) return 0;
     uintptr_t a = (uintptr_t)addr;
+    int claimed = 0;
     for (int tries = 0; tries < 1000; tries++) {
-        uint64_t done = atomic_load(&g_mp_done);
+        uint64_t done = atomic_load(&g_mp_done), pdone = atomic_load(&g_prot_done);
         int ours = 0, n = atomic_load(&g_nr);
         for (int i = 0; i < n; i++) {   // every range sharing the page: one left PROT would miss later writes
             range_t *r = rg(i);
@@ -275,16 +279,20 @@ static int on_fault(void *addr, int is_write, void *uc) {
             if (a >= rb(r) && a < re(r)) ours |= release_page(r, (a - rb(r)) >> g_shift, &g_faults);
             unpin(r);
         }
-        if (ours) return 1;
-        if (page_writable(a)) return 1;
+        if (ours) {
+            claimed = 1;
+            if (atomic_load(&g_prot_begun) == pdone) return 1;
+            continue;
+        }
+        if (claimed || page_writable(a)) return 1;
         if (atomic_load(&g_mp_begun) == done) return 0;   // none begun since the scan began, none in flight then: not ours
     }
-    return 0;
+    return claimed;
 }
 // one mprotect per run; a page another thread is changing is taken after the run so far, so no BUSY page is held while waiting
-static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
+static int release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
     uintptr_t run = 0;
-    int open = 0;
+    int open = 0, any = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
         uint8_t st = PG_NONE;
         int took = i <= q && take_page(r, i, &st);
@@ -304,25 +312,32 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
             }
             if (count) atomic_fetch_add(count, i - run);
             ahead_note(i - run);
+            any = 1;
             open = 0;
         }
-        if (i <= q && st == PG_BUSY) release_page(r, i, count);
+        if (i <= q && st == PG_BUSY) any |= release_page(r, i, count);
     }
+    return any;
 }
 static void prep_write(void *addr, size_t len) {
     uintptr_t a = (uintptr_t)addr, e = a + len;
-    int n = atomic_load(&g_nr), in = 0;
+    int in = 0;
     if (!len) return;
-    for (int i = 0; i < n; i++) {
-        range_t *r = rg(i);
-        if (!live_at(i) || e <= rb(r) || a >= re(r) || !pin(r)) continue;
-        uintptr_t base = rb(r), end = re(r);   // pinned: they hold until the unpin
-        if (e > base && a < end) {
-            uintptr_t lo = a > base ? a : base, hi = e < end ? e : end;
-            in = 1;
-            release_pages(r, (lo - base) >> g_shift, (hi - 1 - base) >> g_shift, &g_preps);
+    for (int tries = 0; tries < 1000; tries++) {
+        uint64_t pdone = atomic_load(&g_prot_done);
+        int n = atomic_load(&g_nr), released = 0;
+        for (int i = 0; i < n; i++) {
+            range_t *r = rg(i);
+            if (!live_at(i) || e <= rb(r) || a >= re(r) || !pin(r)) continue;
+            uintptr_t base = rb(r), end = re(r);   // pinned: they hold until the unpin
+            if (e > base && a < end) {
+                uintptr_t lo = a > base ? a : base, hi = e < end ? e : end;
+                in = 1;
+                released |= release_pages(r, (lo - base) >> g_shift, (hi - 1 - base) >> g_shift, &g_preps);
+            }
+            unpin(r);
         }
-        unpin(r);
+        if (!released || atomic_load(&g_prot_begun) == pdone) break;
     }
     if (in) own_note();   // whatever the pages' state: one another thread wrote first is writable already
 }
@@ -386,6 +401,14 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     r->gen = gen;
     atomic_store_explicit(&r->born, atomic_fetch_add(&g_now, 1) + 1, memory_order_relaxed);   // published by live's release store below
     atomic_fetch_add(&g_now, 1);
+    r->shared_n = 0;
+    for (int i = 0; i < n; i++) {
+        range_t *c = rg(i);
+        if (i != slot && live_at(i) && rb(c) < end && re(c) > base) {
+            c->shared_n++;
+            r->shared_n++;
+        }
+    }
     if (slot == n) atomic_store(&g_nr, n + 1);
     atomic_store_explicit(&r->live, 1, memory_order_release);
     atomic_fetch_add(&g_range_epoch, 1);
@@ -400,6 +423,13 @@ void nvn_dirty_remove_range(const void *mem) {
     if (r) {
         atomic_fetch_add(&g_range_epoch, 1);
         prep_write((void *)rb(r), re(r) - rb(r));
+        for (int i = 0; i < n && r->shared_n; i++) {
+            range_t *c = rg(i);
+            if (c != r && live_at(i) && rb(c) < re(r) && re(c) > rb(r)) {
+                c->shared_n--;
+                r->shared_n--;
+            }
+        }
         atomic_store(&r->live, 0);   // seq_cst: against pin
         atomic_fetch_sub(&g_live, 1);
         atomic_fetch_add(&g_range_epoch, 1);
@@ -502,17 +532,17 @@ int nvn_dirty_tracked(const void *addr, size_t len) {
 }
 // a handle the caller keeps; NULL = untracked
 const void *nvn_dirty_span(const void *addr, size_t len) { return len ? find_span((uintptr_t)addr, len) : NULL; }
-void nvn_dirty_protect(const void *addr, size_t len) {
-    // held through the last mprotect: retirement restores RW under it (docs/reference/nvn-objects.md#a-retired-pool-remains-read-only)
-    pthread_mutex_lock(&g_slot_mu);
-    range_t *r = len ? find_span((uintptr_t)addr, len) : NULL;
-    if (!r) {
-        pthread_mutex_unlock(&g_slot_mu);
-        return;
+static void mark_sparse_locked(range_t *r, uintptr_t p, uintptr_t q) {
+    _Atomic uint8_t *sp = atomic_load(&r->sparse);
+    if (!sp) {
+        sp = calloc(r->cap, 1);
+        atomic_store(&r->sparse, sp);
     }
-    uintptr_t a = (uintptr_t)addr, p = (a - rb(r)) >> g_shift, q = (a + len - 1 - rb(r)) >> g_shift;
-    // Runs of pages merged into one mprotect; PROT / BUSY pages break a run. A BUSY page is waited out (the run so far protected first) and looked at again:
-    // skipped, an unprotect in progress would leave it writable under the caller's stamp, its later writes never faulting
+    if (sp) for (uintptr_t i = p; i <= q; i++) atomic_store(&sp[i], 1);
+}
+// Pages p..q of r read-only, g_slot_mu held. Runs of pages merged into one mprotect; PROT / BUSY pages break a run. A BUSY page is waited out (the run so far
+// protected first) and looked at again: skipped, an unprotect in progress would leave it writable under the caller's stamp, its later writes never faulting
+static void protect_pages_locked(range_t *r, uintptr_t p, uintptr_t q) {
     uintptr_t run = 0;
     int open = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
@@ -529,23 +559,97 @@ void nvn_dirty_protect(const void *addr, size_t len) {
         }
         if (!took && i <= q && st == PG_BUSY && busy_wait(r, i)) i--;
     }
-    pthread_mutex_unlock(&g_slot_mu);
 }
-// For a placement sparse tile's pages: a write moves nvn_dirty_sparse_writes, so its textures need no tile look until one is written
-void nvn_dirty_protect_sparse(const void *addr, size_t len) {
-    nvn_dirty_protect(addr, len);
-    pthread_mutex_lock(&g_slot_mu);
-    range_t *r = len ? find_span((uintptr_t)addr, len) : NULL;
-    if (r) {
-        _Atomic uint8_t *sp = atomic_load(&r->sparse);
-        if (!sp) {
-            sp = calloc(r->cap, 1);
-            atomic_store(&r->sparse, sp);
+typedef struct { range_t *r; uintptr_t p; } prot_pg;
+static prot_pg *g_prot;   // pages taken BUSY for one mprotect; g_slot_mu held
+static size_t g_nprot, g_cprot;
+static range_t **g_ov;    // the ranges on a span's host pages; g_slot_mu held
+static size_t g_cov;
+static void prot_flush(uintptr_t a, size_t len) {
+    if (len) mp(a, len, PROT_READ);
+    for (size_t i = 0; i < g_nprot; i++) atomic_store(&g_prot[i].r->state[g_prot[i].p], PG_PROT);
+    g_nprot = 0;
+}
+// Every live range on the host pages of [a, e), each one's page taken BUSY before the page's one mprotect: a write stamps only the ranges held PROT
+// (docs/reference/nvn-objects.md#shared-host-pages-protected-through-one-of-their-ranges)
+static void protect_shared_locked(range_t *r, uintptr_t a, uintptr_t e, int sparse) {
+    uintptr_t first = a & ~(g_pg - 1), last = (e - 1) & ~(g_pg - 1);
+    size_t nov = 0;
+    for (int i = 0, n = atomic_load(&g_nr); i < n; i++) {
+        range_t *c = rg(i);
+        if (!live_at(i) || rb(c) > last || re(c) <= first) continue;
+        if (nov == g_cov) {
+            size_t cap = g_cov ? 2 * g_cov : 16;
+            range_t **grown = realloc(g_ov, cap * sizeof *g_ov);
+            if (!grown) die("dirty-page tracking: out of memory for %zu overlapping ranges", cap);
+            g_ov = grown;
+            g_cov = cap;
         }
-        if (sp) for (uintptr_t i = ((uintptr_t)addr - rb(r)) >> g_shift, q = ((uintptr_t)addr + len - 1 - rb(r)) >> g_shift; i <= q; i++) atomic_store(&sp[i], 1);
+        g_ov[nov++] = c;
+        if (sparse) {
+            uintptr_t lo = first > rb(c) ? first : rb(c), hi = last < re(c) - g_pg ? last : re(c) - g_pg;
+            mark_sparse_locked(c, (lo - rb(c)) >> g_shift, (hi - rb(c)) >> g_shift);
+        }
+    }
+    if (nov == 1) {
+        protect_pages_locked(r, (a - rb(r)) >> g_shift, (e - 1 - rb(r)) >> g_shift);
+        return;
+    }
+    uintptr_t run = 0;
+    size_t run_len = 0;
+    for (uintptr_t pg = first;; pg += g_pg) {
+        int took = 0;
+        for (size_t i = 0; i < nov; i++) {
+            range_t *c = g_ov[i];
+            if (pg < rb(c) || pg >= re(c)) continue;
+            uintptr_t k = (pg - rb(c)) >> g_shift;
+            for (;;) {
+                uint8_t st = PG_NONE;
+                if (atomic_compare_exchange_strong(&c->state[k], &st, PG_BUSY)) {
+                    if (g_nprot == g_cprot) {
+                        size_t cap = g_cprot ? 2 * g_cprot : 1024;
+                        prot_pg *grown = realloc(g_prot, cap * sizeof *g_prot);
+                        if (!grown) die("dirty-page tracking: out of memory for %zu protected pages", cap);
+                        g_prot = grown;
+                        g_cprot = cap;
+                    }
+                    g_prot[g_nprot++] = (prot_pg){c, k};
+                    took = 1;
+                    break;
+                }
+                if (st != PG_BUSY || !busy_wait(c, k)) break;   // waits holding pages BUSY: only the g_slot_mu holder does, so no two threads wait on each other
+            }
+        }
+        if (took && !run_len) run = pg;
+        if (took) run_len += g_pg;
+        if (run_len && (!took || pg == last)) {
+            prot_flush(run, run_len);
+            run_len = 0;
+        }
+        if (pg == last) break;
+    }
+}
+// held through the last mprotect: retirement restores RW under it (docs/reference/nvn-objects.md#a-retired-pool-remains-read-only)
+static void protect_span(const void *addr, size_t len, int sparse) {
+    pthread_mutex_lock(&g_slot_mu);
+    uintptr_t a = (uintptr_t)addr, e = a + len;
+    range_t *r = len ? find_span(a, len) : NULL;
+    if (r) {
+        atomic_fetch_add(&g_prot_begun, 1);
+        if (r->shared_n) protect_shared_locked(r, a, e, sparse);
+        else {
+            uintptr_t p = (a - rb(r)) >> g_shift, q = (e - 1 - rb(r)) >> g_shift;
+            if (sparse) mark_sparse_locked(r, p, q);
+            protect_pages_locked(r, p, q);
+        }
+        atomic_fetch_add(&g_prot_done, 1);
     }
     pthread_mutex_unlock(&g_slot_mu);
 }
+void nvn_dirty_protect(const void *addr, size_t len) { protect_span(addr, len, 0); }
+// For a placement sparse tile's pages: a write moves nvn_dirty_sparse_writes, so its textures need no tile look until one is written. Marked before the
+// protection: a write between the two would otherwise unprotect the page unmarked
+void nvn_dirty_protect_sparse(const void *addr, size_t len) { protect_span(addr, len, 1); }
 uint64_t nvn_dirty_sparse_writes(void) { return atomic_load(&g_sparse_writes); }
 uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
 // A GPU blit does not fault on CPU protection: the protection stays for the next CPU write
