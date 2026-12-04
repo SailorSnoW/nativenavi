@@ -494,6 +494,7 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [A floating window on another Space is measured as covered](../../../docs/reference/frame-rate.md#a-floating-window-on-another-space-is-measured-as-covered): resolved in `front_mac.m` (upstream nxnative `199324c74166`, [PR #3624](https://github.com/seedds/nxnative/pull/3624)); `DM_WINDOW_TOP=1` runs on an M2 Max (130 s) fell to 101–1,041 presents and no screenshot on another Space, against 5,668–6,093 presents with the window on every Space. Not run here.
 - [Pre-step screen intervals and failed probes cascade the hold up](../../../docs/reference/frame-rate.md#pre-step-screen-intervals-and-failed-probes-cascade-the-hold-up): with `DM_PRESENT_SNAP=2` on M2 Max, pre-step screen intervals 8 presents back cascaded `2 → 4 → 6` within 3–6 presents upstream ([PR #3550](https://github.com/seedds/nxnative/pull/3550), upstream nxnative `606b8eda`); fixed in `nvn_fstep.h` / `hle_nvn.c` with an unconditional hold-change epoch gate (`pn <= k_at`) and a failed-probe `pk` clamp.
 
 - [SD card mounts (`MountSdCard`)](../../../docs/reference/services.md#sd-card-mounts-mountsdcard): Fast Travel 1.4.0 mounts the SD card and checks `IsSdCardInserted` (upstream nxnative `76d2d9c9`, PR #3158).

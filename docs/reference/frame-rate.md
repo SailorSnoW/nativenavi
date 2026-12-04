@@ -460,6 +460,14 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Fix:** `DM_WINDOW_TOP=1` orders the window in front without activation and keeps it above other apps' windows (`front_mac.m`). `regress.py` sets it for its runs and captures. The host logs every change of the window's visibility (`front end: window covered`, `window visible`), and `regress.py` runs a route once more when its window was covered (`, window covered` in the report when the second run was covered too). A revision before this change ignores the setting, so its runs can still be covered.
 - **Found on:** Breath of the Wild (2026-10-28 and 29: every one of its 20 fps runs had 21 to 115 stalls, the runs at 60 fps 0 to 7).
 
+### A floating window on another Space is measured as covered
+
+- **Symptom:** a run with `DM_WINDOW_TOP=1` crawls at 0.8 to 8 fps while the user works on another macOS Space (about 44 fps on the active Space), with no `front end: window covered` line; the only sign is the display link's own summary (`display link up to tick 614: ticks 300, presents 601`, frames about 200 ms apart), and screenshots of a presented frame time out.
+- **Cause:** `DM_WINDOW_TOP=1` raised the window to `NSFloatingWindowLevel` but left its `collectionBehavior` at `NSWindowCollectionBehaviorFullScreenPrimary`, which keeps a window on the Space it opened on. While another Space is shown, macOS does not draw it and throttles its display link to about 5 Hz, and AppKit sends no occlusion change for a window on another Space.
+- **Fix:** with `DM_WINDOW_TOP=1` (`front_mac_window_top` in `front_mac_present.h`), `front_mac.m` sets `NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary` and the floating level before the window is ordered on screen. AppKit does not allow `CanJoinAllSpaces` with `FullScreenPrimary`, so a startup `DM_FULLSCREEN` is ignored then (`front_mac_want_fullscreen`, logged): a fullscreen request on such a window would wait in `front_screen_settling()` or call `toggleFullScreen:` on a window that cannot take it. Without `DM_WINDOW_TOP` the window is as before.
+- **Check:** `t_front_present` (`DM_WINDOW_TOP` and `DM_FULLSCREEN` parsing).
+- **Found on:** Ocarina of Time, in upstream nxnative `199324c74166` (2026-12-02, M2 Max, [PR #3624](https://github.com/seedds/nxnative/pull/3624), 130 s runs: 101, 612 and 1,041 presented frames and no screenshot on another Space, against 5,668 and 6,093 frames and both screenshots on every Space).
+
 ### A covered window's presents follow the host's clock
 
 - **Symptom:** a Mac game window covered by other windows (or on another Space) while the game keeps running drops to a few frames a second or halves its rate, and `DM_CTL` screenshots wait until the window is in view again. Upstream measured 333 ms frames on Star Fox while typing in another app, 60.0 → 21.9 fps on Hades and 59.7 → 27.5 fps on ANIMAL WELL. `DM_PRESENT_LINK=0` avoided it.

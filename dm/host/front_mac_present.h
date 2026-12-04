@@ -51,3 +51,8 @@ static inline int front_mac_screen_match_mode(const char *env) {
 static inline int front_mac_keep_vrr(int mode, int vrr, int want, int pick_hz, int link) {
     return mode == FRONT_MAC_MATCH_AUTO && vrr && want > 0 && want <= 60 && pick_hz < 120 && link;
 }
+
+// DM_WINDOW_TOP=1 (front_mac.m): a floating window on every Space, which AppKit allows only without FullScreenPrimary, so it also
+// drops a startup DM_FULLSCREEN: docs/reference/frame-rate.md#a-floating-window-on-another-space-is-measured-as-covered
+static inline int front_mac_window_top(const char *env) { return env && atoi(env) != 0; }
+static inline int front_mac_want_fullscreen(const char *fs_env, int window_top) { return !window_top && fs_env && strcmp(fs_env, "0") != 0; }

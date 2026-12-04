@@ -1628,16 +1628,20 @@ void front_run(void (*guest)(void)) {
                                                       backing:NSBackingStoreBuffered defer:NO];
         win.title = @(DM_GAME_NAME);
         win.backgroundColor = NSColor.blackColor;   // behind a non-opaque layer
-        // without FullScreenPrimary the green button only zooms
-        win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        const char *fs = getenv("DM_FULLSCREEN");   // any value but 0: start in fullscreen
+        int want_top = front_mac_window_top(getenv("DM_WINDOW_TOP")), asked_fs = front_mac_want_fullscreen(fs, 0), want_fs = front_mac_want_fullscreen(fs, want_top);
+        if (want_top) {   // on one Space only, macOS stops drawing it and throttles its display link while another Space is shown
+            win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            win.level = NSFloatingWindowLevel;
+        } else {
+            win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;   // without it the green button only zooms
+        }
         NSView *v = win.contentView = [[DmGameView alloc] initWithFrame:r];
         v.wantsLayer = YES;
         g_layer = [CAMetalLayer layer];
         g_layer.device = MTLCreateSystemDefaultDevice();
         front_hdr_layer_apply(g_layer, 0);   // the game's sRGB bytes, labelled as such rather than by the format's default
         g_layer.contentsScale = win.backingScaleFactor;
-        const char *fs = getenv("DM_FULLSCREEN");   // any value but 0: start in fullscreen
-        int want_fs = fs && strcmp(fs, "0");
         layer_opaque_sync(win.screen ?: NSScreen.mainScreen, want_fs);   // before the first drawable
         // developerHUDProperties stay unset: mode=default kept the HUD on after the menu's Hide HUD
         if (getenv("DM_METAL_HUD") && atoi(getenv("DM_METAL_HUD"))) LOG("front end: Metal performance HUD on (DM_METAL_HUD)");
@@ -1673,10 +1677,10 @@ void front_run(void (*guest)(void)) {
         [NSApp activateIgnoringOtherApps:YES];
         // A host another process starts is not activated and can open behind other windows:
         // docs/reference/frame-rate.md#a-game-window-another-process-starts-opens-behind-other-windows
-        if (getenv("DM_WINDOW_TOP") && atoi(getenv("DM_WINDOW_TOP"))) {
-            win.level = NSFloatingWindowLevel;
+        if (want_top) {
             [win orderFrontRegardless];
-            LOG("front end: window kept in front (DM_WINDOW_TOP)");
+            LOG("front end: window kept in front, on every Space (DM_WINDOW_TOP)");
+            if (asked_fs) LOG("front end: DM_FULLSCREEN ignored while DM_WINDOW_TOP is set");
         }
         // Covered, presents follow the host's clock (nvn_display.inc link_sync). Read again a second after opening: a window that opens behind another and stays
         // there may send no change.
