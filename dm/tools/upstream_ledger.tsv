@@ -1041,7 +1041,7 @@ ffd304ee3efe	2026-12-01	skip	-	game: port Core Keeper 1.3.0.5	another game's pro
 0ce16c1fc5e4	2026-12-02	skip	-	game: add Mini Motorways 1.22	another game's profile only
 1079249999c0	2026-12-02	ported	53c6aba	nvn/tests: assert mdx_run count in t_mdx_prescan after indirect barrier	t_mdx_prescan's run count after an indirect barrier
 14c5075e82d7	2026-12-02	skip	-	chain/ampere: translate MUFU.TANH (PR #2058)	MUFU.TANH: a shader form this game's 42,816 shaders do not use (they translate without it; checked against the 8d94 library and CAS)
-17af146f1357	2026-12-02	deferred	-	nvn/uniform: snapshot small CPU-written uniform ranges at submit	ported as 7928f65, then reverted: surfaces flashed white in Hyrule Field with it (12-03 app), DM_NVN_UB_SNAP=0 cleared them; cause open
+17af146f1357	2026-12-02	ported	7928f65	nvn/uniform: snapshot small CPU-written uniform ranges at submit	small CPU-written uniform ranges snapshot at submit (DM_NVN_UB_SNAP=2); reverted (286c8e7) for white flashes in Hyrule Field: its encode-time copy ran under replay-ahead holds, before the game's signal. Taken again with no copy under a hold
 17fe7069834a	2026-12-02	skip	-	game: run Wolfenstein II at 60 fps	Wolfenstein II's id Tech swap interval argument and its docs_patches row
 1947b1f1bf7e	2026-12-02	skip	-	game: What Remains of Edith Finch targets 60 fps	another game's profile only
 1c57515f7a1a	2026-12-02	skip	-	host/net: wire LAN peer discovery, launcher UI, and plists	DM_NETWORK LAN / online / LDN: this fork leaves the network modes out (f58dee3a); the game has no LAN play

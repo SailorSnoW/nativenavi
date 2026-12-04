@@ -322,6 +322,25 @@ static id<MTLBuffer> zero_bank(void) {
     return b;
 }
 static uint64_t zero_bank_gpu(void) { static uint64_t gpu; if (!gpu) gpu = zero_bank().gpuAddress; return gpu; }
+static uint64_t g_ubs_made, g_ubs_bytes, g_ubs_reused, g_ubs_direct, g_ubs_sub, g_ubs_sub_gpu;
+static inline ubq_slot *ubq_find_clean(uint64_t addr, uint64_t need_len) {
+    mtl_ubq *t = g_ubq_cur_tab;
+    if (!t || !t->n) return NULL;
+    uint32_t mask = t->cap - 1;
+    for (uint32_t h = ubq_hash(addr, mask); ; h = (h + 1) & mask) {
+        ubq_slot *s = &t->slot[h];
+        if (s->gen != t->gen) return NULL;
+        if (s->addr == addr) {
+            if (need_len > s->len) return NULL;
+            if (s->state == 0) {
+                if (ubwp_since(addr, addr + s->copy_len, t->done)) { s->state = 2; g_ubs_sub_gpu++; return NULL; }
+                s->state = 1;
+                if (g_gml_on) { pthread_mutex_lock(&g_gsr_mu); uint64_t i = g_gsr_n++ % GSR_N; g_gsr[i].fence = g_fence + 1; g_gsr[i].lo = addr; g_gsr[i].hi = addr + s->copy_len; pthread_mutex_unlock(&g_gsr_mu); }
+            }
+            return s->state == 1 ? s : NULL;
+        }
+    }
+}
 // Bindless handle (TEXU / SAMPU): the word at off of uniform slot reg is the NVN handle's low 32 bits (texture ID in 20, sampler ID in the high 12); SBUFU reads 8 bytes.
 // Read on the CPU at replay; unbound, out of range or unreadable reads 0 (the dummy). A GPU write queued in this submission is read at its current value, in red once.
 static void ubo_read(int stage, int reg, int off, size_t n, void *out) {
@@ -337,6 +356,9 @@ static void ubo_read(int stage, int reg, int off, size_t n, void *out) {
         if (pend_read(u->addr + off, n, out, &kind)) return;
         RED_ONCE(47, "the uniform buffer holding bindless handles (stage %d slot %d +%#x) has GPU-side writes in this submission (%s): the current value is read", stage, reg, off,
                  kind == 2 ? "a buffer copy" : kind == 3 ? "a fill" : kind == 1 ? "an inline update covering part of it" : "more writes than the host tracks");
+    } else if (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && u->size <= UBQ_MAX && !g_sbw_over && !sbw_hits(u->addr + off, u->addr + off + n)) {
+        ubq_slot *qs = ubq_find_clean(u->addr, (uint64_t)off + n);
+        if (qs) { memcpy(out, qs->cpu + off, n); return; }
     }
     // a pool's buffer wraps guest memory, so the bytes are read there
     void *mb; uint64_t mo;
@@ -658,11 +680,16 @@ static uint64_t ub_padded(NvShader *sh, int st, int reg, const p_bind_buf *u, ui
             uint64_t a = e->lo > lo ? e->lo : lo, b = e->hi < hi ? e->hi : hi;
             if (a < b) memcpy(d + (a - lo), (const uint8_t *)e->buf.contents + e->off + (a - e->lo), (size_t)(b - a));
         }
+        if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size));
     } else if (g_nubd && ubd_hits(lo, hi) && ubp_get(lo, hi, &g, &c)) {
         ubc_wait(g_ubp_ready);   // as ubo_read: a shadow of 512 bytes or more is filled by dm-ub-copy
         memcpy(d, c, (size_t)u->size);
-    } else memcpy(d, mem, (size_t)u->size);
-    if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size));
+        if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size));
+    } else {
+        ubq_slot *qs = (g_ubq_cur_tab && mtl_ub_snap_mode() >= 2 && live <= UBQ_MAX && !g_sbw_over && !pend_hits(lo, live) && !sbw_hits(lo, lo + live)) ? ubq_find_clean(lo, live) : NULL;
+        if (qs) memcpy(d, qs->cpu, (size_t)live);
+        else { memcpy(d, mem, (size_t)u->size); if (live > u->size) memcpy(d + u->size, mem + u->size, (size_t)(live - u->size)); }
+    }
     memset(d + live, 0, need - (size_t)live);
     uint64_t n = ++g_ub_short;
     if (!(sh->logged & 16)) {
@@ -694,12 +721,49 @@ static inline __attribute__((always_inline)) int cb_gpu_addr(int st, int reg, ui
     }
     return cb_gpu_addr_miss(st, reg, addr, len, gen, 1, mb, gpu);
 }
+// Encode-time uniform snapshot fallback (DM_NVN_UB_SNAP=1, or a range not in g_ubq_cur_tab): small CPU-written uniform ranges copied into the submission arena.
+// When g_ubq_cur_tab holds a clean submit-time GPU-slab copy (mode 2), ub_snap returns its GPU address directly with no second copy or arena allocation.
+enum { UBS_N = 4096, UBS_MAX = UBQ_MAX };
+static struct { uint64_t addr, len, copy_len, sub, epoch, gpu; __unsafe_unretained id<MTLBuffer> buf; } g_ubs[UBS_N];
+static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, uint64_t u_size, uint64_t direct, __unsafe_unretained id<MTLBuffer> *use) {
+    uint64_t need = len < u_size ? len : ub_bound(u_size);
+    if (!len || need > UBS_MAX || g_sbw_over) { g_ubs_direct++; return direct; }
+    ubq_slot *qs = ubq_find_clean(addr, need);
+    if (qs) {
+        if (pend_hits(addr, qs->copy_len) || sbw_hits(addr, addr + qs->copy_len)) { g_ubs_direct++; return direct; }
+        g_ubs_sub++; *use = (__bridge id<MTLBuffer>)qs->buf; return qs->gpu;
+    }
+    uint64_t copy_len = need;
+    if (need > u_size) {
+        uint64_t plo, phi;
+        if (mtl_pool_span(addr, &plo, &phi) && addr < phi) copy_len = MIN(need, phi - addr);
+        else copy_len = u_size;
+    }
+    // under a replay-ahead hold the game may still write the range before its signal, and the held work reads the pool after it (docs/reference/frame-rate.md#uniform-copies-made-ahead-of-the-games-signal)
+    if (pend_hits(addr, copy_len) || sbw_hits(addr, addr + copy_len) || gw_live(addr, addr + copy_len) || nvn_sparse_alias(addr, addr + copy_len) || !nvn_host_readable(addr, copy_len)
+        || atomic_load_explicit(&g_hold_on, memory_order_acquire)) {
+        g_ubs_direct++; return direct;
+    }
+    unsigned h = (unsigned)((addr >> 8) ^ (addr >> 21) ^ (need << 3)) & (UBS_N - 1);
+    if (g_ubs[h].addr == addr && g_ubs[h].len == need && g_ubs[h].copy_len == copy_len && g_ubs[h].sub == g_sub_serial && g_ubs[h].epoch == g_arena_epoch) {
+        g_ubs_reused++; *use = g_ubs[h].buf; return g_ubs[h].gpu;
+    }
+    __unsafe_unretained id<MTLBuffer> b; arena_at at = arena_take_u((size_t)need, &b);
+    memcpy(at.cpu, (const void *)(uintptr_t)addr, (size_t)copy_len);
+    if (copy_len < need) memset(at.cpu + copy_len, 0, (size_t)(need - copy_len));
+    if (g_gml_on) { pthread_mutex_lock(&g_gsr_mu); uint64_t i = g_gsr_n++ % GSR_N; g_gsr[i].fence = g_fence + 1; g_gsr[i].lo = addr; g_gsr[i].hi = addr + copy_len; pthread_mutex_unlock(&g_gsr_mu); }
+    g_ubs[h].addr = addr; g_ubs[h].len = need; g_ubs[h].copy_len = copy_len; g_ubs[h].sub = g_sub_serial; g_ubs[h].epoch = g_arena_epoch; g_ubs[h].gpu = at.gpu; g_ubs[h].buf = b;
+    g_ubs_made++; g_ubs_bytes += copy_len; *use = b; return at.gpu;
+}
 // cbuf_slot's answer for a slot bound at least as long as the shader reads it at fixed offsets, in a pool, with no deferred update over it; cbuf_slot's otherwise. pgen: pool_gen_cur()
 static __attribute__((noinline)) uint64_t cbuf_slot_u_slow(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) { return cbuf_slot(sh, nvn_stage, b, use); }
 static inline __attribute__((always_inline)) uint64_t cbuf_slot_u(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, uint64_t pgen, __unsafe_unretained id<MTLBuffer> *use) {
     int reg = b->reg; const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL; void *mb; uint64_t gpu;
     if (u && u->addr && __builtin_expect(ub_bound(u->size) >= 4u * b->fixw, 1) && cb_gpu_addr(nvn_stage, reg, u->addr, u->size ? u->size : 1, pgen, &mb, &gpu)
-        && (!g_nubd || !ubd_hits(u->addr, u->addr + cb_len(sh, reg, u->size)))) { *use = (__bridge id<MTLBuffer>)mb; return gpu; }
+        && (!g_nubd || !ubd_hits(u->addr, u->addr + cb_len(sh, reg, u->size)))) {
+        *use = (__bridge id<MTLBuffer>)mb;
+        return __builtin_expect(mtl_ub_snap_mode() != 0, 1) ? ub_snap(u->addr, cb_len(sh, reg, u->size), u->size, gpu, use) : gpu;
+    }
     return cbuf_slot_u_slow(sh, nvn_stage, b, use);
 }
 static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) {   // *use is not retained: a pool's buffer, the zero bank or an arena block, each held by its table
@@ -731,7 +795,9 @@ static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const
         if (ubd_covers(u->addr, u->addr + ul)) gpu = ubd_shadow(u->addr, u->addr + ul);
         else if (ubp_get(u->addr, u->addr + ul, &g, &c)) gpu = g;
         else RED_ONCE(92, "a uniform update deferred inside the pass covers only part of the binding (stage %d cb%d): the content before the update is read", nvn_stage, reg);
+        return gpu;
     }
+    if (__builtin_expect(mtl_ub_snap_mode() != 0, 1)) return ub_snap(u->addr, ul, u->size, gpu, use);
     return gpu;
 }
 // DMSH_CBSIZE_BANK: a computed-offset read past its slot's size rounded to 256 gives 0, as on Maxwell; 0 for an unbound slot. A stage's last table (g_cbsc) serves
