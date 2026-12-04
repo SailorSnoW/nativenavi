@@ -121,6 +121,8 @@ uint64_t now_ns(void);
 uint64_t guest_ns(void);
 uint64_t guest_ns_at_host_time(uint64_t host_ns);
 int guest_clock_pinned(void);  // frozen or DM_DETCLOCK: every host time maps to one guest time
+int guest_clock_frozen(void);  // frozen for any reason of guest_clock_freeze_for, not DM_DETCLOCK
+int dm_focus_seen(void);       // the focus state the game sees: 1 in focus with no library applet open (hle_oe.c)
 uint64_t guest_ticks(void);           // 31.25 MHz
 uint64_t guest_tick_hz(void);
 int dm_detclock_enabled(void);

@@ -75,6 +75,7 @@ void dm_applet_enter(const char *name) {
 }
 void dm_applet_leave(void) { focus_sync(-1); }
 int dm_focus_now(void) { return atomic_load(&g_focus); }
+int dm_focus_seen(void) { return atomic_load(&g_seen); }
 uint64_t dm_focus_in_since(void) { return atomic_load(&g_focus_in_ns); }
 void dm_focus_set(int st) {
     if (st < 1 || st > 3) die("dm_focus_set: invalid state %d", st);

@@ -1203,11 +1203,21 @@ int mtl_link_wait_vsync(uint64_t *seen, uint64_t timeout_ns) {
     return 1;
 }
 
+// Read without the owners' locks (g_rb_mu, g_pq_mu): a state dump, which a held lock must not stop
 void mtl_wait_state_dump(void) {
-    MLOG("wait points: main fence submitted %llu / completed %llu; main allocator fences [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; present queue in %llu / done %llu; main command buffer encoding %d, submit thread set %d",
-         (unsigned long long)g_fence, (unsigned long long)g_done, (unsigned long long)g_alloc_fence[0], (unsigned long long)g_alloc_fence[1], (unsigned long long)g_alloc_fence[2],
+    uint64_t fence = atomic_load_explicit(&g_fence, memory_order_relaxed), done = atomic_load_explicit(&g_done, memory_order_relaxed);
+    MLOG("wait points: main fence submitted %llu / completed %llu; main allocator fences [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; "
+         "encode started %d head %d busy %d sleeping %d held %d drain %d queued %llu; ubc head %llu / done %llu sleeping %u waiting %u; "
+         "present queue in %llu / read %llu / done %llu inflight %d link %d discard %d; main command buffer encoding %d, submit thread set %d",
+         (unsigned long long)fence, (unsigned long long)done, (unsigned long long)g_alloc_fence[0], (unsigned long long)g_alloc_fence[1], (unsigned long long)g_alloc_fence[2],
          atomic_load(&g_up_pending), atomic_load(&g_up_alloc_busy[0]), atomic_load(&g_up_alloc_busy[1]), atomic_load(&g_up_alloc_busy[2]), g_up_seq, g_up_cb != nil,
-         (unsigned long long)g_pq_in, (unsigned long long)g_pq_done, g_cb != nil, atomic_load(&g_sub_thread_set));
+         __atomic_load_n(&g_rb_started, __ATOMIC_RELAXED), __atomic_load_n(&g_rb_head, __ATOMIC_RELAXED) != NULL, __atomic_load_n(&g_rb_busy, __ATOMIC_RELAXED),
+         __atomic_load_n(&g_rb_sleeping, __ATOMIC_RELAXED), atomic_load(&g_rx_held), atomic_load(&g_rx_drain), (unsigned long long)atomic_load(&g_rx_queued),
+         (unsigned long long)atomic_load(&g_ubc_head), (unsigned long long)atomic_load(&g_ubc_done), atomic_load(&g_ubc_sleeping), atomic_load(&g_ubc_waiting),
+         (unsigned long long)__atomic_load_n(&g_pq_in, __ATOMIC_RELAXED), (unsigned long long)__atomic_load_n(&g_pq_read, __ATOMIC_RELAXED),
+         (unsigned long long)__atomic_load_n(&g_pq_done, __ATOMIC_RELAXED), __atomic_load_n(&g_pq_inflight, __ATOMIC_RELAXED),
+         __atomic_load_n(&g_link_owns_layer, __ATOMIC_RELAXED), atomic_load(&g_present_discard), g_cb != nil, atomic_load(&g_sub_thread_set));
+    if (done < fence) cbs_fly_report_trylock(done + 1);
 }
 void mtl_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_alloc_waits; *grown = g_alloc_grown; *n = g_alloc_n; }
 // Memory census (diagnostic). Under no lock of the caller's.

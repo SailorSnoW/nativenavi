@@ -14,20 +14,61 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
-static _Atomic uint64_t g_watch_last_ns;
+static _Atomic uint64_t g_watch_last_ns, g_frame_count;
 static unsigned g_watch_stall;
+static _Atomic uint64_t g_stall_log_ns;   // DM_STALL_LOG
+static _Atomic int g_watch_started;
 static void (*g_dump_hook)(void);
 static void (*g_wait_dump)(void);
 static _Atomic int g_ending;
 int crash_ending(void) { return atomic_load_explicit(&g_ending, memory_order_relaxed); }
 void crash_end_begin(void) { atomic_store(&g_ending, 1); }
+#ifndef dm_focus_seen
+__attribute__((weak)) int dm_focus_seen(void) { return 1; }   // hle_oe.c
+#endif
+#ifndef guest_clock_frozen
+__attribute__((weak)) int guest_clock_frozen(void) { return 0; }   // hle_os.c
+#endif
 
 static uint64_t watch_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
-void crash_watch_frame(void) { atomic_store(&g_watch_last_ns, watch_now_ns()); }
+static uint64_t stall_log_parse(const char *env) {   // unset: 10 s; 0 or not a number: off; at most an hour
+    if (!env) return 10000000000ull;
+    char *end = NULL;
+    long s = strtol(env, &end, 10);
+    if (end == env || s <= 0) return 0;
+    return (uint64_t)(s > 3600 ? 3600 : s) * 1000000000ull;
+}
+// The silence counts only while active (focused, no library applet, the guest clock running, no reset under way), from the later of
+// the last frame and the start of the activity; once per frame that stays, at most four times a run
+typedef struct { int dumps; uint64_t active_since, dumped_frame, last_dump; } stall_log_state;
+static int stall_log_check(stall_log_state *st, uint64_t frames, uint64_t last_ns, uint64_t now, uint64_t threshold_ns, int active, uint64_t *elapsed_ns) {
+    if (!threshold_ns || !frames || st->dumps >= 4) return 0;
+    if (!active) { st->active_since = 0; return 0; }
+    if (!st->active_since) st->active_since = now;
+    if (last_ns > now) return 0;
+    uint64_t since = last_ns > st->active_since ? last_ns : st->active_since;
+    if (now < since || now - since < threshold_ns || st->dumped_frame == frames) return 0;
+    if (st->last_dump && now >= st->last_dump && now - st->last_dump < threshold_ns) return 0;
+    st->dumps++; st->dumped_frame = frames; st->last_dump = now;
+    if (elapsed_ns) *elapsed_ns = now - since;
+    return 1;
+}
+static void *watchdog_main(void *arg);
+static void watchdog_start(void) {
+    if (atomic_exchange(&g_watch_started, 1)) return;
+    pthread_t th;
+    if (pthread_create(&th, NULL, watchdog_main, NULL)) die("watchdog thread");
+    pthread_detach(th);
+}
+void crash_watch_frame(void) {
+    atomic_store(&g_watch_last_ns, watch_now_ns());
+    atomic_fetch_add_explicit(&g_frame_count, 1, memory_order_release);
+    if (atomic_load_explicit(&g_stall_log_ns, memory_order_relaxed) && !atomic_load_explicit(&g_watch_started, memory_order_relaxed)) watchdog_start();
+}
 static int watch_sample(const char *path) {
     char pid[32];
     snprintf(pid, sizeof pid, "%d", (int)getpid());
@@ -48,11 +89,22 @@ static int watch_sample(const char *path) {
 }
 static void *watchdog_main(void *arg) {
     (void)arg;
+    pthread_setname_np("dm watchdog");
+    stall_log_state sl = {0};
     for (;;) {
-        usleep(250000);
+        uint64_t sl_ns = atomic_load_explicit(&g_stall_log_ns, memory_order_relaxed);
+        useconds_t nap = g_watch_stall ? 250000 : 1000000;
+        if (sl_ns && sl_ns / 4000 < nap) nap = (useconds_t)(sl_ns / 4000 ? sl_ns / 4000 : 1000);
+        usleep(nap);
         // last before now: the other order can make now - last underflow
+        uint64_t frames = atomic_load_explicit(&g_frame_count, memory_order_acquire);
         uint64_t last = atomic_load(&g_watch_last_ns);
-        uint64_t now = watch_now_ns();
+        uint64_t now = watch_now_ns(), sl_el = 0;
+        int active = dm_focus_seen() == 1 && !guest_clock_frozen() && !atomic_load(&dm_reset_stop);
+        if (stall_log_check(&sl, frames, last, now, sl_ns, active, &sl_el)) {
+            LOG("[RED] freeze: no frame presented for %.1f s while focused (frames %llu); dumping state", (double)sl_el / 1e9, (unsigned long long)frames);
+            crash_dump_now("no frame presented while focused");
+        }
         if (last > now) continue;
         if (g_watch_stall && now - last >= (uint64_t)g_watch_stall * 1000000000ull) {
             crash_end_begin();
@@ -295,15 +347,15 @@ void crash_install(void) {
     crash_thread_init();
     struct sigaction sa = {.sa_sigaction = on_crash, .sa_flags = SA_SIGINFO | SA_ONSTACK};
     sigaction(SIGALRM, &sa, 0);
-    // Only when DM_WATCH / DM_WATCH_STALL is set: the pause menu stops presenting frames
+    // The killing watchdogs only when DM_WATCH / DM_WATCH_STALL is set: the pause menu stops presenting frames. DM_STALL_LOG only dumps,
+    // from the first frame on: docs/reference/threads.md#a-freeze-in-play-left-no-dump-in-the-log
+    atomic_store_explicit(&g_stall_log_ns, stall_log_parse(getenv("DM_STALL_LOG")), memory_order_relaxed);
     const char *watch = getenv("DM_WATCH"), *stall = getenv("DM_WATCH_STALL");
     if (watch) alarm(atoi(watch));
     if (watch || stall) {
         g_watch_stall = stall && atoi(stall) > 0 ? (unsigned)atoi(stall) : 15;
         atomic_store(&g_watch_last_ns, watch_now_ns());
-        pthread_t th;
-        if (pthread_create(&th, NULL, watchdog_main, NULL)) die("watchdog thread");
-        pthread_detach(th);
+        watchdog_start();
     }
     sigaction(SIGSEGV, &sa, 0);
     sigaction(SIGBUS, &sa, 0);

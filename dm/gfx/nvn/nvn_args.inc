@@ -891,8 +891,7 @@ static void ind_fly_put(const char *key, uint64_t ind, uint64_t off, void *buf) 
     g_ind_fly[i].fence = g_fence + 1; g_ind_fly[i].ind = ind; g_ind_fly[i].off = off; g_ind_fly[i].buf = buf; strlcpy(g_ind_fly[i].key, key, CBS_KEY);
     pthread_mutex_unlock(&g_cbs_mu);
 }
-static void cbs_fly_report(uint64_t fence) {
-    pthread_mutex_lock(&g_cbs_mu);
+static void cbs_fly_report_locked(uint64_t fence) {
     for (uint32_t i = 0; i < CBS_FLY; i++) if (g_cbs_fly[i].l && g_cbs_fly[i].fence == fence) {
         const cbs_list *l = g_cbs_fly[i].l; char b[CBS_SHOW * (CBS_KEY + 1) + 32], *e = b; *b = 0;
         for (uint32_t k = 0; k < l->n && k < CBS_SHOW; k++) e += snprintf(e, sizeof b - (size_t)(e - b), "%s%s", k ? " " : "", l->e[k].key);
@@ -902,6 +901,15 @@ static void cbs_fly_report(uint64_t fence) {
         const uint32_t *g = (const uint32_t *)((uint8_t *)[(__bridge id<MTLBuffer>)g_ind_fly[i].buf contents] + g_ind_fly[i].off);
         MLOG("[RED]   its indirect dispatch of %s: %u x %u x %u groups now at %#llx", g_ind_fly[i].key, g[0], g[1], g[2], (unsigned long long)g_ind_fly[i].ind);
     }
+}
+static void cbs_fly_report(uint64_t fence) {
+    pthread_mutex_lock(&g_cbs_mu);
+    cbs_fly_report_locked(fence);
+    pthread_mutex_unlock(&g_cbs_mu);
+}
+static void cbs_fly_report_trylock(uint64_t fence) {   // a state dump: the thread that holds the lock may be the one that hangs
+    if (pthread_mutex_trylock(&g_cbs_mu)) return;
+    cbs_fly_report_locked(fence);
     pthread_mutex_unlock(&g_cbs_mu);
 }
 static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_unretained NvShader *sh, int nvn_stage, int metal_vertex);
