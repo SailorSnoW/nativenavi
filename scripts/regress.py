@@ -57,6 +57,7 @@ tree_tar = load_module('tree_tar', REPO / 'dm/tools/tree_tar.py')
 shader_cache = load_module('shader_cache', REPO / 'dm/tools/shader_cache.py')
 shader_lib = load_module('shader_lib', REPO / 'dm/tools/shader_lib.py')
 rewrite_outputs = load_module('rewrite_outputs', REPO / 'dm/tools/rewrite_outputs.py')
+dmsh_mtlcache = load_module('dmsh_mtlcache', REPO / 'dm/gfx/tools/dmsh_mtlcache.py')
 rfs = shader_lib.romfs
 ROOT = Path(os.environ.get('REGRESS_ROOT', ''))
 GAMES = Path(os.environ.get('REGRESS_GAMES', ''))
@@ -333,7 +334,7 @@ def toolchain_fp():
     out = []
     for cmd in (['xcrun', '-sdk', 'macosx', 'metal', '--version'], ['xcrun', '-sdk', 'macosx', '--show-sdk-build-version']):
         r = sh(cmd); out.append(r.stdout + r.stderr)
-    return hashlib.sha256('\0'.join(re.sub(r'(?m)^InstalledDir:.*\n?', '', o) for o in out).encode()).hexdigest()   # the mount InstalledDir names changes at each boot
+    return hashlib.sha256('\0'.join(dmsh_mtlcache.drop_host_lines(o) for o in out).encode()).hexdigest()   # as the compile cache keys the compiler: not the mount or the build Mac's macOS
 
 
 def chain_key(tree, g, tools):

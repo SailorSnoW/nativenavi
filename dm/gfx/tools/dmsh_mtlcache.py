@@ -25,7 +25,13 @@ def clone(src, dst):
 def compiler_id(sdk):
     def run(*a): return subprocess.run(['xcrun', '-sdk', sdk, *a], capture_output=True, text=True).stdout
     tools = ''.join(run(t, '--version') for t in ('metal', 'metallib'))
-    return re.sub(r'(?m)^InstalledDir:.*\n?', '', tools) + run('--show-sdk-version') + run('--show-sdk-build-version')   # the install path changes with each toolchain mount
+    return drop_host_lines(tools) + run('--show-sdk-version') + run('--show-sdk-build-version')
+
+
+def drop_host_lines(version_text):
+    """A Metal tool's --version text without the lines that name the machine: InstalledDir (the toolchain's mount, renamed at each boot) and Target
+    (air64-apple-darwin<the build Mac's macOS>). Target reaches no output: every compile names its SDK (-isysroot in dmsh_build.MAC_RUN) and deployment target (dmsh_chain.MAC_METAL)."""
+    return re.sub(r'(?m)^(InstalledDir|Target):.*\n?', '', version_text)
 
 
 class Cache:

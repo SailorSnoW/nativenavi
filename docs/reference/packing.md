@@ -240,9 +240,17 @@ The packing script (`scripts/build_app.py`, `scripts/pack_nup.py`): the NUP, the
 
 - **Symptom:** the first build after restarting the Mac runs `Mac shaders` again (a cache check of every shader, the library image written again) though nothing changed.
 - **Cause:** the step's reuse key hashes the output of `xcrun -sdk macosx metal --version`, whose last line, `InstalledDir:`, names the mount of the Metal toolchain; since Xcode 26 that is a cryptex whose folder takes a new random suffix at each boot (on this Mac `…/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.cFLtuZ/…`). `regress.py`'s chain keys hashed it too.
-- **Fix:** `build_app.py` `fingerprint` (its `cmd` items) and `regress.py` `toolchain_fp` drop `InstalledDir:` lines, as `dmsh_mtlcache.compiler_id` did already; the version, target and SDK build lines still count (upstream nxnative cdd91f0a).
+- **Fix:** `build_app.py` `fingerprint` (its `cmd` items) and `regress.py` `toolchain_fp` drop `InstalledDir:` lines, as `dmsh_mtlcache.compiler_id` did already; the version and SDK build lines still count (upstream nxnative cdd91f0a). The Metal tools' `Target:` line is dropped too: [A macOS update builds every shader again](#a-macos-update-builds-every-shader-again).
 - **Found on:** in nxnative, on its NSP script; the line is in this Mac's output (Xcode 27.2).
-- **Check:** `test_shader_toolchain_cache.py` (`test_metal_remount_preserves_reuse`), `test_regress.py` (`test_toolchain_fingerprint_survives_a_remount`).
+- **Check:** `test_shader_toolchain_cache.py` (`test_metal_remount_or_macos_update_preserves_reuse`), `test_regress.py` (`test_toolchain_fingerprint_survives_a_remount_or_a_macos_update`).
+
+### A macOS update builds every shader again
+
+- **Symptom:** the first build after a macOS update that keeps the Xcode and its Metal toolchain (27.2 to 27.3) translates and compiles every shader again (about 42,850), and `regress.py` builds every chain again.
+- **Cause:** `metal --version` prints `Target: air64-apple-darwin27.2.0`, the compiler's default triple, named after the running macOS. `dmsh_mtlcache.compiler_id` kept that line, and its text is `METAL_FP` in every shader's cache key (`dmsh_build.py`) and the compile cache's identity; the packing script's shader step key and `regress.py`'s `toolchain_fp` hashed it too. No compile uses the default triple: `dmsh_build.MAC_RUN` names its SDK (`-isysroot`) and its deployment target (`-mmacosx-version-min`). Without the SDK, `metal` leaves the SDK version out of the `.air`.
+- **Fix:** `dmsh_mtlcache.drop_host_lines` drops `Target:` and `InstalledDir:`; `compiler_id`, the packing script's `tool` items (the Metal tools in its shader step key) and `toolchain_fp` use it. The compiler's and linker's versions and the SDK's version and build still count (upstream nxnative 1930891e1476).
+- **Found on:** in nxnative, on two Macs with macOS 26.6.2 and 27.0 and the same Metal and SDK: byte-identical `.air` and `.metallib` for 47 of 47 Ocarina of Time shaders. On this Mac (macOS 27.2, Metal 32023.922), a shader compiled with `-target air64-apple-darwin25.6.0` or `27.3.0` added to the build's flags gave the `.air` of the default triple.
+- **Check:** `test_shader_toolchain_cache.py` (`CompilerIdentity`, `MetalSdkSelection`), `test_shader_pch.py` (`test_direct_tools_match_xcrun_bytes_and_require_isysroot`), and the remount tests above.
 
 ### An old NUP cache stamp makes the build unpack again
 

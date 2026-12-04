@@ -15,6 +15,8 @@ import shader_cache
 import vol_space
 import pso_carry
 import rewrite_outputs
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dm/gfx/tools"))
+import dmsh_mtlcache
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_nup
 
@@ -618,10 +620,11 @@ def files_under(d):
 
 
 def fingerprint(*items, env=None):
-    """('files', paths) = names and content; ('tree', d) = path and size; ('stat', d) = path, size and mtime; ('cmd', argv) = version output; else repr"""
+    """('files', paths) = names and content; ('tree', d) = path and size; ('stat', d) = path, size and mtime; ('cmd', argv) = version output;
+    ('tool', argv) = a Metal tool's, without the build Mac's lines (dmsh_mtlcache.drop_host_lines), as the per-shader keys take it; else repr"""
     h = hashlib.sha256()
     for it in items:
-        kind, v = it if isinstance(it, tuple) and len(it) == 2 and it[0] in ('files', 'tree', 'stat', 'cmd') else ('repr', it)
+        kind, v = it if isinstance(it, tuple) and len(it) == 2 and it[0] in ('files', 'tree', 'stat', 'cmd', 'tool') else ('repr', it)
         h.update(f'\0{kind}\0'.encode())
         if kind == 'files':
             for p in map(rfs.Path, v):
@@ -634,9 +637,10 @@ def fingerprint(*items, env=None):
                 else: h.update(fh.digest())
         elif kind in ('tree', 'stat'):
             for rel, st in files_under(v): h.update(f'{rel}\0{st.st_size}\0{st.st_mtime_ns if kind == "stat" else ""}\n'.encode())
-        elif kind == 'cmd':
-            try:   # metal --version ends with InstalledDir:, the toolchain's mount, renamed at each boot (dmsh_mtlcache.compiler_id strips it too)
-                r = subprocess.run(v, env=env, capture_output=True, text=True, timeout=120); h.update(re.sub(r'(?m)^InstalledDir:.*\n?', '', r.stdout + r.stderr).encode())
+        elif kind in ('cmd', 'tool'):
+            try:
+                r = subprocess.run(v, env=env, capture_output=True, text=True, timeout=120); out = r.stdout + r.stderr
+                h.update((dmsh_mtlcache.drop_host_lines(out) if kind == 'tool' else re.sub(r'(?m)^InstalledDir:.*\n?', '', out)).encode())   # InstalledDir: a mount renamed at each boot
             except (OSError, subprocess.TimeoutExpired): h.update(b'missing')
         else: h.update(repr(v).encode())
     return h.hexdigest()
@@ -1180,7 +1184,7 @@ def spirv_cross(repo, env=None):
 
 def toolchain(repo, env=None):   # Metal is a separate Xcode download
     return (('cmd', ['xcodebuild', '-version']), ('files', [spirv_cross(repo, env)]),
-            *(('cmd', ['xcrun', '-sdk', 'macosx', *args]) for args in (['metal', '--version'], ['metallib', '--version'], ['--show-sdk-version'], ['--show-sdk-build-version'])))
+            *(('tool', ['xcrun', '-sdk', 'macosx', *args]) for args in (['metal', '--version'], ['metallib', '--version'], ['--show-sdk-version'], ['--show-sdk-build-version'])))
 
 
 def prune_stale_chains(sh, chain):
