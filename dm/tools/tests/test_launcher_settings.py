@@ -1,4 +1,4 @@
-"""The launcher's settings (dm/games/settings.tsv through dm/games/settings.py): rows by profile, single-screen sections, toggle values and the strict format;
+"""The launcher's settings (dm/games/settings.tsv through dm/games/settings.py): rows by profile, sections (the window's tabs) and groups, toggle values and the strict format;
 the meta column's optional fields, and the written list against docs/launcher.schema.json, the contract front ends read."""
 import importlib.util
 import json
@@ -41,7 +41,7 @@ class LauncherSettingsTests(unittest.TestCase):
 
     def test_upscaling_is_opt_in(self):
         s = build(OOT)['DM_PRESENT_UPSCALE']
-        self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Game', 'off'))
+        self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Graphics', 'off'))
         self.assertEqual(s['options'], [['off', 'Standard'], ['metalfx', 'MetalFX']])
 
     def test_hdr_is_listed_only_when_main_imports_the_hdr_query(self):
@@ -60,7 +60,7 @@ class LauncherSettingsTests(unittest.TestCase):
                 self.assertEqual('DM_HDR' in rows, listed)
                 if listed:   # the host reads 0 and 2 (nvn_present.inc hdr_mode_parse): upstream's 1, an inverse tone map, is not offered
                     s = rows['DM_HDR']
-                    self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Game', '0'))
+                    self.assertEqual((s['kind'], s['section'], s['default']), ('choice', 'Graphics', '0'))
                     self.assertEqual(s['options'], [['0', 'Off'], ['2', "Game's HDR"]])
                 self.assertEqual(conforms(out, schema, schema), [])
 
@@ -79,7 +79,7 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertEqual([e for e, s in oot.items() if s['section'] == 'Performance'], PERFORMANCE_NVN)
         # nvn_archive.inc pso4_on: on; nvn_rec.h rec_on: on by default
         self.assertEqual((oot['DM_PSO_MTL4']['default'], oot['DM_PSO_PREBUILD']['default'], oot['DM_NVN_ENC_THREAD']['default'], oot['DM_METAL_HUD']['default']), ('1', '1', '1', '0'))
-        self.assertEqual(list(dict.fromkeys(s['section'] for s in oot.values())), ['Game', 'Controls', 'Performance'])
+        self.assertEqual(list(dict.fromkeys(s['section'] for s in oot.values())), ['Graphics', 'Controls', 'General', 'Performance'])
         self.assertIn('DM_FPS_HOLD', oot)   # a frame step (fps_target), as the Frame rate row
         self.assertIn('first start', oot['DM_PSO_PREBUILD']['note'])   # it runs once in the prepare step, before the first frame
 
@@ -105,9 +105,9 @@ class LauncherSettingsTests(unittest.TestCase):
             (tools / 'E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips').write_bytes(b'PATCH')
             listed = settings.build(OOT, tmp, Path(tmp) / 'control.nacp')['settings']
         s = {r['env']: r for r in listed}['DM_PRACTICE']
-        self.assertEqual((s['kind'], s['section'], s['default'], s['on'], s['off'], s['level']), ('toggle', 'Practice', '0', '1', '0', 'basic'))   # hle_practice.c loads them on 1 only
+        self.assertEqual((s['kind'], s['section'], s['group'], s['default'], s['on'], s['off'], s['level']), ('toggle', 'Speedrun', 'Practice', '0', '1', '0', 'basic'))   # hle_practice.c loads them on 1 only
         self.assertIn('right stick down', s['note'])   # how the menu opens (sloperinaGZ's USAGE.md)
-        self.assertEqual(list(dict.fromkeys(r['section'] for r in listed)), ['Game', 'Controls', 'Performance', 'Practice'])
+        self.assertEqual(list(dict.fromkeys(r['section'] for r in listed)), ['Graphics', 'Controls', 'Speedrun', 'General', 'Performance'])
 
     def test_written_list_follows_the_schema(self):
         schema = json.loads((ROOT / 'docs/launcher.schema.json').read_text(encoding='utf-8'))
@@ -120,12 +120,13 @@ class LauncherSettingsTests(unittest.TestCase):
             listed = settings.build(OOT, tmp, Path(tmp) / 'control.nacp')
         rows = {s['env']: s for s in listed['settings']}
         self.assertEqual(listed['schema'], 1)
-        self.assertEqual([e for e, s in rows.items() if s.get('level') == 'basic'], ['DM_FPS_TARGET', 'DM_OPMODE', 'DM_LANG', 'DM_FULLSCREEN', 'DM_DISCORD', 'DM_SPEEDRUN', 'DM_SPEEDRUN_HIDE', 'DM_RUMBLE', 'DM_PAD_DEADZONE'])
+        self.assertEqual([e for e, s in rows.items() if s.get('level') == 'basic'], ['DM_FULLSCREEN', 'DM_OPMODE', 'DM_FPS_TARGET', 'DM_PAD_DEADZONE', 'DM_RUMBLE', 'DM_SPEEDRUN', 'DM_SPEEDRUN_HIDE', 'DM_LANG', 'DM_DISCORD'])
         self.assertNotIn('DM_SPEEDRUN', build(OOT))   # an unregistered build without SPEEDRUN in main.fixups.tsv offers no dead timer
         self.assertNotIn('DM_SPEEDRUN_HIDE', build(OOT))
         self.assertEqual(rows['DM_RUMBLE_GAIN']['needs'], 'DM_RUMBLE=1')
+        self.assertEqual([rows[e]['group'] for e in ('DM_RUMBLE', 'DM_RUMBLE_GAIN', 'DM_RUMBLE_MIN', 'DM_SPEEDRUN', 'DM_SPEEDRUN_HIDE')], ['Rumble'] * 3 + ['Timer'] * 2)
         self.assertEqual((rows['DM_SPEEDRUN_HIDE']['needs'], rows['DM_SPEEDRUN_HIDE']['default']), ('DM_SPEEDRUN=1', '0'))   # drawn under the timer's row, off as tested
-        self.assertFalse({'level', 'needs', 'test'} & set(rows['DM_METAL_HUD']), 'a row without meta has no optional fields')
+        self.assertFalse({'level', 'needs', 'test', 'group'} & set(rows['DM_METAL_HUD']), 'a row without meta has no optional fields')
 
     def test_stick_dead_zone_row_carries_the_stick_test(self):   # DM_PAD_DEADZONE: the host reads it as dm_pad_deadzone() (dm_input.h); the window's stick test draws it (test=sticks)
         s = build(OOT)['DM_PAD_DEADZONE']
@@ -134,11 +135,11 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertIn('dead zone', s['note'])
 
     def test_meta_is_strict(self):
-        self.assertEqual(settings.meta('level=basic; needs=DM_RUMBLE=1; test=sticks', 1), {'level': 'basic', 'needs': 'DM_RUMBLE=1', 'test': 'sticks'})
+        self.assertEqual(settings.meta('level=basic; needs=DM_RUMBLE=1; test=sticks; group=Rumble', 1), {'level': 'basic', 'needs': 'DM_RUMBLE=1', 'test': 'sticks', 'group': 'Rumble'})
         self.assertEqual(settings.meta('', 1), {})
         for bad, why in [('colour=red', 'unknown meta key'), ('level', 'unknown meta key'), ('level=basic;level=basic', 'twice'),
                          ('level=advanced', 'does not match'), ('needs=DM_RUMBLE', 'does not match'), ('needs=rumble=1', 'does not match'),
-                         ('test=axes', 'does not match')]:
+                         ('test=axes', 'does not match'), ('group=rumble', 'does not match'), ('group=', 'does not match')]:
             with self.subTest(bad=bad), self.assertRaises(SystemExit) as e:
                 settings.meta(bad, 1)
             self.assertIn(why, str(e.exception))
@@ -163,12 +164,14 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertNotEqual(conforms({'schema': 1, 'game': OOT, 'settings': [{**row, 'kind': 'slider'}]}, schema, schema), [])
 
     def test_table_format_is_strict(self):
-        good = 'DM_X\ttoggle\t-\t0\talways\tGame\tX\n'
-        for bad, why in [('DM_X\ttoggle\t-\t0\talways\tGame\tX\t\tlevel=basic\textra\n', 'columns'),
-                         ('DM_X\ttoggle\t-\t0\talways\tGame\tX\t\tneeds=DM_NOPE=1\n', 'no row sets'),
-                         ('DM_Y\ttoggle\t-\t0\talways\tGame\tY\t\tneeds=DM_X=on\n', 'never takes'),
+        good = 'DM_X\ttoggle\t-\t0\talways\tGeneral\tX\t\tgroup=Main\n'
+        for bad, why in [('DM_X\ttoggle\t-\t0\talways\tGeneral\tX\t\tlevel=basic\textra\n', 'columns'),
+                         ('DM_X\ttoggle\t-\t0\talways\tGeneral\tX\t\tneeds=DM_NOPE=1\n', 'no row sets'),
+                         ('DM_Y\ttoggle\t-\t0\talways\tGeneral\tY\t\tneeds=DM_X=on; group=Main\n', 'never takes'),
+                         ('DM_Y\ttoggle\t-\t0\talways\tGeneral\tY\t\tneeds=DM_X=1\n', 'section and group'),   # under its main row: the same card
+                         ('DM_Y\ttoggle\t-\t0\talways\tControls\tY\t\tneeds=DM_X=1; group=Main\n', 'section and group'),
                          ('DM_X\ttoggle\t-\t0\talways\tX\n', 'columns'), ('DM_X\ttoggle\t-\t0\talways\tsecret\tX\n', 'section'),
-                         ('DM_X\ttoggle\ton\t0\talways\tGame\tX\n', 'toggle values'), ('DM_X\ttoggle\t-\t2\talways\tGame\tX\n', 'defaults to 0 or 1')]:
+                         ('DM_X\ttoggle\ton\t0\talways\tGeneral\tX\n', 'toggle values'), ('DM_X\ttoggle\t-\t2\talways\tGeneral\tX\n', 'defaults to 0 or 1')]:
             with self.subTest(why=why), tempfile.TemporaryDirectory() as tmp:
                 (Path(tmp) / 'settings.tsv').write_text('# header\n' + good + bad, encoding='utf-8')
                 with patch.object(settings, 'HERE', Path(tmp)), \

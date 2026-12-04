@@ -9,7 +9,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'tools'))
 import game, nacp, nso_syms
 
-SECTIONS = ('Game', 'Controls', 'Performance', 'Practice')
+SECTIONS = ('Graphics', 'Controls', 'Speedrun', 'General', 'Performance')
 SCHEMA = 1   # docs/launcher.schema.json; it grows only by optional fields
 PRACTICE_DIR = 'practice'
 VI_HDR_QUERY = '_ZN2nn2vi21QueryDisplayHdrStatus'   # the prefix nvn_present.inc mtl_hdr_game_native asks dm_game_imports for
@@ -18,6 +18,7 @@ META = {
     'level': r'basic',
     'needs': r'DM_[A-Z0-9_]+=[^;=]+',        # a sub-setting, drawn only while the row that sets <VAR> has that value
     'test': r'sticks',                        # the Mac settings window draws the controller's sticks with this row's dead zone under it
+    'group': r'[A-Z][A-Za-z0-9 &/-]{0,31}',   # the card the row goes in within its section, under this heading
 }
 
 
@@ -96,6 +97,7 @@ def build(gid, patched, control):
         return len(parts) == 1 or all(shown(c, n) for c in parts[1].split('&'))
 
     out, table = [], {r[1][0]: takes(r[1][1], r[1][2]) for r in rows()}
+    place = {c[0]: (c[5], meta(c[8], n).get('group')) for n, c in rows()}
     for n, (var, kind, values, default, cond, section, label, note, extra) in rows():
         m = meta(extra, n)
         if 'needs' in m:
@@ -103,6 +105,7 @@ def build(gid, patched, control):
             if need not in table: sys.exit(f'settings.tsv:{n}: needs names a variable no row sets: {m["needs"]}')
             can = table[need]
             if can is not None and want not in can: sys.exit(f'settings.tsv:{n}: needs a value {need} never takes: {want} (it takes {", ".join(sorted(can))})')
+            if place[need] != (section, m.get('group')): sys.exit(f'settings.tsv:{n}: a sub-setting goes in the section and group of {need}')
         if not shown(cond, n): continue
         s = {'env': var, 'kind': kind, 'section': section, 'label': label, 'note': note, 'default': value(default, n), **m}
         if kind == 'choice':

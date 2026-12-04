@@ -142,8 +142,8 @@ class PackReuse(unittest.TestCase):
             'pso/gpu-prewarm-00.mtl4a': b'bases', 'pso/gpu-prewarm-00.keys': b'DMPSOIX1', 'pso/prewarm.tsv': b'stamp',
             'env.txt': b'DM_TEST=1', 'split.tsv': b'split', 'icon.jpg': b'jpeg', 'source/launcher.c': b'launcher',
             'host/romfs_image.h': b'validator', 'tools/romfs.py': b'reader', 'tools/nso_syms.py': b'symbols',
-            'source/Launcher.swift': b'window', 'source/LauncherSettings.swift': b'model', 'source/LauncherRow.swift': b'rows',
-            'source/LauncherSticks.swift': b'sticks', 'source/LauncherPractice.swift': b'practice',
+            'source/Launcher.swift': b'window', 'source/LauncherView.swift': b'view', 'source/LauncherSettings.swift': b'model', 'source/LauncherRow.swift': b'rows',
+            'source/LauncherSticks.swift': b'sticks', 'source/LauncherMicrophone.swift': b'microphone', 'source/LauncherPractice.swift': b'practice',
         }
         for n in pack_app.TABLES: files['profile/' + n] = n.encode()
         for n, content in files.items(): (t / n).write_bytes(content)
@@ -236,7 +236,8 @@ class PackReuse(unittest.TestCase):
         names = ['dmhost', 'patched/main.patched.bin', 'patched/main.fixups.tsv', 'patched/main.gates.tsv', 'patched/main.cuts.tsv',
                  'patched/main.obs.tsv', 'msl/k.metallib', 'msl/k.json', 'msl/inputs.tsv', 'font/nintendo_ext.ttf',
                  'pso/gpu.mtl4a', 'pso/prebuilt.tsv', 'pso/rest_pairs.tsv', 'pso/archive.tsv', 'pso/gpu-prewarm-00.mtl4a', 'pso/gpu-prewarm-00.keys', 'pso/prewarm.tsv', 'env.txt', 'icon.jpg', 'source/launcher.c',
-                 'tools/nso_syms.py', 'source/Launcher.swift', 'source/LauncherSettings.swift', 'source/LauncherRow.swift', 'source/LauncherSticks.swift', 'source/LauncherPractice.swift']
+                 'tools/nso_syms.py', 'source/Launcher.swift', 'source/LauncherView.swift', 'source/LauncherSettings.swift', 'source/LauncherRow.swift', 'source/LauncherSticks.swift',
+                 'source/LauncherMicrophone.swift', 'source/LauncherPractice.swift']
         names += ['profile/' + n for n in pack_app.TABLES]
         for name in names:
             with self.subTest(name=name):
@@ -309,7 +310,9 @@ class PackReuse(unittest.TestCase):
         self.assertIn('-c', c); self.assertIn('-parse-as-library', s)
         self.assertEqual(s[s.index('-o') + 1], str(Path(self.args.out).resolve().with_name('Game.app.partial') / 'Contents/MacOS/nativenavi'))
         self.assertIn(c[c.index('-o') + 1], s)
-        self.assertEqual([Path(x).name for x in s if x.endswith('.swift')], ['Launcher.swift', 'LauncherSettings.swift', 'LauncherRow.swift', 'LauncherSticks.swift', 'LauncherPractice.swift'])
+        self.assertEqual([Path(x).name for x in s if x.endswith('.swift')], ['Launcher.swift', 'LauncherView.swift', 'LauncherSettings.swift', 'LauncherRow.swift', 'LauncherSticks.swift',
+                                                                            'LauncherMicrophone.swift', 'LauncherPractice.swift'])
+        self.assertEqual(s[s.index('-swift-version') + 1], '6')   # strict concurrency: the entry points run on launcher.c's main thread (MainActor.assumeIsolated)
         self.assertIn('GameController', s)   # the stick test reads the controller (LauncherSticks.swift)
 
     def test_selected_file_modes_and_file_additions_and_removals_invalidate(self):
@@ -524,7 +527,8 @@ class PackReuse(unittest.TestCase):
     def test_missing_selected_inputs_fail_before_reuse_or_partial_creation(self):
         self.pack()
         for name in ('dmhost', 'patched/main.fixups.tsv', 'msl/k.metallib', 'romfs/marker', 'pso/prebuilt.tsv', 'env.txt', 'icon.jpg',
-                     'font', 'aoc', 'profile', 'bin/clang', 'bin/swiftc', 'sdk', 'bin/codesign', 'source/launcher.c', 'source/Launcher.swift', 'source/LauncherRow.swift', 'source/LauncherSticks.swift', 'source/LauncherPractice.swift'):
+                     'font', 'aoc', 'profile', 'bin/clang', 'bin/swiftc', 'sdk', 'bin/codesign', 'source/launcher.c', 'source/Launcher.swift', 'source/LauncherView.swift', 'source/LauncherRow.swift',
+                     'source/LauncherSticks.swift', 'source/LauncherMicrophone.swift', 'source/LauncherPractice.swift'):
             with self.subTest(name=name):
                 p = self.tmp / name; hidden = p.with_name(p.name + '.hidden'); p.rename(hidden)
                 try:

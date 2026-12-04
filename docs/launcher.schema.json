@@ -17,7 +17,7 @@
       "properties": {
         "env": {"description": "The environment switch the setting sets.", "type": "string", "pattern": "^DM_[A-Z0-9_]+$"},
         "kind": {"enum": ["choice", "range", "toggle"]},
-        "section": {"description": "The heading it goes under (Game, Controls, Performance and Practice today); sections and rows come in the order to show them. A reader draws a section it does not know like the others, under its name.", "type": "string"},
+        "section": {"description": "The heading it goes under (Graphics, Controls, Speedrun, General and Performance today: the tabs of the Mac settings window); sections and rows come in the order to show them. A reader draws a section it does not know like the others, under its name.", "type": "string"},
         "label": {"type": "string"},
         "note": {"description": "The line under the label; empty for most settings.", "type": "string"},
         "default": {"description": "The tested default, with profile defaults resolved.", "type": "string"},
@@ -29,7 +29,8 @@
         "off": {"description": "toggle: the value the switch takes when off.", "type": "string"},
         "level": {"description": "basic: a setting a front end shows first. Without it, the front end decides.", "const": "basic"},
         "needs": {"description": "<VAR>=<value>: a sub-setting, drawn only while the row that sets <VAR> has that value. A row naming a variable this list does not have stays drawn.", "type": "string", "pattern": "^DM_[A-Z0-9_]+=[^;=]+$"},
-        "test": {"description": "sticks: the Mac settings window draws the controller's two sticks, with this row's dead zone, under the row, to test when input is emitted. A front end may ignore it.", "enum": ["sticks"]}
+        "test": {"description": "sticks: the Mac settings window draws the controller's two sticks, with this row's dead zone, under the row, to test when input is emitted. A front end may ignore it.", "enum": ["sticks"]},
+        "group": {"description": "A heading within the section: the rows of a group go together under it, groups in the order of their first rows; a sub-setting has its main row's group. A front end may ignore it.", "type": "string", "pattern": "^[A-Z][A-Za-z0-9 &/-]{0,31}$"}
       },
       "allOf": [
         {"if": {"properties": {"kind": {"const": "choice"}}}, "then": {"required": ["options"]}},

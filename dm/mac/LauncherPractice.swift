@@ -60,17 +60,17 @@ enum PracticeSaves {
     // Into the environment the host inherits: a DM_PRACTICE_SAVE the launch environment or an env file set stays; DM_SAVED_CHOICES=0 starts on the player's save
     static func apply() {
         if let v = getenv("DM_PRACTICE_SAVE") {
-            fputs("launcher: DM_PRACTICE_SAVE kept at \(String(cString: v))\n", stderr)
+            launcherLog("launcher: DM_PRACTICE_SAVE kept at \(String(cString: v))")
             return
         }
         guard ProcessInfo.processInfo.environment["DM_SAVED_CHOICES"] != "0",
               let choice = UserDefaults.standard.string(forKey: key), !choice.isEmpty else { return }
         guard let url = folder(choice) else {
-            fputs("launcher: practice save \(choice) is not among the imported packs: the game starts on its own save\n", stderr)
+            launcherLog("launcher: practice save \(choice) is not among the imported packs: the game starts on its own save")
             return
         }
         setenv("DM_PRACTICE_SAVE", url.path, 1)
-        fputs("launcher: DM_PRACTICE_SAVE=\(url.path)\n", stderr)
+        launcherLog("launcher: DM_PRACTICE_SAVE=\(url.path)")
     }
 
     // The pack's name as a zip or folder of it is named; Google Drive names a folder's zip "<folder>-<time>-<part>-<number>.zip"
@@ -127,7 +127,7 @@ enum PracticeSaves {
         let dest = lib.appendingPathComponent(name, isDirectory: true)
         if fm.fileExists(atPath: dest.path) { try fm.trashItem(at: dest, resultingItemURL: nil) }
         try fm.moveItem(at: pack, to: dest)
-        fputs("launcher: practice save pack \(name): \(found.count) saves imported from \(source.path)\n", stderr)
+        launcherLog("launcher: practice save pack \(name): \(found.count) saves imported from \(source.path)")
         return found.count
     }
 
@@ -162,16 +162,17 @@ struct PracticeSavePicker: View {
                     }
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Practice save")
-                    Text(choice.isEmpty ? "A save from an imported save pack, to practise one part of a run." : note).font(.footnote).foregroundStyle(.secondary)
+                    Text(choice.isEmpty ? "A save from an imported save pack, to practise one part of a run." : note)
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .pickerStyle(.menu)
             HStack {
-                Button("Import Save Pack…") { importPack() }
-                Button("Show in Finder") { showInFinder() }.disabled(packs.isEmpty)
                 Spacer()
+                Button("Show in Finder") { showInFinder() }.disabled(packs.isEmpty)
+                Button("Import Save Pack…") { importPack() }
             }
         }
     }
@@ -212,7 +213,7 @@ struct PracticeSavePicker: View {
         do {
             _ = try PracticeSaves.importPack(from: url, name: name)
         } catch {
-            fputs("[RED] launcher: practice save pack \(url.path) not imported: \(error.localizedDescription)\n", stderr)
+            launcherLog("[RED] launcher: practice save pack \(url.path) not imported: \(error.localizedDescription)")
             let failed = NSAlert()
             failed.messageText = "The save pack was not imported"
             failed.informativeText = error.localizedDescription
