@@ -406,14 +406,81 @@ class StageCache(unittest.TestCase):
         self.assertNotEqual(before, self.key(env, version='override Metal'))
         self.assertNotEqual(before, self.key(env, sdk='different SDK build'))
 
-    def test_metal_remount_preserves_reuse(self):   # InstalledDir: names the toolchain's mount, renamed at each boot
-        def version(suffix, ver='32023.922'):
-            return (f'Apple metal version {ver} (metalfe-{ver}.4)\nTarget: air64-apple-darwin27.2.0\nThread model: posix\n'
+    def test_metal_remount_or_macos_update_preserves_reuse(self):   # InstalledDir: the toolchain's mount, renamed at each boot; Target: the build Mac's macOS
+        def version(suffix, ver='32023.922', target='air64-apple-darwin27.2.0'):
+            return (f'Apple metal version {ver} (metalfe-{ver}.4)\nTarget: {target}\nThread model: posix\n'
                     f'InstalledDir: /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.{suffix}/Metal.xctoolchain/usr/metal/current/bin\n')
         env = dict(os.environ)
         first = self.key(env, version=version('em8TI5'))
         self.assertEqual(first, self.key(env, version=version('Xq3ZpA')))
+        self.assertEqual(first, self.key(env, version=version('em8TI5', target='air64-apple-darwin27.3.0')))
         self.assertNotEqual(first, self.key(env, version=version('em8TI5', '32023.950')))
+
+    def test_cmd_items_keep_their_target_line(self):   # 'cmd' (clang for the host build) still keys its Target: only the Metal tools' text drops it
+        def fp(target):
+            with mock.patch.object(nsp.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, f'clang\nTarget: {target}\n', '')):
+                return nsp.fingerprint(('cmd', ['clang', '--version']))
+        self.assertNotEqual(fp('arm64-apple-darwin27.2.0'), fp('arm64-apple-darwin27.3.0'))
+
+
+def metal_version(target='air64-apple-darwin27.0.0', installed='/private/var/run/com.apple.security.cryptexd/mnt/Metal-A/usr/metal/current/bin', version='32023.922 (metalfe-32023.922.4)'):
+    return f'Apple metal version {version}\nTarget: {target}\nThread model: posix\nInstalledDir: {installed}\n'
+
+
+class CompilerIdentity(unittest.TestCase):
+    """compiler_id (METAL_FP in every shader's cache key, and the compile cache's identity) names the compiler and SDK, not the machine: neither Target (the build Mac's macOS)
+    nor InstalledDir (the toolchain's mount). Another Metal, linker or SDK still keys apart"""
+    def ident(self, **kw):
+        tool = {'metal': metal_version(**{k: v for k, v in kw.items() if k in ('target', 'installed', 'version')}), 'metallib': kw.get('linker', 'AIR-LLD 32023.922 (metalfe-32023.922.4)\n'),
+                '--show-sdk-version': kw.get('sdk', '27.2\n'), '--show-sdk-build-version': kw.get('sdk_build', '26B118\n')}
+        def run(cmd, **_):
+            return subprocess.CompletedProcess(cmd, 0, tool[next(a for a in cmd[3:] if a in tool)], '')
+        with mock.patch.object(dmsh_mtlcache.subprocess, 'run', side_effect=run):
+            return dmsh_mtlcache.compiler_id('macosx')
+
+    def test_another_host_macos_or_mount_keeps_the_identity(self):   # a macOS update or another Mac with the same Metal and SDK, the toolchain mounted elsewhere
+        self.assertEqual(self.ident(), self.ident(target='air64-apple-darwin25.6.0', installed='/Users/someone/kit/toolchain/Metal.xctoolchain/usr/metal/current/bin'))
+        self.assertNotIn('Target', self.ident()); self.assertNotIn('InstalledDir', self.ident())
+
+    def test_another_toolchain_or_sdk_changes_the_identity(self):
+        base = self.ident()
+        for kw in ({'version': '32023.930 (metalfe-32023.930.1)'}, {'linker': 'AIR-LLD 32023.930 (metalfe-32023.930.1)\n'}, {'sdk': '27.3\n'}, {'sdk_build': '26C55\n'}):
+            with self.subTest(**kw): self.assertNotEqual(base, self.ident(**kw))
+
+
+class MetalSdkSelection(unittest.TestCase):
+    """Dropping Target from the keys is safe only while the shader compile names both its SDK (-isysroot) and its deployment target (-mmacosx-version-min)"""
+    @staticmethod
+    def _exec_dmsh_build_mac_run(run_mock):
+        tree = ast.parse((TOOLS / 'dmsh_build.py').read_text())
+        nodes: list[ast.stmt] = [
+            n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'xcrun_out') or
+            (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('MAC_RUN', 'MAC_LINK') for t in n.targets))
+        ]
+        ns: dict[str, Any] = {'subprocess': types.SimpleNamespace(run=run_mock), 'SOURCE_ONLY': False, 'dmsh_chain': dmsh_chain}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(TOOLS / 'dmsh_build.py'), 'exec'), ns)
+        return ns['MAC_RUN'], ns['MAC_LINK']
+
+    def test_dmsh_build_mac_run_selects_sdk_and_deployment_target(self):
+        fake = {('-f', 'metal'): '/dev/metal\n', ('--show-sdk-path',): '/dev/MacOSX.sdk\n', ('-f', 'metallib'): '/dev/metallib\n'}
+        calls = []
+        def run(cmd, **kw):
+            self.assertTrue(kw.get('check'), f'xcrun_out must check return code: {cmd}')
+            self.assertEqual(cmd[:3], ['xcrun', '-sdk', 'macosx'])
+            calls.append(tuple(cmd[3:]))
+            return subprocess.CompletedProcess(cmd, 0, fake[tuple(cmd[3:])], '')
+        mac_run, mac_link = self._exec_dmsh_build_mac_run(run)
+        self.assertIn(('--show-sdk-path',), calls)
+        self.assertEqual(mac_run[:3], ['/dev/metal', '-isysroot', '/dev/MacOSX.sdk'])
+        self.assertIn(dmsh_chain.MAC_MIN_FLAG, mac_run)
+        self.assertEqual(mac_link, ['/dev/metallib'])
+
+    def test_dmsh_build_mac_run_fails_rather_than_omitting_sdk(self):
+        def run(cmd, **kw):
+            if '--show-sdk-path' in cmd: raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0, '/dev/tool\n', '')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self._exec_dmsh_build_mac_run(run)
 
 
 class MetalPrefill(unittest.TestCase):

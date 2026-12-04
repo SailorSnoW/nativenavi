@@ -977,6 +977,9 @@ void dm_haptics_apple_shutdown(void) {
     suspend(DM_HAPTICS_INACTIVE, YES);
     dispatch_group_wait(erm_hid_grp(), dispatch_walltime(NULL, NSEC_PER_SEC));   // an HID pad's motors run until the next report; a timed-out one does not hold the exit
 }
+// Rumble strength up to 16: the game's hits and swings are 0.02-0.07 and felt right at 12 on a Pro Controller
+// (docs/reference/services.md#rumble-strength-for-games-written-for-the-switch-2s-actuators); settings.tsv's slider stops there too
+#define RUMBLE_GAIN_MAX 16.0f
 static void env_clamped(const char *name, float max, float *out) {   // unset or not a number: *out stays
     const char *e = getenv(name);
     if (!e) return;
@@ -988,7 +991,7 @@ void dm_haptics_apple_init(void) {
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("dm.rumble", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_set_specific(queue, &queue, &queue, NULL);
-        env_clamped("DM_RUMBLE_GAIN", 3, &gain);
+        env_clamped("DM_RUMBLE_GAIN", RUMBLE_GAIN_MAX, &gain);
         env_clamped("DM_RUMBLE_MIN", 0.9f, &rumble_min);
         const char *e = getenv("DM_RUMBLE");
         dm_haptics_init(apply, !e || atoi(e) != 0);

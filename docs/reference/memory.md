@@ -402,6 +402,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** general (`nvn_pool.inc` `mtl_pool_addressed`, `nvn_args.inc` `gmem_map`). `nvnMemoryPoolGetBufferAddress`, `nvnBufferInitialize`, `nvnTextureGetTextureAddress` and a virtual pool's mapping note their ranges, and the table lists only the pools that meet one. [Pointers discovered when a draw is bound](shaders.md#raw-global-memory-through-a-pointer-read-when-the-draw-is-bound) also admit their actual target pools: the game can derive a pointer without another address getter. A pool with no addressed range stays out, and a texture upload from it borrows a temporary no-copy buffer that the upload batch holds (`up_big_src`). Ocarina of Time before its first scene, with the original address filter: 2.9 GB wired against 5.3 GB.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
 
+### A read through a pointer to a buffer outside the residency set returns zeros
+
+- **Symptom:** none here; what a shader would see if a pool of the raw pool table were left out of the residency set: no GPU error, reads of zero and stores dropped. A short test that removes a buffer and reads it at once can still see the old data and pass wrongly.
+- **Cause:** measured upstream on an M4 Mac (macOS 27.2) and an iPhone 17 (A19) in [PR #2270](https://github.com/seedds/nxnative/pull/2270), with a Metal 4 compute probe that reads and writes 16 MiB no-copy buffers through a GPU pointer in a resident argument buffer. A buffer never added to the residency set reads 0 and drops writes, with no command buffer error (anonymous memory, a shared file mapping and page-cache-only files alike). Making a second buffer over the same pages resident does not help: each buffer has its own GPU address. A buffer removed from the set still reads its data after 32 commits but reads 0 after 2 s; added again, it reads its data from the next commit.
+- **Fix:** none needed: `gmem_map` keeps every addressed pool of the raw pool table resident. This rules out making those pools resident on demand from a shader's log, which would come a frame late, after reads of zero and lost stores. In Ocarina of Time a reading of the MSL of 851 raw-pool-table shaders found 831 that read pointers from raw memory or in loops and branches (20 from fixed constant slots), with about 185 draws and dispatches binding the table every frame, so no filter before a draw can safely leave those pools out.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), upstream (its 3,344–3,563 pools only in the raw table, 892–1,210 MB on the iPhone 17; upstream nxnative `d099b6b0c31e`). Not measured on this Mac.
+
 ### Shaders report which textures they read through a pool
 
 - **Symptom:** a game whose shaders read texture handles from memory wires far past the working set while a scene loads, with `Insufficient Memory` errors or a panic, and stutters when new textures stream in. With a limit on how many it makes, surfaces in shadow go near black instead.
@@ -460,6 +467,20 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** `DM_NVN_UPLOAD_SRC_MB` sets an opt-in budget for page-rounded source bytes. A regular upload can start a fresh batch before it wraps the source, and each batch releases its own buffers on completion. A single large texture or a sparse gather can exceed the budget. When staging splits a batch, the upload resolves its source in the new batch or uses the CPU path if wrapping fails.
 - **Check:** `check_t_upload_src` compares the batch and buffer counts at 0 and 96 MiB and reads back every texel in both runs.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### The census counted a resolution family's textures each at its own size
+
+- **Symptom:** the census of `DM_CTL restop` reports hundreds of MB under `storage addresses with several Metal textures`, growing with the dynamic resolution, that nothing else in the residency set accounts for (Ocarina of Time on a 16 GB Mac, upstream: 214–923 MB).
+- **Cause:** `mem_census` summed each texture's `allocatedSize` over the textures sharing a guest storage address. Textures placed in one placement heap (a [resolution family](rendering.md#live-resolution-variants-share-physical-image-storage)) share that heap's bytes, so a family of 36 sizes in one 15 MB heap counted as 490 MB.
+- **Fix:** general (`nvn_display.inc` `mem_census`): an address's extra memory is counted by allocation, each placement heap once (its `allocatedSize`, or its `size`), with the per-texture figure beside it.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), upstream: 1,131 MB by the old count against 78–122 MB by allocation at the edge of Hyrule Field ([PR #2270](https://github.com/seedds/nxnative/pull/2270); upstream nxnative `d099b6b0c31e`). Not measured here.
+
+### The residency set's breakdowns counted each texture over a buffer at the buffer's size
+
+- **Symptom:** the residency additions by call site of the 300-frame power line, `res_top`'s totals and largest objects, and `mem_census`'s texture totals are hundreds of MB more than the residency set's own `allocatedSize` moves by.
+- **Cause:** a linear or buffer texture made over its pool's `MTLBuffer` (`tex_linear`, `tex_buffer` in `nvn_storage.inc`) reports the whole buffer's `allocatedSize`, while `MTLResidencySet` holds the buffer's memory once.
+- **Fix:** general (`nvn_mtl.m` `res_bytes`): a texture backed by a `buffer` adds 0 bytes to `res_add_at`'s call-site counts, `res_top` and `mem_census`.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), upstream: 31 linear targets over one 8 MB pool counted 248 MB on a Mac, 64 counted 512 MB on an iPhone 17 ([PR #2270](https://github.com/seedds/nxnative/pull/2270); upstream nxnative `d099b6b0c31e`). Not measured here.
 
 ### Repeated GPU out-of-memory failures end the game
 

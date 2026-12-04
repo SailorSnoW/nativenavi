@@ -315,7 +315,8 @@ int mtl_link_wait_ticks(int ticks, uint64_t timeout_ns);
 uint64_t mtl_link_drain_take_ns(void);   // ns spent draining standing frames since the last call
 int mtl_link_rate(void);
 void mtl_link_mode_set(int mode);   // DM_PRESENT_LINK's values, applied at the next present
-double mtl_presented_time(uint64_t n);   // s; 0 = not ready, −1 = dropped; n from 1
+double mtl_presented_time(uint64_t n);   // s; 0 = not ready, −1 = dropped or shown untimed; n from 1
+void mtl_frame_pacing_times(uint64_t n, uint64_t since, double *a, double *b);   // the n-th and (n−1)-th for the screen verdict (nvn_present_history_pacing)
 int mtl_link_tick(uint64_t n, double *target, double *lead_ms, int *ticks, double *gap_ms);   // 0 = none (no link, or not taken yet)
 int mtl_present_queue_ms(uint64_t n, double *ms);   // the n-th present's commit to its command buffer's GPU start; 0 = not known yet
 int mtl_link_stalled(void);   // queued frames are dropped instead of shown

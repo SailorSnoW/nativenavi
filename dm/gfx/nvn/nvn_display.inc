@@ -255,7 +255,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
     uint64_t pn = ticket;   // by the game's present number: the display link merges and drops old frames
     if (!g_fg_owing) [dr addPresentedHandler:^(id<MTLDrawable> d) {
         CFTimeInterval tt = d.presentedTime;
-        nvn_present_history_put(&g_present_history, pn, tt > 0 ? tt : -1);
+        nvn_present_history_put(&g_present_history, pn, tt > 0 ? tt : NVN_PRESENT_UNTIMED);
         pres_seen(pn, tt);
     }];
     // each frame is displayed for at least one present period, so completion jitter around a refresh boundary does not stutter
@@ -1203,11 +1203,21 @@ int mtl_link_wait_vsync(uint64_t *seen, uint64_t timeout_ns) {
     return 1;
 }
 
+// Read without the owners' locks (g_rb_mu, g_pq_mu): a state dump, which a held lock must not stop
 void mtl_wait_state_dump(void) {
-    MLOG("wait points: main fence submitted %llu / completed %llu; main allocator fences [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; present queue in %llu / done %llu; main command buffer encoding %d, submit thread set %d",
-         (unsigned long long)g_fence, (unsigned long long)g_done, (unsigned long long)g_alloc_fence[0], (unsigned long long)g_alloc_fence[1], (unsigned long long)g_alloc_fence[2],
+    uint64_t fence = atomic_load_explicit(&g_fence, memory_order_relaxed), done = atomic_load_explicit(&g_done, memory_order_relaxed);
+    MLOG("wait points: main fence submitted %llu / completed %llu; main allocator fences [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; "
+         "encode started %d head %d busy %d sleeping %d held %d drain %d queued %llu; ubc head %llu / done %llu sleeping %u waiting %u; "
+         "present queue in %llu / read %llu / done %llu inflight %d link %d discard %d; main command buffer encoding %d, submit thread set %d",
+         (unsigned long long)fence, (unsigned long long)done, (unsigned long long)g_alloc_fence[0], (unsigned long long)g_alloc_fence[1], (unsigned long long)g_alloc_fence[2],
          atomic_load(&g_up_pending), atomic_load(&g_up_alloc_busy[0]), atomic_load(&g_up_alloc_busy[1]), atomic_load(&g_up_alloc_busy[2]), g_up_seq, g_up_cb != nil,
-         (unsigned long long)g_pq_in, (unsigned long long)g_pq_done, g_cb != nil, atomic_load(&g_sub_thread_set));
+         __atomic_load_n(&g_rb_started, __ATOMIC_RELAXED), __atomic_load_n(&g_rb_head, __ATOMIC_RELAXED) != NULL, __atomic_load_n(&g_rb_busy, __ATOMIC_RELAXED),
+         __atomic_load_n(&g_rb_sleeping, __ATOMIC_RELAXED), atomic_load(&g_rx_held), atomic_load(&g_rx_drain), (unsigned long long)atomic_load(&g_rx_queued),
+         (unsigned long long)atomic_load(&g_ubc_head), (unsigned long long)atomic_load(&g_ubc_done), atomic_load(&g_ubc_sleeping), atomic_load(&g_ubc_waiting),
+         (unsigned long long)__atomic_load_n(&g_pq_in, __ATOMIC_RELAXED), (unsigned long long)__atomic_load_n(&g_pq_read, __ATOMIC_RELAXED),
+         (unsigned long long)__atomic_load_n(&g_pq_done, __ATOMIC_RELAXED), __atomic_load_n(&g_pq_inflight, __ATOMIC_RELAXED),
+         __atomic_load_n(&g_link_owns_layer, __ATOMIC_RELAXED), atomic_load(&g_present_discard), g_cb != nil, atomic_load(&g_sub_thread_set));
+    if (done < fence) cbs_fly_report_trylock(done + 1);
 }
 void mtl_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_alloc_waits; *grown = g_alloc_grown; *n = g_alloc_n; }
 // Memory census (diagnostic). Under no lock of the caller's.
@@ -1266,7 +1276,7 @@ void mem_census(const char *why) { @autoreleasepool {
     int nfm = 0;
     pthread_mutex_lock(&g_res_mu);
     for (id<MTLAllocation> o in g_res_objects.allObjects) {
-        uint64_t z = o.allocatedSize;
+        uint64_t z = res_bytes(o);
         if (z <= 65536) {
             int tx = [(id)o conformsToProtocol:@protocol(MTLTexture)], sh = ((id<MTLResource>)o).storageMode == MTLStorageModeShared;
             small_n[tx][sh]++; small_b[tx][sh] += z;
@@ -1285,14 +1295,27 @@ void mem_census(const char *why) { @autoreleasepool {
         else { n_none++; b_none += z; }
     }
     pthread_mutex_unlock(&g_res_mu);
-    uint64_t dup_addr = 0, dup_tex = 0, dup_b = 0;
+    // beyond each address's largest allocation, a placement heap once: a resolution family's sizes share their heap
+    // (docs/reference/memory.md#the-census-counted-a-resolution-familys-textures-each-at-its-own-size); dup_naive, each texture at its own size
+    uint64_t dup_addr = 0, dup_tex = 0, dup_b = 0, dup_naive = 0;
     for (id key in by_mem) {
         NSHashTable *set = [by_mem objectForKey:key];
         if (set.count < 2) continue;
         dup_addr++;
-        uint64_t biggest = 0, sum = 0;
-        for (id b in set) { uint64_t z = ((id<MTLTexture>)b).allocatedSize; sum += z; if (z > biggest) biggest = z; }
-        dup_tex += set.count - 1; dup_b += sum - biggest;
+        uint64_t biggest = 0, sum = 0, nbig = 0, nsum = 0;
+        NSHashTable *heaps = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
+        for (id<MTLTexture> b in set) {
+            uint64_t z = res_bytes(b);
+            nsum += z; if (z > nbig) nbig = z;
+            id<MTLHeap> h = b.heap;
+            if (h) {
+                if ([heaps containsObject:(__bridge id)(__bridge void *)h]) continue;
+                [heaps addObject:(__bridge id)(__bridge void *)h];
+                z = h.allocatedSize ? h.allocatedSize : h.size;
+            }
+            sum += z; if (z > biggest) biggest = z;
+        }
+        dup_tex += set.count - 1; dup_b += sum - biggest; dup_naive += nsum - nbig;
     }
     {
         NSMutableArray *groups = [NSMutableArray array];
@@ -1318,9 +1341,9 @@ void mem_census(const char *why) { @autoreleasepool {
     for (int i = 0; i < nfm; i++) for (int j = i + 1; j < nfm; j++) if (fm[j].b > fm[i].b) { __typeof__(fm[0]) x = fm[i]; fm[i] = fm[j]; fm[j] = x; }
     char line[900] = "none"; size_t o = 0;
     for (int i = 0; i < nfm && i < 12 && o < sizeof line; i++) o += snprintf(line + o, sizeof line - o, "%s%lu: %llu, %llu MB", i ? "; " : "", fm[i].pf, (unsigned long long)fm[i].n, (unsigned long long)(fm[i].b >> 20));
-    MLOG("%s census: textures named by serials, sharing or live descriptors' views %llu, %llu MB; only by retired descriptors' views %llu, %llu MB; only in the deferred-release queue %llu, %llu MB; named by nothing %llu, %llu MB; buffers %llu, %llu MB; descriptors %llu (%llu retired); storage addresses with several Metal textures %llu (%llu extra textures, %llu MB)",
+    MLOG("%s census: textures named by serials, sharing or live descriptors' views %llu, %llu MB; only by retired descriptors' views %llu, %llu MB; only in the deferred-release queue %llu, %llu MB; named by nothing %llu, %llu MB; buffers %llu, %llu MB; descriptors %llu (%llu retired); storage addresses with several Metal textures %llu (%llu extra textures, %llu MB beyond each address's largest allocation, a heap counted once; %llu MB by each texture's own size)",
          why, (unsigned long long)n_named, (unsigned long long)(b_named >> 20), (unsigned long long)n_ret, (unsigned long long)(b_ret >> 20), (unsigned long long)n_wait, (unsigned long long)(b_wait >> 20), (unsigned long long)n_none, (unsigned long long)(b_none >> 20),
-         (unsigned long long)n_buf, (unsigned long long)(b_buf >> 20), (unsigned long long)nreg, (unsigned long long)nretired, (unsigned long long)dup_addr, (unsigned long long)dup_tex, (unsigned long long)(dup_b >> 20));
+         (unsigned long long)n_buf, (unsigned long long)(b_buf >> 20), (unsigned long long)nreg, (unsigned long long)nretired, (unsigned long long)dup_addr, (unsigned long long)dup_tex, (unsigned long long)(dup_b >> 20), (unsigned long long)(dup_naive >> 20));
     MLOG("%s census: textures by Metal format: %s", why, line);
     MLOG("%s census: residency objects of 64 KB or less: buffers shared %llu (%llu KB), private %llu (%llu KB); textures shared %llu (%llu KB), private %llu (%llu KB)", why,
          (unsigned long long)small_n[0][1], (unsigned long long)(small_b[0][1] >> 10), (unsigned long long)small_n[0][0], (unsigned long long)(small_b[0][0] >> 10),

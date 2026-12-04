@@ -1,6 +1,5 @@
 using Ryujinx.Graphics.Shader.Instructions;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
-using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -384,11 +383,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         }
 
         // Resolve deferred unscaled f32 FMUL.RZ ops in SSA: skip software .RZ emulation (rounding to nearest, keeping .FMZ and the result's .FTZ)
-        // for two compiler-boilerplate idioms:
-        //  1. IPA perspective divide: (attr * gl_FragCoord.w) * (1.0 / gl_FragCoord.w) in fragment shaders
-        //     (centre or exact EmitIpa pixel-offset form).
-        //  2. MUFU.SIN/COS 1/(2pi) pre-multiply: FMUL.RZ by ±0x3e22f983 whose result feeds only trig ops.
-        // All other live FMUL.RZ sites expand via InstEmitAluHelper's shared directed .RZ rounding path.
+        // for the IPA perspective divide, (attr * gl_FragCoord.w) * (1.0 / gl_FragCoord.w) in fragment shaders (centre or exact EmitIpa
+        // pixel-offset form). Every other live FMUL.RZ expands via InstEmitAluHelper's shared directed .RZ path, the 1/(2pi) pre-multiply
+        // before MUFU.SIN/COS included: a game draws the same geometry with several shaders, which must round a site alike, and the use
+        // lists here still hold dead copies (docs/reference/shaders.md, "Trig pre-multiplies rounded differently in two shaders").
         private static void NarrowDirectedFmulRz(BasicBlock[] blocks, ShaderStage stage)
         {
             for (int blkIndex = 0; blkIndex < blocks.Length; blkIndex++)
@@ -413,10 +411,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     Operand lhs = op.GetSource(0);
                     Operand rhs = op.GetSource(1);
 
-                    bool skipRz = (stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs)) ||
-                                  IsTrigRecipTwoPiPreMul(op, lhs, rhs);
-
-                    if (skipRz)
+                    if (stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs))
                     {
                         InstEmitAluHelper.KeepDeferredFmulNearest(node, op, (flags & FmulRzFlags.Ftz) != 0, (flags & FmulRzFlags.Fmz) != 0);
                         continue;
@@ -533,136 +528,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         {
             return (IsIpaPerspectiveValue(lhs, out bool attrOffset) && IsRcpFragCoordW(rhs, out bool wOffset) && attrOffset == wOffset) ||
                    (IsIpaPerspectiveValue(rhs, out attrOffset) && IsRcpFragCoordW(lhs, out wOffset) && attrOffset == wOffset);
-        }
-
-        private static bool IsRecipTwoPiConst(Operand op)
-        {
-            return InstEmitAluHelper.TryGetConstF32Bits(op, out int bits) && (bits & 0x7fffffff) == 0x3e22f983;
-        }
-
-        private static bool IsTrigRecipTwoPiPreMul(Operation op, Operand lhs, Operand rhs)
-        {
-            if (!IsRecipTwoPiConst(lhs) && !IsRecipTwoPiConst(rhs))
-            {
-                return false;
-            }
-
-            return FeedsOnlyTrig(op.Dest, 0);
-        }
-
-        private static bool FeedsOnlyTrig(Operand val, int depth)
-        {
-            if (depth > 8 || val.Type != OperandType.LocalVariable || val.UseOps.Count == 0)
-            {
-                return false;
-            }
-
-            foreach (INode use in val.UseOps)
-            {
-                if (use is not Operation useOp)
-                {
-                    return false;
-                }
-
-                if (useOp.Inst == (Instruction.FP32 | Instruction.Sine) ||
-                    useOp.Inst == (Instruction.FP32 | Instruction.Cosine))
-                {
-                    continue;
-                }
-
-                if (useOp.Inst == Instruction.Copy ||
-                    useOp.Inst == (Instruction.FP32 | Instruction.Negate) ||
-                    useOp.Inst == (Instruction.FP32 | Instruction.Absolute))
-                {
-                    if (useOp.Dest == null || !FeedsOnlyTrig(useOp.Dest, depth + 1))
-                    {
-                        return false;
-                    }
-
-                    continue;
-                }
-
-                if (IsTurnsToRadiansTrigUse(val, useOp))
-                {
-                    continue;
-                }
-
-                return false;
-            }
-
-            return true;
-        }
-
-        // Ampere AMufu lowers MUFU.SIN/COS(turns) via ATurnsToRadians:
-        //   rnd = rint(turns); frac = turns - rnd; rad = frac * (2*pi); sin/cos(rad)
-        private static bool IsTurnsToRadiansTrigUse(Operand turns, Operation useOp)
-        {
-            if (useOp.Inst == (Instruction.FP32 | Instruction.Round))
-            {
-                if (useOp.Dest == null || useOp.Dest.UseOps.Count == 0)
-                {
-                    return false;
-                }
-
-                foreach (INode rndUse in useOp.Dest.UseOps)
-                {
-                    if (rndUse is not Operation subOp ||
-                        subOp.Inst != (Instruction.FP32 | Instruction.Subtract) ||
-                        subOp.GetSource(0) != turns ||
-                        subOp.GetSource(1) != useOp.Dest ||
-                        !FeedsOnlyTwoPiTrig(subOp.Dest))
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-
-            return useOp.Inst == (Instruction.FP32 | Instruction.Subtract) &&
-                   useOp.GetSource(0) == turns &&
-                   useOp.GetSource(1).AsgOp is Operation rndOp &&
-                   rndOp.Inst == (Instruction.FP32 | Instruction.Round) &&
-                   rndOp.GetSource(0) == turns &&
-                   FeedsOnlyTwoPiTrig(useOp.Dest);
-        }
-
-        private static bool FeedsOnlyTwoPiTrig(Operand fracTurns)
-        {
-            if (fracTurns == null || fracTurns.Type != OperandType.LocalVariable || fracTurns.UseOps.Count == 0)
-            {
-                return false;
-            }
-
-            int twoPiBits = BitConverter.SingleToInt32Bits(2f * MathF.PI);
-            foreach (INode use in fracTurns.UseOps)
-            {
-                if (use is not Operation mulOp ||
-                    mulOp.Inst != (Instruction.FP32 | Instruction.Multiply) ||
-                    mulOp.Dest == null ||
-                    mulOp.Dest.UseOps.Count == 0)
-                {
-                    return false;
-                }
-
-                Operand other = mulOp.GetSource(0) == fracTurns ? mulOp.GetSource(1) : mulOp.GetSource(0);
-                if (!InstEmitAluHelper.TryGetConstF32Bits(other, out int bits) || bits != twoPiBits)
-                {
-                    return false;
-                }
-
-                foreach (INode trigUse in mulOp.Dest.UseOps)
-                {
-                    if (trigUse is not Operation trigOp ||
-                        (trigOp.Inst != (Instruction.FP32 | Instruction.Sine) &&
-                         trigOp.Inst != (Instruction.FP32 | Instruction.Cosine)))
-                    {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
         }
 
         public static void RemoveNode(BasicBlock block, LinkedListNode<INode> llNode)

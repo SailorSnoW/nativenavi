@@ -4,6 +4,14 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Thread creation and cores
 
+### Application core masks on Switch 2
+
+- **Symptom:** a game stalls before its first frame, a thread spinning on a choice of core: in upstream nxnative, `SaveDataManager` spun at `main+0xda20` and the startup watchdog fired.
+- **Cause:** the game intersects a thread's affinity with `nn::os::GetThreadAvailableCoreMask()` before choosing a core. The SDK reads that from `GetInfo(CoreMask)`, which the host answered with `0x7`, a Switch's three application cores, so an affinity on cores 3–5 left the intersection empty. A Switch 2 executable's NPDM (its ThreadInfo capability) allows cores 0–5, Ocarina of Time's too.
+- **Fix:** `hle_svc.c` answers `0x3f`. This host runs only the Switch 2 SDK (`dm_sdk_ounce()`), so it has no `0x7` branch; `CreateThread`, `SetThreadCoreMask` and `GetCurrentProcessorNumber` take any core of the mask.
+- **Check:** `t_svc_memory` asserts the answer.
+- **Found on:** Red Dead Redemption: Nintendo Switch 2 Edition, in upstream nxnative `f0183b60a9a3`.
+
 ### Concurrent first use of scheduler settings
 
 - **Symptom:** TSan reports races when guest threads first yield, sleep briefly or enter a rewritten spin wait together; a thread could see `DM_YIELD_BACKOFF`'s default cap before its own value was parsed.
@@ -166,6 +174,17 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Cause:** `crash.c` interpolated the path into a single-quoted command in a fixed-size buffer, then called `system()`. An apostrophe ends the shell quote.
 - **Fix:** spawn `/usr/bin/sample` directly with the PID, one-second duration, `-f` and the unchanged path as separate arguments. Spawn file actions redirect stdout and stderr to `/dev/null`. Setup, spawn, wait, nonzero exit and signal failures retain the failure log; an interrupted wait resumes. The watchdog still exits with `128 + SIGALRM` after sampling.
 - **Found on:** the [static-analysis audit in issue #313](https://github.com/seedds/nxnative/issues/313#issuecomment-6543080671), reproduced with synthetic paths; no game-specific failure is claimed.
+
+### A freeze in play left no dump in the log
+
+- **Symptom:** the picture stops in a player's run and the log has no `[RED]` line and no thread or graphics state: `DM_WATCH` and `DM_WATCH_STALL`, which dump, are off there because they end the process, which a pause menu or a load would trip.
+- **Cause:** nothing that dumps without ending the process watched the presents.
+- **Fix:** `crash.c` counts the presented frames (`crash_watch_frame`, from `dm_guest_frame_tick`) and with `DM_STALL_LOG` (10 s by default, `0` off) starts its watchdog thread at the first one. While the game has the focus with no library applet open (`dm_focus_seen() == 1`), its clock runs (`guest_clock_frozen()`: the app in the background, the NVN prepare step, the pipeline archive's start) and no reset is under way (`dm_reset_stop`), that long without a frame logs `[RED] freeze: no frame presented for … s while focused` and calls `crash_dump_now`: the guest and host threads and the graphics wait points, once per frame that stays and four times a run at most, and the game goes on. The silence counts again from each return to that state, and is measured in awake time (`CLOCK_UPTIME_RAW`): macOS's `CLOCK_MONOTONIC` goes on through system sleep, so a Mac put to sleep with the game in front logged a freeze at the wake (and `DM_WATCH_STALL` ended the game there).
+  - A dump of a live process could hang: `thr_bt`, the host threads of `svc_thread_dump` and the ⌘R straggler dump (`dm_thread_reset_dump`) called `fprintf` and `dladdr` while the thread they read was suspended, and it may hold stdio's, malloc's or dyld's lock. They now copy its registers, stack words and frame chain, resume it, then format and print, as `hitch_grab` (`DM_HITCH_DUMP`) did.
+  - `svc_thread_dump` walks the threads without the thread lock `G`, which a crashing or a hung thread may hold; a live dump (this one, `DM_CTL`'s `dump`) now holds it when it gets it within 100 ms, so that no exited thread is freed under the walk, and says so when it does not.
+  - `mtl_wait_state_dump` also gives the encode thread's state (started, queued blocks, busy, sleeping, held and drained commits), the uniform copy worker's (head, done, sleeping, waiting), the present queue's read, in-flight, display link and discard state, and, when its lock is free, the shaders of the oldest unfinished command buffer.
+- **Check:** `make -C dm/host/tests stall-log`: the setting, the hold-offs and the return from them, once per frame, four a run, no thread before the first frame, a live dump that does not end the process; `tsan-threads` runs it under TSan.
+- **Found on:** asked for in upstream nxnative's [issue #2886](https://github.com/seedds/nxnative/issues/2886) (iPhone freezes with nothing in the log), upstream nxnative `aa1996f41096`; host-level, not seen on this game.
 
 ## Synchronization and address arbitration
 

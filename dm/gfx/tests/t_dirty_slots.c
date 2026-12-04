@@ -162,6 +162,54 @@ static void test_cache_slot_reuse(void) {
     munmap(mapping, mapping_size);
 }
 
+// A protect must mark every live range on the span's host pages: a write fault stamps only ranges marked PROT, so a kept span in a higher slot
+// misses a write once a lower slot is reused for an adjacent pool, and retiring an overlapping lower-slot pool makes the page writable unstamped
+static void test_overlapping_and_shared_page_protect(void) {
+    size_t pg = (size_t)getpagesize();
+    size_t map_sz = 4 * pg;
+    uint8_t *blk = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (blk == MAP_FAILED) { perror("mmap"); exit(2); }
+
+    // 1. Adjacent 4 KB pools sharing a host page, the lower slot reused, a kept span (pkg_edges_clean / ft_written protect again with it)
+    void *hole = page_map();
+    nvn_dirty_add_range(hole, pg);                             // slot 0
+    uint8_t *pool_b = blk + 2 * GUEST_PAGE_SIZE;
+    nvn_dirty_add_range(pool_b, 2 * pg - 2 * GUEST_PAGE_SIZE); // slot 1
+    nvn_dirty_remove_range(hole);
+    munmap(hole, pg);
+    uint8_t *tex = pool_b;                                     // in host page 0
+    uint64_t stamp = nvn_dirty_now();
+    nvn_dirty_protect(tex, GUEST_PAGE_SIZE);
+    const void *kept_b = nvn_dirty_span(tex, GUEST_PAGE_SIZE);
+    blk[0] = 0x11;
+    EXPECT("neighbour write marks kept pool_b dirty", 1, nvn_dirty_since_span(kept_b, tex, GUEST_PAGE_SIZE, stamp));
+    uint8_t *pool_a = blk;
+    nvn_dirty_add_range(pool_a, 2 * GUEST_PAGE_SIZE);          // slot 0 again, sharing host page 0
+    uint64_t stamp2 = nvn_dirty_now();
+    nvn_dirty_protect(tex, GUEST_PAGE_SIZE);                   // find_span picks pool_a: pool_b must be protected too
+    EXPECT("re-protected shared-page texture starts clean on kept span", 0, nvn_dirty_since_span(kept_b, tex, GUEST_PAGE_SIZE, stamp2));
+    tex[0] = 0x22;
+    EXPECT("write after lower-slot reuse is seen on kept span", 1, nvn_dirty_since_span(kept_b, tex, GUEST_PAGE_SIZE, stamp2));
+    nvn_dirty_remove_range(pool_a);
+    nvn_dirty_remove_range(pool_b);
+
+    // 2. Overlapping live pools: retiring the lower-slot one makes the pages writable and must stamp the surviving one
+    uint8_t *ov_a = blk, *ov_b = blk + GUEST_PAGE_SIZE;
+    nvn_dirty_add_range(ov_a, 3 * pg);
+    nvn_dirty_add_range(ov_b, 4 * pg - GUEST_PAGE_SIZE);
+    uint8_t *big_tex = blk + pg;
+    uint64_t ov_stamp = nvn_dirty_now();
+    nvn_dirty_protect(big_tex, 2 * pg);
+    const void *kept_ov = nvn_dirty_span(big_tex, 2 * pg);
+    EXPECT("overlapping pools start clean after protect", 0, nvn_dirty_since_span(kept_ov, big_tex, 2 * pg, ov_stamp));
+    nvn_dirty_remove_range(ov_a);
+    big_tex[16] = 0x33;                                        // no fault: writable since the retirement
+    EXPECT("write after retiring overlapping lower-slot pool is seen via kept span", 1, nvn_dirty_since_span(kept_ov, big_tex, 2 * pg, ov_stamp));
+    EXPECT("write after retiring overlapping lower-slot pool is seen via lookup", 1, nvn_dirty_since(big_tex, 2 * pg, ov_stamp));
+    nvn_dirty_remove_range(ov_b);
+    munmap(blk, map_sz);
+}
+
 int main(void) {
     crash_install();
 
@@ -306,5 +354,6 @@ int main(void) {
         pthread_join(reader, NULL);
     }
     test_cache_slot_reuse();
+    test_overlapping_and_shared_page_protect();
     return g_fail != 0;
 }

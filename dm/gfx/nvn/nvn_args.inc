@@ -322,6 +322,28 @@ static id<MTLBuffer> zero_bank(void) {
     return b;
 }
 static uint64_t zero_bank_gpu(void) { static uint64_t gpu; if (!gpu) gpu = zero_bank().gpuAddress; return gpu; }
+// A uniform slot read from the zero bank: reported once per shader, stage, slot and reason (unbound, unmapped), up to CB_MISS_MAX, then one closing line
+// (docs/reference/rendering.md#an-unbound-uniform-slot-reads-the-zero-bank); the lock: argument blocks are encoded on more than one thread
+enum { CB_MISS_MAX = 64 };
+static uint64_t g_cb_miss[CB_MISS_MAX], g_cb_miss_over;
+static int g_cb_miss_n;
+static int cb_miss_first(const char *name, int stage, int reg, int unmapped) {
+    static os_unfair_lock mu = OS_UNFAIR_LOCK_INIT;
+    uint64_t h = 1469598103934665603ull;
+    for (const char *c = name; *c; c++) h = (h ^ (uint8_t)*c) * 1099511628211ull;
+    h = (h ^ ((uint64_t)(uint32_t)stage << 16 | (uint64_t)(uint32_t)reg << 1 | (unmapped != 0))) * 1099511628211ull;
+    int first = 0, over = 0;
+    os_unfair_lock_lock(&mu);
+    int i = 0;
+    while (i < g_cb_miss_n && g_cb_miss[i] != h) i++;
+    if (i == g_cb_miss_n) {
+        if (g_cb_miss_n < CB_MISS_MAX) { g_cb_miss[g_cb_miss_n++] = h; first = 1; }
+        else over = !g_cb_miss_over++;
+    }
+    os_unfair_lock_unlock(&mu);
+    if (over) MLOG("[RED] more than %d uniform slots have no buffer bound: the others are not listed", CB_MISS_MAX);
+    return first;
+}
 static uint64_t g_ubs_made, g_ubs_bytes, g_ubs_reused, g_ubs_direct, g_ubs_sub, g_ubs_sub_gpu;
 static inline ubq_slot *ubq_find_clean(uint64_t addr, uint64_t need_len) {
     mtl_ubq *t = g_ubq_cur_tab;
@@ -776,11 +798,11 @@ static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const
             if (!noted++) MLOG("stage %d cb%d is bound empty by the game (address 0, size 0): shader %s reads it as 0, as a read past a binding's size is (frame %llu)", nvn_stage, reg, sh->key, (unsigned long long)atomic_load(&g_cur_frame));
             *use = zero_bank(); return zero_bank_gpu();
         }
-        if (!g_red_once[16]) {
+        if (cb_miss_first(sh->key, nvn_stage, reg, u && u->addr)) {
             char note[400] = "";
             if (u && u->addr) dm_gfx_addr_note(u->addr, note, sizeof note);
-            RED_ONCE(16, "stage %d cb%d has no uniform buffer bound: shader %s, address %#llx size %#llx (frame %llu)%s", nvn_stage, reg, sh->key, u ? (unsigned long long)u->addr : 0ull, u ? (unsigned long long)u->size : 0ull,
-                     (unsigned long long)atomic_load(&g_cur_frame), note);
+            MLOG("[RED] stage %d cb%d has no uniform buffer bound: shader %s, address %#llx size %#llx (frame %llu)%s", nvn_stage, reg, sh->key, u ? (unsigned long long)u->addr : 0ull, u ? (unsigned long long)u->size : 0ull,
+                 (unsigned long long)atomic_load(&g_cur_frame), note);
         }
         *use = zero_bank(); return zero_bank_gpu();
     }
@@ -869,8 +891,7 @@ static void ind_fly_put(const char *key, uint64_t ind, uint64_t off, void *buf) 
     g_ind_fly[i].fence = g_fence + 1; g_ind_fly[i].ind = ind; g_ind_fly[i].off = off; g_ind_fly[i].buf = buf; strlcpy(g_ind_fly[i].key, key, CBS_KEY);
     pthread_mutex_unlock(&g_cbs_mu);
 }
-static void cbs_fly_report(uint64_t fence) {
-    pthread_mutex_lock(&g_cbs_mu);
+static void cbs_fly_report_locked(uint64_t fence) {
     for (uint32_t i = 0; i < CBS_FLY; i++) if (g_cbs_fly[i].l && g_cbs_fly[i].fence == fence) {
         const cbs_list *l = g_cbs_fly[i].l; char b[CBS_SHOW * (CBS_KEY + 1) + 32], *e = b; *b = 0;
         for (uint32_t k = 0; k < l->n && k < CBS_SHOW; k++) e += snprintf(e, sizeof b - (size_t)(e - b), "%s%s", k ? " " : "", l->e[k].key);
@@ -880,6 +901,15 @@ static void cbs_fly_report(uint64_t fence) {
         const uint32_t *g = (const uint32_t *)((uint8_t *)[(__bridge id<MTLBuffer>)g_ind_fly[i].buf contents] + g_ind_fly[i].off);
         MLOG("[RED]   its indirect dispatch of %s: %u x %u x %u groups now at %#llx", g_ind_fly[i].key, g[0], g[1], g[2], (unsigned long long)g_ind_fly[i].ind);
     }
+}
+static void cbs_fly_report(uint64_t fence) {
+    pthread_mutex_lock(&g_cbs_mu);
+    cbs_fly_report_locked(fence);
+    pthread_mutex_unlock(&g_cbs_mu);
+}
+static void cbs_fly_report_trylock(uint64_t fence) {   // a state dump: the thread that holds the lock may be the one that hangs
+    if (pthread_mutex_trylock(&g_cbs_mu)) return;
+    cbs_fly_report_locked(fence);
     pthread_mutex_unlock(&g_cbs_mu);
 }
 static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_unretained NvShader *sh, int nvn_stage, int metal_vertex);

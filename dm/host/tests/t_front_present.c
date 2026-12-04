@@ -53,6 +53,12 @@ int main(void) {
     CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 60, 0) == 0, "no 120 Hz link (144 Hz, or DM_PRESENT_LINK set) -> fixed-rate mode");
     CHECK(front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 0, 60, 1) == 0, "nothing asked -> not kept");
 
+    CHECK(!front_mac_window_top(NULL) && !front_mac_window_top("") && !front_mac_window_top("0") && !front_mac_window_top("bogus"), "DM_WINDOW_TOP unset, empty, 0 or junk -> off");
+    CHECK(front_mac_window_top("1") && front_mac_window_top("2"), "DM_WINDOW_TOP non-zero -> on");
+    CHECK(!front_mac_want_fullscreen(NULL, 0) && !front_mac_want_fullscreen("0", 0), "DM_FULLSCREEN unset or 0 -> a window");
+    CHECK(front_mac_want_fullscreen("1", 0) && front_mac_want_fullscreen("yes", 0), "DM_FULLSCREEN any other value -> fullscreen");
+    CHECK(!front_mac_want_fullscreen("1", 1) && !front_mac_want_fullscreen("yes", 1), "DM_WINDOW_TOP drops a startup DM_FULLSCREEN");
+
     printf("front present policy: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

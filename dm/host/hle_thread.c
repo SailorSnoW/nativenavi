@@ -95,7 +95,7 @@ static _Atomic uint64_t g_preempt_n, g_preempt_ns;
 static int g_core_preempt;   // also check already-runnable peers after every thread SVC (DM_PREEMPT)
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
-// G only through g_lock, g_unlock, g_cond_wait. Wakes are signalled with G let go (else the woken thread sleeps again on G): queued
+// G only through g_lock, g_trylock, g_unlock, g_cond_wait. Wakes are signalled with G let go (else the woken thread sleeps again on G): queued
 // in t_wdef, signalled after the unlock. DM_WAKE_UNLOCKED=0 signals under G.
 enum { WDEF = 8 };
 static __thread struct thr *t_wdef[WDEF];
@@ -106,6 +106,7 @@ static inline void g_lock(void) {
     pthread_mutex_lock(&G);
     if (t_nwdef) die("thread lock: %d wakes still queued from an earlier hold (G let go without g_unlock)", t_nwdef);
 }
+static inline int g_trylock(void) { return !pthread_mutex_trylock(&G); }
 static inline void g_unlock(void) {
     int n = t_nwdef; struct thr *d[WDEF];
     for (int i = 0; i < n; i++) d[i] = t_wdef[i];
@@ -450,26 +451,28 @@ void dm_thread_reset_dump(void) {
         if (t->exited || !t->mport) continue;
         char nb[48], line[2048];
         int p = snprintf(line, sizeof line, "[dm] reset: thread %#x '%s' last svc %#x wait kind %d:", t->handle, thr_name(t, nb, sizeof nb), t->last_svc, t->wkind);
+        uint64_t as[40]; int na = 0;   // copied while it is suspended, named after (as thr_bt)
         if (thread_suspend(t->mport) == KERN_SUCCESS) {
             arm_thread_state64_t st; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
             if (thread_get_state(t->mport, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
-                uint64_t fp = __darwin_arm_thread_state64_get_fp(st), pc = __darwin_arm_thread_state64_get_pc(st), lr = __darwin_arm_thread_state64_get_lr(st);
-                for (int k = 0; k < 40 && p < (int)sizeof line - 96; k++) {
-                    uint64_t a = k == 0 ? pc : k == 1 ? lr : 0;
-                    if (k >= 2) {
-                        uint64_t fr[2];
-                        vm_size_t g = 0;
-                        if (!fp || vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &g) || g != 16 || fr[0] <= fp) break;
-                        a = fr[1];
-                        fp = fr[0];
-                    }
-                    module_t *m = module_of((void *)a); Dl_info di;
-                    if (m) p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, a - (uint64_t)m->base);
-                    else if (dladdr((void *)a, &di) && di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(a - (uint64_t)di.dli_saddr));
-                    else p += snprintf(line + p, sizeof line - p, " %#llx", a);
+                uint64_t fp = __darwin_arm_thread_state64_get_fp(st);
+                as[na++] = __darwin_arm_thread_state64_get_pc(st);
+                as[na++] = __darwin_arm_thread_state64_get_lr(st);
+                while (na < 40) {
+                    uint64_t fr[2];
+                    vm_size_t g = 0;
+                    if (!fp || vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &g) || g != 16 || fr[0] <= fp) break;
+                    as[na++] = fr[1];
+                    fp = fr[0];
                 }
             }
             thread_resume(t->mport);
+        }
+        for (int k = 0; k < na && p < (int)sizeof line - 96; k++) {
+            module_t *m = module_of((void *)as[k]); Dl_info di;
+            if (m) p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, as[k] - (uint64_t)m->base);
+            else if (dladdr((void *)as[k], &di) && di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(as[k] - (uint64_t)di.dli_saddr));
+            else p += snprintf(line + p, sizeof line - p, " %#llx", as[k]);
         }
         fprintf(stderr, "%s\n", line);
     }
@@ -792,46 +795,63 @@ int thr_name_of(pthread_t pt, char *out, size_t n) {
     return ok;
 }
 uint32_t thr_cur_handle(void) { thr_t *t = pthread_getspecific(g_keythr); return t ? t->handle : 0; }   // only reads TSD: signal-safe
-// State dump (crash.c): read-only, takes no lock; other threads are suspended a moment to walk their frame chain
+// State dump (crash.c). Another thread is suspended only to copy its registers, stack words and frame chain (as hitch_grab); the
+// formatting and printing wait for its resume
 static void thr_bt(thr_t *t) {
     if (!t->mport || t->exited || t->mport == mach_thread_self()) return;
     if (thread_suspend(t->mport) != KERN_SUCCESS) return;
     arm_thread_state64_t st; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(t->mport, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
-        // a thread spinning on a condition shows in its x19-x28 (often the object) and what they point to
-        if (t->wkind == 0) { char rl[400]; int q = snprintf(rl, sizeof rl, "[dm]   %#x registers pc=", t->handle); uint64_t pc = __darwin_arm_thread_state64_get_pc(st); module_t *pm = module_of((void *)pc);
-            q += pm ? snprintf(rl + q, sizeof rl - q, "%s+%#llx", pm->name, pc - (uint64_t)pm->base) : snprintf(rl + q, sizeof rl - q, "%#llx", pc);
-            for (int i = 19; i <= 28; i++) q += snprintf(rl + q, sizeof rl - q, " x%d=%#llx", i, st.__x[i]);
-            fprintf(stderr, "%s\n", rl);
-            for (int i = 19; i <= 20; i++) { uint8_t raw[128]; vm_size_t g = 0; uint64_t a = st.__x[i];
-                if (a < 0x100000000ull || vm_read_overwrite(mach_task_self(), a, sizeof raw, (vm_address_t)raw, &g) || g != sizeof raw) continue;
-                char hx[420];
-                int h = 0;
-                for (int k = 0; k < 128; k += 4) h += snprintf(hx + h, sizeof hx - h, "%08x ", *(uint32_t *)(raw + k));
-                uint64_t vt = *(uint64_t *)raw;
-                module_t *vm_ = module_of((void *)vt);
-                char vs[64] = "";
-                if (vm_) snprintf(vs, sizeof vs, " (first 8 bytes = %s+%#llx)", vm_->name, vt - (uint64_t)vm_->base);
-                fprintf(stderr, "[dm]   %#x x%d → 128 bytes from %#llx%s: %s\n", t->handle, i, a, vs, hx); } }
+    int got = thread_get_state(t->mport, ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS, wkind = t->wkind, have_raw[2] = {0, 0}, have_stk = 0, nlr = 0;
+    uint8_t raw[2][128]; uint64_t stk[128], lrs[64];
+    if (got) {
+        if (wkind == 0) {
+            for (int i = 0; i < 2; i++) { uint64_t a = st.__x[19 + i]; vm_size_t g = 0;
+                have_raw[i] = a >= 0x100000000ull && !vm_read_overwrite(mach_task_self(), a, sizeof raw[i], (vm_address_t)raw[i], &g) && g == sizeof raw[i]; }
+            uint64_t sp = __darwin_arm_thread_state64_get_sp(st); vm_size_t g = 0;   // the stack only when pc is in a guest module
+            have_stk = module_of((void *)__darwin_arm_thread_state64_get_pc(st)) && sp > 0x100000000ull &&
+                       !vm_read_overwrite(mach_task_self(), sp, sizeof stk, (vm_address_t)stk, &g) && g == sizeof stk;
+        }
         uint64_t fp = __darwin_arm_thread_state64_get_fp(st), lr = __darwin_arm_thread_state64_get_lr(st);
-        if (t->wkind == 0 && module_of((void *)__darwin_arm_thread_state64_get_pc(st))) { uint64_t sp = __darwin_arm_thread_state64_get_sp(st), stk[128]; vm_size_t g = 0;   // only when pc is in a guest module
-            if (sp > 0x100000000ull && !vm_read_overwrite(mach_task_self(), sp, sizeof stk, (vm_address_t)stk, &g) && g == sizeof stk)
-                for (int r = 0; r < 128; r += 8) fprintf(stderr, "[dm]   %#x stack sp+%#05x: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n", t->handle, r * 8,
-                        stk[r], stk[r + 1], stk[r + 2], stk[r + 3], stk[r + 4], stk[r + 5], stk[r + 6], stk[r + 7]); }
-        char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0;
-        for (int k = 0; k < 64 && fp && nf < 20 && p < (int)sizeof line - 40; k++) {
-            module_t *m = module_of((void *)lr);
-            if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lr - (uint64_t)m->base); nf++; }
+        for (int k = 0; k < 64 && fp; k++) {
+            lrs[nlr++] = lr;
             uint64_t fr[2]; vm_size_t g2 = 0;
             if (vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &g2) || g2 != 16 || fr[0] <= fp) break;
             fp = fr[0]; lr = fr[1];
         }
-        fprintf(stderr, "%s\n", line);
     }
     thread_resume(t->mport);
+    if (!got) return;
+    // a thread spinning on a condition shows in its x19-x28 (often the object) and what they point to
+    if (wkind == 0) { char rl[400]; int q = snprintf(rl, sizeof rl, "[dm]   %#x registers pc=", t->handle); uint64_t pc = __darwin_arm_thread_state64_get_pc(st); module_t *pm = module_of((void *)pc);
+        q += pm ? snprintf(rl + q, sizeof rl - q, "%s+%#llx", pm->name, pc - (uint64_t)pm->base) : snprintf(rl + q, sizeof rl - q, "%#llx", pc);
+        for (int i = 19; i <= 28; i++) q += snprintf(rl + q, sizeof rl - q, " x%d=%#llx", i, st.__x[i]);
+        fprintf(stderr, "%s\n", rl);
+        for (int i = 0; i < 2; i++) { if (!have_raw[i]) continue;
+            char hx[420];
+            int h = 0;
+            for (int k = 0; k < 128; k += 4) h += snprintf(hx + h, sizeof hx - h, "%08x ", *(uint32_t *)(raw[i] + k));
+            uint64_t vt = *(uint64_t *)raw[i];
+            module_t *vm_ = module_of((void *)vt);
+            char vs[64] = "";
+            if (vm_) snprintf(vs, sizeof vs, " (first 8 bytes = %s+%#llx)", vm_->name, vt - (uint64_t)vm_->base);
+            fprintf(stderr, "[dm]   %#x x%d → 128 bytes from %#llx%s: %s\n", t->handle, 19 + i, st.__x[19 + i], vs, hx); } }
+    if (have_stk)
+        for (int r = 0; r < 128; r += 8) fprintf(stderr, "[dm]   %#x stack sp+%#05x: %016llx %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n", t->handle, r * 8,
+                stk[r], stk[r + 1], stk[r + 2], stk[r + 3], stk[r + 4], stk[r + 5], stk[r + 6], stk[r + 7]);
+    char line[1024]; int p = snprintf(line, sizeof line, "[dm]   %#x backtrace:", t->handle), nf = 0;
+    for (int k = 0; k < nlr && nf < 20 && p < (int)sizeof line - 40; k++) {
+        module_t *m = module_of((void *)lrs[k]);
+        if (m) { p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, lrs[k] - (uint64_t)m->base); nf++; }
+    }
+    fprintf(stderr, "%s\n", line);
 }
 void svc_thread_dump(void) {
     static const char *kinds[] = {"running/not waiting", "mutex", "condvar", "address", "sync object"};
+    // A live dump (DM_STALL_LOG, DM_CTL) holds G when it gets it within 100 ms, so that no exited thread is freed under the walk; only
+    // tried, as a crashing thread or a hung one may hold it
+    int held = 0;
+    for (int i = 0; i < 100 && !(held = g_trylock()); i++) { struct timespec ts = {0, 1000000}; nanosleep(&ts, 0); }
+    if (!held) fprintf(stderr, "[dm] thread lock busy: the threads below are read without it\n");
     int nh = 0; for (int i = 1; i < MAX_H; i++) nh += g_h[i].type != O_FREE;
     fprintf(stderr, "[dm] handle table use %d / %d, threads created so far %llu\n", nh, MAX_H, g_next_id - 0x51);
     fprintf(stderr, "[dm] same-core handoffs %llu, total %.1f ms, timed rechecks %llu\n",
@@ -878,26 +898,33 @@ void svc_thread_dump(void) {
             int guest = 0; for (thr_t *t = g_all; t; t = t->all) if (t->mport == ths[i]) { guest = 1; break; }
             if (!guest && ths[i] != mach_thread_self() && thread_suspend(ths[i]) == KERN_SUCCESS) {
                 arm_thread_state64_t st; mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+                uint64_t pcs[12]; int npc = 0;
                 if (thread_get_state(ths[i], ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
-                    char line[1200]; int p = snprintf(line, sizeof line, "[dm] host thread %#x:", ths[i]);
                     uint64_t fp = __darwin_arm_thread_state64_get_fp(st), pc = __darwin_arm_thread_state64_get_pc(st);
-                    for (int k = 0; k < 12 && p < (int)sizeof line - 80; k++) {
-                        Dl_info di; module_t *m = module_of((void *)pc);
-                        if (m) p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, pc - (uint64_t)m->base);
-                        else if (dladdr((void *)pc, &di) && di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(pc - (uint64_t)di.dli_saddr));
-                        else p += snprintf(line + p, sizeof line - p, " %#llx", pc);
+                    for (int k = 0; k < 12; k++) {
+                        pcs[npc++] = pc;
                         uint64_t fr[2]; vm_size_t g2 = 0;
                         if (!fp || vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &g2) || g2 != 16 || fr[0] <= fp) break;
                         fp = fr[0]; pc = fr[1];
                     }
-                    fprintf(stderr, "%s\n", line);
                 }
                 thread_resume(ths[i]);
+                if (npc) {
+                    char line[1200]; int p = snprintf(line, sizeof line, "[dm] host thread %#x:", ths[i]);
+                    for (int k = 0; k < npc && p < (int)sizeof line - 80; k++) {
+                        Dl_info di; module_t *m = module_of((void *)pcs[k]);
+                        if (m) p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, pcs[k] - (uint64_t)m->base);
+                        else if (dladdr((void *)pcs[k], &di) && di.dli_sname) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(pcs[k] - (uint64_t)di.dli_saddr));
+                        else p += snprintf(line + p, sizeof line - p, " %#llx", pcs[k]);
+                    }
+                    fprintf(stderr, "%s\n", line);
+                }
             }
             mach_port_deallocate(mach_task_self(), ths[i]);
         }
         vm_deallocate(mach_task_self(), (vm_address_t)ths, nth * sizeof *ths);
     }
+    if (held) g_unlock();
 }
 
 // core_preempt (DM_PREEMPT) also checks already-runnable peers after every thread SVC; cooperative boundaries, not a guest-core scheduler

@@ -64,10 +64,6 @@ class UpscalerKeys(unittest.TestCase):
         self.assertEqual(macros(None, 'upscaler_sharpness\t0.7\n'), ['#define DM_GAME_UPSCALER_KEYS ""', '#define DM_GAME_UPSCALER_N 0', '#define DM_GAME_UPSCALER_SHARPNESS 0.7'] + no_chain)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BuildModules(unittest.TestCase):
     """Versions of a game with different modules (a base game with main subsdk0 sdk, an update with main subsdk0 subsdk1 sdk): each build row's own modules, in the load order
     of modules, go into the header for the host (main.c profile_modules picks the row of main's build), `game.py modules` gives the same list for a folder of rewritten modules, and a
@@ -235,3 +231,7 @@ class SavesTable(unittest.TestCase):   # saves.tsv → DM_GAME_SAVE_*
             code, out, _ = self.header(table)
             self.assertNotEqual(code, 0, table)
             self.assertIn(why, out)
+
+
+if __name__ == '__main__':
+    unittest.main()

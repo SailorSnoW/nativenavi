@@ -142,6 +142,26 @@ class RealCompiler(Tmp):
             dmsh_pch.compile(MAC, str(src), str(self.tmp / 'ok.air'))
         self.assertTrue((self.tmp / 'ok.air').is_file())
 
+    @unittest.skipUnless(has_sdk('macosx'), 'no macOS Metal compiler')
+    def test_direct_tools_match_xcrun_bytes_and_require_isysroot(self):   # dmsh_build.MAC_RUN; without an SDK the bytes differ (dmsh_mtlcache.drop_host_lines)
+        src = self.tmp / 's.metal'
+        src.write_text('#include <metal_stdlib>\n#include <simd/simd.h>\nusing namespace metal;\n' + SHADERS['fragment_many'])
+        metal = subprocess.run(['xcrun', '-sdk', 'macosx', '-f', 'metal'], capture_output=True, text=True, check=True).stdout.strip()
+        sdk = subprocess.run(['xcrun', '-sdk', 'macosx', '--show-sdk-path'], capture_output=True, text=True, check=True).stdout.strip()
+        mlib = subprocess.run(['xcrun', '-sdk', 'macosx', '-f', 'metallib'], capture_output=True, text=True, check=True).stdout.strip()
+        a1, l1, a2, l2, a_nosdk = (self.tmp / n for n in ('xc.air', 'xc.metallib', 'dir.air', 'dir.metallib', 'nosdk.air'))
+        with open(src, 'rb') as f:
+            subprocess.run([*MAC, '-x', 'metal', '-', '-o', a1], stdin=f, check=True, capture_output=True)
+        subprocess.run(['xcrun', '-sdk', 'macosx', 'metallib', a1, '-o', l1], check=True, capture_output=True)
+        dmsh_pch.compile([metal, '-isysroot', sdk, *MAC[4:]], str(src), str(a2))
+        dmsh_pch.spawn_run([mlib, str(a2), '-o', str(l2)], check=True)
+        self.assertEqual(a1.read_bytes(), a2.read_bytes())
+        self.assertEqual(l1.read_bytes(), l2.read_bytes())
+        env = {k: v for k, v in os.environ.items() if k != 'SDKROOT'}
+        with open(src, 'rb') as f:
+            subprocess.run([metal, *MAC[4:], '-x', 'metal', '-', '-o', a_nosdk], stdin=f, env=env, check=True, capture_output=True)
+        self.assertNotEqual(a2.read_bytes(), a_nosdk.read_bytes())
+
 
 class BracketDepth(Tmp):
     """-fbracket-depth=1024 in every library compile (dmsh_build.py METAL_DEPTH): Ocarina of Time's compute shaders 1f78730053feb036 and e172bd7ec218ab8e nest 259

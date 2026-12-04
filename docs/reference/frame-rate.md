@@ -4,6 +4,14 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 
 ## Frame step
 
+### A virtual display reports every drawable without a presentation time
+
+- **Symptom:** on a virtual display the frame step holds frames for two or three vsyncs where one fits, and the frame rate falls far below the scene's cost.
+- **Cause:** the screen verdict (`nvn_fstep_screen_verdict`) took every drawable whose callback gave no presentation time as a frame the screen dropped. On some virtual displays Metal gives `presentedTime` 0 for every drawable while WindowServer shows the window, so every frame counted as late and the hold rose. A frame the host itself drops from its present queue is known apart from that.
+- **Fix:** the drawable's callback records an untimed present as `NVN_PRESENT_UNTIMED`, apart from a queue drop (-1). For the verdict (`nvn_present_history_pacing`, `mtl_frame_pacing_times`), an untimed present counts as a miss only once the screen has given a presentation time since the last settle (a window or screen change, a pause, graphics resuming: `screen_since` in `fstep_tick`, by ticket); before that queue drops, measured intervals and the CPU and GPU cost still decide. `mtl_presented_time` and the present statistics keep the raw outcome (-1).
+- **Found on:** upstream, on The Legend of Zelda: Breath of the Wild 1.9.0 on the Great Plateau, on an M6 Mac mini's 60 Hz virtual display: 24.2 to 60.0 fps, p95 frame time 50.21 to 17.21 ms; the display link took 823 of 825 measured frames and Metal gave no positive presentation time (upstream nxnative `4d207f338427`). Not tried here: this game was not run on a virtual display.
+- **Check:** `t_present_history` (an untimed screen, a queue drop on it, a timed screen's miss, a time from before the settle, measured intervals).
+
 ### Frame cap checked and used from the same sample
 
 - **Symptom:** clang reports division by zero in `fstep_tick` (`hle_nvn.c`).
@@ -451,6 +459,14 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Cause:** the host is started by another process, so macOS does not activate it (`oe focus state → 2` in every run), and its window opens wherever it lands in the window order. Behind another window it is covered, and macOS fires a covered window's display link about once a second. The late frames of the boot step the hold up, which happens in every run, and the stall each second makes a frame late again before the 30 frames in a row that a trial needs. A run whose window happened to be on screen came back to 1 vsync with a probe.
 - **Fix:** `DM_WINDOW_TOP=1` orders the window in front without activation and keeps it above other apps' windows (`front_mac.m`). `regress.py` sets it for its runs and captures. The host logs every change of the window's visibility (`front end: window covered`, `window visible`), and `regress.py` runs a route once more when its window was covered (`, window covered` in the report when the second run was covered too). A revision before this change ignores the setting, so its runs can still be covered.
 - **Found on:** Breath of the Wild (2026-10-28 and 29: every one of its 20 fps runs had 21 to 115 stalls, the runs at 60 fps 0 to 7).
+
+### A floating window on another Space is measured as covered
+
+- **Symptom:** a run with `DM_WINDOW_TOP=1` crawls at 0.8 to 8 fps while the user works on another macOS Space (about 44 fps on the active Space), with no `front end: window covered` line; the only sign is the display link's own summary (`display link up to tick 614: ticks 300, presents 601`, frames about 200 ms apart), and screenshots of a presented frame time out.
+- **Cause:** `DM_WINDOW_TOP=1` raised the window to `NSFloatingWindowLevel` but left its `collectionBehavior` at `NSWindowCollectionBehaviorFullScreenPrimary`, which keeps a window on the Space it opened on. While another Space is shown, macOS does not draw it and throttles its display link to about 5 Hz, and AppKit sends no occlusion change for a window on another Space.
+- **Fix:** with `DM_WINDOW_TOP=1` (`front_mac_window_top` in `front_mac_present.h`), `front_mac.m` sets `NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary` and the floating level before the window is ordered on screen. AppKit does not allow `CanJoinAllSpaces` with `FullScreenPrimary`, so a startup `DM_FULLSCREEN` is ignored then (`front_mac_want_fullscreen`, logged): a fullscreen request on such a window would wait in `front_screen_settling()` or call `toggleFullScreen:` on a window that cannot take it. Without `DM_WINDOW_TOP` the window is as before.
+- **Check:** `t_front_present` (`DM_WINDOW_TOP` and `DM_FULLSCREEN` parsing).
+- **Found on:** Ocarina of Time, in upstream nxnative `199324c74166` (2026-12-02, M2 Max, [PR #3624](https://github.com/seedds/nxnative/pull/3624), 130 s runs: 101, 612 and 1,041 presented frames and no screenshot on another Space, against 5,668 and 6,093 frames and both screenshots on every Space).
 
 ### A covered window's presents follow the host's clock
 

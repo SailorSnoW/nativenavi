@@ -799,6 +799,9 @@ check_t_rt_recycle: t_rt_recycle
 	DM_NVN_ENC_THREAD=0 MTL_DEBUG_LAYER=1 ./t_rt_recycle
 	DM_NVN_ENC_THREAD=1 MTL_DEBUG_LAYER=1 ./t_rt_recycle
 	DM_NVN_RT_RECYCLE=0 MTL_DEBUG_LAYER=1 ./t_rt_recycle
+t_cb_unbound: t_cb_unbound.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_cb_unbound.m $(MTL_T_OBJ) $(FW)
+check_t_cb_unbound: RUN_ENV = MTL_DEBUG_LAYER=1
 t_pkg_spare: t_pkg_spare.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_pkg_spare.m $(MTL_T_OBJ) $(FW)
 t_pkg_evict: t_pkg_evict.m $(MTL_T_DEP)

@@ -515,6 +515,7 @@ void ts_after(void) {
 static nvn_present_history g_present_history = NVN_PRESENT_HISTORY_INIT;
 // 0 not ready or overwritten, -1 dropped
 double mtl_presented_time(uint64_t n) { return nvn_present_history_get(&g_present_history, n); }
+void mtl_frame_pacing_times(uint64_t n, uint64_t since, double *a, double *b) { nvn_present_history_pacing(&g_present_history, n, since, a, b); }
 // By ticket: when the game queued the present (CACurrentMediaTime) and the newest ticket reported shown or dropped (the presented handler, a system thread).
 static double g_pres_tin[PRING];
 static _Atomic uint64_t g_pres_seen, g_sdw_n, g_sdw_ns, g_sdw_to;
