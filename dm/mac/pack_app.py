@@ -94,12 +94,23 @@ def build_launcher(out, minos, clang, swiftc, sdk):   # no Swift main: -parse-as
              '-o', out, *swift_sources(), obj, '-framework', 'CoreFoundation', '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'AVFAudio', '-framework', 'CoreAudio', '-framework', 'GameController'])
 
 
+def icon_png(jpg, size, png):
+    # sips exits 0 without writing anything for a file it does not take as an image (an empty one); iconutil would then fail on the
+    # temporary iconset, naming neither the icon nor sips
+    try: r = subprocess.run(['sips', '-s', 'format', 'png', '-z', str(size), str(size), str(jpg), '--out', str(png)], capture_output=True, text=True)
+    except OSError as e: said = str(e)
+    else:
+        if not r.returncode and png.is_file() and png.stat().st_size > 0: return
+        said = next(iter(((r.stderr or '').strip() or (r.stdout or '').strip()).splitlines()), f'exit code {r.returncode}')
+    raise SystemExit(f'sips: cannot convert the icon {jpg} ({said}): --icon (or ICON for build_app.py) names another image, a JPEG or PNG')
+
+
 def make_icns(jpg, out):
     with tempfile.TemporaryDirectory(dir=out.parent) as t:
         s = Path(t) / 'AppIcon.iconset'; s.mkdir()
         for n in ICON_SIZES:
             for k, suffix in ((1, ''), (2, '@2x')):
-                run(['sips', '-s', 'format', 'png', '-z', n * k, n * k, jpg, '--out', s / f'icon_{n}x{n}{suffix}.png'])
+                icon_png(jpg, n * k, s / f'icon_{n}x{n}{suffix}.png')
         run(['iconutil', '-c', 'icns', s, '-o', out])
 
 
@@ -411,6 +422,8 @@ def pack(a):
     if need:
         free = vol_space.free_bytes(res)
         if need + (1 << 30) > free: raise SystemExit(f'the app needs {need / 2**30:.1f} GB on the volume of {out.parent} (no APFS clones from the build there) and {free / 2**30:.1f} GB are free')
+    icon = bool(a.icon)
+    if icon: step('icon'); make_icns(a.icon, res / 'AppIcon.icns')   # before the launcher and the game files: a bad icon stops the pack at once
     step(f'launcher and host ({"clones" if clone["romfs"] else "copies"} of the game files)')
     build_launcher(mac / EXE, minos, clang, swiftc, sdk)
     shutil.copy(a.host, mac / 'dmhost')   # copy2 would carry the build's extended attributes into the app
@@ -448,8 +461,6 @@ def pack(a):
     if pso: place('PipelineArchive', 'pso', 'pipeline archive', [took[str(p)] for p in pso], lambda d: (d.mkdir(parents=True), copy(pso, d, clone['pso'])))
     rtop = 'romfs.img' if romfs.is_file() else 'romfs'
     place('GameData', rtop, 'game files', romfs_rows, lambda d: copy([romfs], d, clone['romfs']))
-    icon = bool(a.icon)
-    if icon: step('icon'); make_icns(a.icon, res / 'AppIcon.icns')
     info = info_plist(a, minos, icon)
     info['DMModuleFiles'] = [p.name for p in mods]
     if nso_syms.audio_input_capable(mods):
