@@ -112,7 +112,7 @@ Off by default: each controller is a player as soon as it connects, in the order
 
 ### Stick dead zone
 
-A round zone around each stick's centre, from 0 to 50 % of its travel, **0 % by default**. Inside the zone the stick reads as centred, so a stick's rest drift sends nothing; past it the input grows from zero, with no jump at the edge. At 0 % each controller keeps its own dead zone (raw HID pads 12 %, Switch 2 controllers their calibration's; controllers read through macOS's GameController, like a DualSense, had none).
+A round zone around each stick's centre, from 0 to 50 % of its travel, **0 % by default**. Inside the zone the stick reads as centred, so a stick's rest drift sends nothing; past it the input grows from zero, with no jump at the edge. At 0 % each controller keeps its own dead zone (raw HID pads 12 %, Pro Controllers and Joy-Cons read from their own reports 7 % per axis, Switch 2 controllers their calibration's; controllers read through macOS's GameController, like a DualSense, had none).
 
 Under the setting the window draws both sticks of the first connected controller: dot = raw stick, ring = the zone, green = the input the game receives. Move a stick in and out of the ring to see when input starts and stops.
 

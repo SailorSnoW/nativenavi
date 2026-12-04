@@ -64,12 +64,16 @@ static inline uint64_t pad_pro_buttons(const uint8_t *r) {
     for (size_t i = 0; i < sizeof map / sizeof *map; i++) if (r[map[i].at] & map[i].bit) m |= map[i].btn;
     return m;
 }
+static inline int pad_pro_reach(pad_pro *s, int a, int v) {   // on v's side of the rest
+    int *reach = &s->reach[a][v > 0];
+    if (abs(v) > *reach && !s->cal[a / 2]) *reach = abs(v);   // a calibrated reach stays; past it reads full
+    return *reach;
+}
 static inline int32_t pad_pro_axis(pad_pro *s, int a, int raw) {
-    int v = raw - s->rest[a], mag = abs(v), *reach = &s->reach[a][v > 0];
-    if (mag > *reach && !s->cal[a / 2]) *reach = mag;   // a calibrated reach stays; past it reads full
-    int dead = *reach * PAD_PRO_DEAD_PCT / 100;
+    int v = raw - s->rest[a], mag = abs(v), reach = pad_pro_reach(s, a, v);
+    int dead = reach * PAD_PRO_DEAD_PCT / 100;
     if (mag <= dead) return 0;
-    int64_t out = (int64_t)(mag - dead) * DM_STICK_MAX / (*reach - dead);
+    int64_t out = (int64_t)(mag - dead) * DM_STICK_MAX / (reach - dead);
     if (out > DM_STICK_MAX) out = DM_STICK_MAX;
     return v < 0 ? -(int32_t)out : (int32_t)out;
 }
@@ -82,6 +86,11 @@ static inline int pad_pro_decode(pad_pro *s, const uint8_t *r, size_t len, uint6
         for (int a = 0; a < 4; a++) if (!s->cal[a / 2]) { s->rest[a] =abs(raw[a] - PAD_PRO_MIDDLE) <= PAD_PRO_REST_MAX ? raw[a] : PAD_PRO_MIDDLE; s->reach[a][0] = s->reach[a][1] = PAD_PRO_REACH_MIN; }
     }
     *m = pad_pro_buttons(r);
-    for (int a = 0; a < 4; a++) st[a] = pad_pro_axis(s, a, raw[a]);
+    float dead = dm_pad_deadzone();   // DM_PAD_DEADZONE: a round dead zone in place of the 7 % per axis
+    for (int a = 0; a < 4; a += 2) {
+        if (dead <= 0) { st[a] = pad_pro_axis(s, a, raw[a]); st[a + 1] = pad_pro_axis(s, a + 1, raw[a + 1]); continue; }
+        int vx = raw[a] - s->rest[a], vy = raw[a + 1] - s->rest[a + 1];
+        dm_stick_apply(dead, (float)vx / (float)pad_pro_reach(s, a, vx), (float)vy / (float)pad_pro_reach(s, a + 1, vy), &st[a], &st[a + 1]);
+    }
     return 1;
 }

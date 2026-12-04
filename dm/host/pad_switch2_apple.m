@@ -184,8 +184,9 @@ static s2_pad *s2_pad_for(uint16_t pid) {
             S2Session *s2 = w; if (!s2) return;
             s2_cal *c = &s2->_cal[slot];
             int from = s2_cal_from_flash(f.bytes, f.length, u.bytes, u.length, c);
+            float over = dm_pad_deadzone();
             LOG("[sw2] %s: stick %d calibration from the %s, dead zone %.1f %% of its travel (%s)", s2_kind(s2->_pid), slot, from == 2 ? "user's" : from ? "factory's" : "typical values",
-                s2_cal_dead_share(c) * 100, s2_cal_dead_own(c) > 0 ? "its own" : "the default");
+                (over > 0 ? over : s2_cal_dead_share(c)) * 100, over > 0 ? "DM_PAD_DEADZONE" : s2_cal_dead_own(c) > 0 ? "its own" : "the default");
             done();
         }];
     }];

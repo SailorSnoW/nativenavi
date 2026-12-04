@@ -186,7 +186,14 @@ int main(void) {
       s2_cal_apply(&r, 2048 + 121, 2048, &x, &y); CHECK(x > 0.f && x < 0.002f && y == 0.f);
       s2_cal_apply(&r, 2048 + 600, 2048, &x, &y); CHECK(fabsf(x - 0.4f / 0.9f) < 1e-5f);
       s2_cal_apply(&r, 2048 + 200, 2048 + 60, &x, &y); CHECK(x > 0.f && y > 0.f && fabsf(y / x - 0.3f) < 1e-4f);   // round: a per-axis dead zone would zero the small y
-      s2_cal_apply(&r, 2048 - 1200, 2048 + 1200, &x, &y); CHECK(x == -1.f && y == 1.f); }
+      s2_cal_apply(&r, 2048 - 1200, 2048 + 1200, &x, &y); CHECK(x == -1.f && y == 1.f);
+      setenv("DM_PAD_DEADZONE", "0.3", 1);   // in place of the calibration's
+      s2_cal_apply(&r, 2048 + 300, 2048, &x, &y); CHECK(x == 0.f && y == 0.f);
+      s2_cal_apply(&r, 2048 + 600, 2048, &x, &y); CHECK(fabsf(x - 0.2f / 0.7f) < 1e-5f && y == 0.f);
+      setenv("DM_PAD_DEADZONE", "0.05", 1);
+      s2_cal_apply(&r, 2048 + 100, 2048, &x, &y); CHECK(x > 0.f);
+      unsetenv("DM_PAD_DEADZONE");
+      s2_cal_apply(&r, 2048 + 100, 2048, &x, &y); CHECK(x == 0.f); }
 
     // Pro Controller 2 block 0x13080 (ndeadly/switch2_controller_research): dead zone 160, 10.3 % of its travel
     n = unhex("01add99a555665a0000aa0000ae2200ee2200e9aadd99aadd90aa5500aa5502ff6622ff6620affff" "b36783" "2e665e" "3a065f", b);

@@ -1,6 +1,8 @@
 // A Pro Controller's report 0x30 as buttons and sticks (pad_pro.h): each button's bit, the 12-bit sticks, a rest off the middle, the dead zone, a reach that grows, and what is refused;
 // then its stick calibration read from SPI flash: the read command, the factory's and the user's, and what is refused
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../pad_pro.h"
 
@@ -43,6 +45,24 @@ int main(void) {
     pad_pro_decode(&s, r, sizeof r, &m, st); CHECK(st[0] == DM_STICK_MAX); CHECK(st[1] == 0);
     report(r, 2000 + 1200, 2100, 1900, 2200);
     pad_pro_decode(&s, r, sizeof r, &m, st); CHECK(st[0] > 0 && st[0] < DM_STICK_MAX);
+
+    // DM_PAD_DEADZONE: a round dead zone over the reach in place of the 7 % per axis, the rest rescaled from 0
+    setenv("DM_PAD_DEADZONE", "0.2", 1);
+    pad_pro dz = {0};
+    report(r, 2048, 2048, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);
+    report(r, 2048 + 200, 2048 + 100, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);   // 0.19 of the reach: inside
+    CHECK(st[0] == 0 && st[1] == 0);
+    report(r, 2048 + 600, 2048, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);   // half the reach: (0.5 - 0.2) / 0.8
+    CHECK(abs(st[0] - DM_STICK_MAX * 3 / 8) <= 1 && st[1] == 0);
+    report(r, 2048 + 600, 2048 + 120, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);   // round: the small y stays, 7 % per axis would zero it
+    CHECK(st[0] > 0 && st[1] > 0 && fabsf((float)st[1] / (float)st[0] - 0.2f) < 1e-3f);
+    report(r, 2048 - 1200, 2048 + 1200, 2048 + 1200, 2048 - 1200); pad_pro_decode(&dz, r, sizeof r, &m, st);   // corners reach full
+    CHECK(st[0] == -DM_STICK_MAX && st[1] == DM_STICK_MAX && st[2] == DM_STICK_MAX && st[3] == -DM_STICK_MAX);
+    report(r, 2048 + 1500, 2048, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);   // the reach still grows
+    CHECK(st[0] == DM_STICK_MAX && dz.reach[0][1] == 1500);
+    unsetenv("DM_PAD_DEADZONE");
+    report(r, 2048 + 100, 2048, 2048, 2048); pad_pro_decode(&dz, r, sizeof r, &m, st);   // unset: the 7 % per axis again
+    CHECK(st[0] == 0);
 
     pad_pro off = {0};
     report(r, 100, 4000, 2048, 2048);                                           // a stick held at the first report: the middle stands in for its rest

@@ -15,17 +15,21 @@ enum {
 #define DM_STICK_MAX 32767
 // A round dead zone of `dead` (a share of the full deflection) around the stick's centre, the rest rescaled to start at 0,
 // each axis clamped after, so square gates reach their corners
-static inline void dm_stick_apply(float dead, float x, float y, int32_t *ox, int32_t *oy) {
-    float r = sqrtf(x * x + y * y);
-    if (r <= dead) { *ox = *oy = 0; return; }
-    float k = (r - dead) / (1 - dead) / r;
-    x *= k;
-    y *= k;
-    *ox = (int32_t)((x < -1 ? -1 : x > 1 ? 1 : x) * DM_STICK_MAX);
-    *oy = (int32_t)((y < -1 ? -1 : y > 1 ? 1 : y) * DM_STICK_MAX);
+static inline void dm_stick_round(float dead, float *x, float *y) {
+    float r = sqrtf(*x * *x + *y * *y);
+    if (r <= dead) { *x = *y = 0; return; }
+    float k = (r - dead) / (1 - dead) / r, kx = *x * k, ky = *y * k;
+    *x = kx < -1 ? -1 : kx > 1 ? 1 : kx;
+    *y = ky < -1 ? -1 : ky > 1 ? 1 : ky;
 }
-// DM_PAD_DEADZONE: one round dead zone for every controller's sticks, as a share of the full deflection (0.05 to 0.9).
-// 0, unset or not a number: no override, each input path keeps its own default (raw HID 0.12, GameController none, Switch 2 its calibration)
+static inline void dm_stick_apply(float dead, float x, float y, int32_t *ox, int32_t *oy) {
+    dm_stick_round(dead, &x, &y);
+    *ox = (int32_t)(x * DM_STICK_MAX);
+    *oy = (int32_t)(y * DM_STICK_MAX);
+}
+// DM_PAD_DEADZONE: one round dead zone for every controller's sticks, as a share of the full deflection (above 0, below 0.95).
+// 0, unset or not a number: no override, each input path keeps its own default (raw HID 0.12, Pro Controller and Joy-Con
+// reports 7 % per axis, GameController none, Switch 2 its calibration)
 static inline float dm_pad_deadzone(void) {
     const char *e = getenv("DM_PAD_DEADZONE");
     if (!e) return 0;

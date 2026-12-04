@@ -144,15 +144,13 @@ static inline float s2_cal_dead_own(const s2_cal *c) {
     return share >= S2_DEAD_MIN && share <= S2_DEAD_MAX ? share : 0;
 }
 static inline float s2_cal_dead_share(const s2_cal *c) { float own = s2_cal_dead_own(c); return own > 0 ? own : S2_DEAD_SHARE; }
-// -1..1 (x right, y up): a round dead zone, the rest rescaled from 0 (as pad_hid_stick), each axis clamped after
+// -1..1 (x right, y up): a round dead zone (DM_PAD_DEADZONE, else the calibration's), the rest rescaled from 0, each axis clamped after
 static inline void s2_cal_apply(const s2_cal *c, uint16_t rawx, uint16_t rawy, float *x, float *y) {
     s2_cal d; if (!c || !c->valid) { s2_cal_default(&d); if (c) d.dead = c->dead; c = &d; }
     float sx = (float)rawx - c->cx, sy = (float)rawy - c->cy;
-    float tx = sx >= 0 ? c->maxx : c->minx, ty = sy >= 0 ? c->maxy : c->miny;
-    float nx = tx > 0 ? sx / tx : 0, ny = ty > 0 ? sy / ty : 0, r = sqrtf(nx * nx + ny * ny), dead = s2_cal_dead_share(c);
-    if (r <= dead) { *x = *y = 0; return; }
-    float k = (r - dead) / (1 - dead) / r; nx *= k; ny *= k;
-    *x = fminf(fmaxf(nx, -1.f), 1.f); *y = fminf(fmaxf(ny, -1.f), 1.f);
+    float tx = sx >= 0 ? c->maxx : c->minx, ty = sy >= 0 ? c->maxy : c->miny, dead = dm_pad_deadzone();
+    *x = tx > 0 ? sx / tx : 0; *y = ty > 0 ? sy / ty : 0;
+    dm_stick_round(dead > 0 ? dead : s2_cal_dead_share(c), x, y);
 }
 
 static const uint8_t s2_led_pattern[8] = {0x01, 0x03, 0x07, 0x0F, 0x09, 0x05, 0x0D, 0x06};
