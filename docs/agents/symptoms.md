@@ -459,6 +459,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Frame rate
 
+- on a virtual display the frame step holds frames for two or three vsyncs where one fits, and the frame rate falls far below the scene's cost. → [A virtual display reports every drawable without a presentation time](../reference/frame-rate.md#a-virtual-display-reports-every-drawable-without-a-presentation-time)
 - clang reports division by zero in `fstep_tick` (`hle_nvn.c`). → [Frame cap checked and used from the same sample](../reference/frame-rate.md#frame-cap-checked-and-used-from-the-same-sample)
 - a 30 fps game to run at 60; after the floor was lowered, slow motion on a GPU-bound device (GitHub issue #9). → [sead's dynamic present interval, `ksys::VFR` and the host's frame step](../reference/frame-rate.md#seads-dynamic-present-interval-ksysvfr-and-the-hosts-frame-step)
 - on a Mac whose frames take longer than a vsync, the game runs in slow motion rather than at a lower frame rate: movement, animation and the game's clocks fall behind real time, while the frame counter shows 30-45 fps. → [A fixed frame step plays in slow motion on a slow Mac](../reference/frame-rate.md#a-fixed-frame-step-plays-in-slow-motion-on-a-slow-mac)

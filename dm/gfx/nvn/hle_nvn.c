@@ -2463,6 +2463,8 @@ static void fstep_tick(const win_t *o, int c) {
     g_fs_start = g_fs_wait = 0;
     int settled = prev && (f_at != seen_focus || s_at != seen_settle);   // a pause ended, graphics resumed or the window changed within this frame's span
     seen_focus = f_at; seen_settle = s_at;
+    static uint64_t screen_since = 1;   // by ticket
+    if (settled) screen_since = o->presents + g_present_base;
     // a drain of standing frames comes out of the frame's time as far as it made the frame longer than its hold
     static uint64_t drain_before;   // a drain in a later acquire of the previous frame: in this frame's time, not its pacing wait
     static uint64_t drain_n, drain_cut;   // for the 1800-present line
@@ -2491,7 +2493,9 @@ static void fstep_tick(const win_t *o, int c) {
     // against its hold (a quarter late, or dropped), or 12 of the last 16 starts late
     if (judged && mtl_snap_on() && mtl_link_active() && !mtl_link_stalled() && o->presents > 9) {   // frames the stall fallback drops say nothing: judged by cost then
         uint64_t pn = o->presents - 8; int k = g_fs.k ? g_fs.k : kmin;
-        g_fs.screen = nvn_fstep_screen_verdict(&g_fscr, pn, mtl_presented_time(pn + g_present_base), mtl_presented_time(pn - 1 + g_present_base), pres_expect_ms(pn), shown > k + FSTEP_LATE);
+        double a, b;
+        mtl_frame_pacing_times(pn + g_present_base, screen_since, &a, &b);
+        g_fs.screen = nvn_fstep_screen_verdict(&g_fscr, pn, a, b, pres_expect_ms(pn), shown > k + FSTEP_LATE);
     }
     // a probe's grace lasts while its frames get cheaper: macOS raises the GPU clock over seconds, not within a probe's 30 frames
     g_fs.ramp = mtl_probe_ramp_on();

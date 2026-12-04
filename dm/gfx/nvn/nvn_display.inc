@@ -255,7 +255,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
     uint64_t pn = ticket;   // by the game's present number: the display link merges and drops old frames
     if (!g_fg_owing) [dr addPresentedHandler:^(id<MTLDrawable> d) {
         CFTimeInterval tt = d.presentedTime;
-        nvn_present_history_put(&g_present_history, pn, tt > 0 ? tt : -1);
+        nvn_present_history_put(&g_present_history, pn, tt > 0 ? tt : NVN_PRESENT_UNTIMED);
         pres_seen(pn, tt);
     }];
     // each frame is displayed for at least one present period, so completion jitter around a refresh boundary does not stutter

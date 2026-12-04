@@ -4,6 +4,14 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 
 ## Frame step
 
+### A virtual display reports every drawable without a presentation time
+
+- **Symptom:** on a virtual display the frame step holds frames for two or three vsyncs where one fits, and the frame rate falls far below the scene's cost.
+- **Cause:** the screen verdict (`nvn_fstep_screen_verdict`) took every drawable whose callback gave no presentation time as a frame the screen dropped. On some virtual displays Metal gives `presentedTime` 0 for every drawable while WindowServer shows the window, so every frame counted as late and the hold rose. A frame the host itself drops from its present queue is known apart from that.
+- **Fix:** the drawable's callback records an untimed present as `NVN_PRESENT_UNTIMED`, apart from a queue drop (-1). For the verdict (`nvn_present_history_pacing`, `mtl_frame_pacing_times`), an untimed present counts as a miss only once the screen has given a presentation time since the last settle (a window or screen change, a pause, graphics resuming: `screen_since` in `fstep_tick`, by ticket); before that queue drops, measured intervals and the CPU and GPU cost still decide. `mtl_presented_time` and the present statistics keep the raw outcome (-1).
+- **Found on:** upstream, on The Legend of Zelda: Breath of the Wild 1.9.0 on the Great Plateau, on an M6 Mac mini's 60 Hz virtual display: 24.2 to 60.0 fps, p95 frame time 50.21 to 17.21 ms; the display link took 823 of 825 measured frames and Metal gave no positive presentation time (upstream nxnative `4d207f338427`). Not tried here: this game was not run on a virtual display.
+- **Check:** `t_present_history` (an untimed screen, a queue drop on it, a timed screen's miss, a time from before the settle, measured intervals).
+
 ### Frame cap checked and used from the same sample
 
 - **Symptom:** clang reports division by zero in `fstep_tick` (`hle_nvn.c`).
