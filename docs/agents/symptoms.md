@@ -205,6 +205,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Threads
 
+- a game stalls before its first frame, a thread spinning on a choice of core: in upstream nxnative, `SaveDataManager` spun at `main+0xda20` and the startup watchdog fired. → [Application core masks on Switch 2](../reference/threads.md#application-core-masks-on-switch-2)
 - TSan reports races when guest threads first yield, sleep briefly or enter a rewritten spin wait together; a thread could see `DM_YIELD_BACKOFF`'s default cap before its own value was parsed. → [Concurrent first use of scheduler settings](../reference/threads.md#concurrent-first-use-of-scheduler-settings)
 - a malformed `DM_YIELD_BACKOFF` could overflow a signed multiplication (a UBSan abort), turn the back-off off without saying so, or make long `SleepThread` calls count as polling waits; a valid cap of 1 s or more passed `tv_nsec >= 1,000,000,000` to `nanosleep` (`EINVAL`), a busy loop instead of a sleep. → [Validating yield back-off durations](../reference/threads.md#validating-yield-back-off-durations)
 - TSan reports `thread_main` writing `host_work` while `thr_runnable` reads it during a same-core yield (`t_notify_sched`, issue #411). → [Publishing a new thread's scheduler fields](../reference/threads.md#publishing-a-new-threads-scheduler-fields)

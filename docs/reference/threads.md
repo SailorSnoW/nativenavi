@@ -4,6 +4,14 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Thread creation and cores
 
+### Application core masks on Switch 2
+
+- **Symptom:** a game stalls before its first frame, a thread spinning on a choice of core: in upstream nxnative, `SaveDataManager` spun at `main+0xda20` and the startup watchdog fired.
+- **Cause:** the game intersects a thread's affinity with `nn::os::GetThreadAvailableCoreMask()` before choosing a core. The SDK reads that from `GetInfo(CoreMask)`, which the host answered with `0x7`, a Switch's three application cores, so an affinity on cores 3–5 left the intersection empty. A Switch 2 executable's NPDM (its ThreadInfo capability) allows cores 0–5, Ocarina of Time's too.
+- **Fix:** `hle_svc.c` answers `0x3f`. This host runs only the Switch 2 SDK (`dm_sdk_ounce()`), so it has no `0x7` branch; `CreateThread`, `SetThreadCoreMask` and `GetCurrentProcessorNumber` take any core of the mask.
+- **Check:** `t_svc_memory` asserts the answer.
+- **Found on:** Red Dead Redemption: Nintendo Switch 2 Edition, in upstream nxnative `f0183b60a9a3`.
+
 ### Concurrent first use of scheduler settings
 
 - **Symptom:** TSan reports races when guest threads first yield, sleep briefly or enter a rewritten spin wait together; a thread could see `DM_YIELD_BACKOFF`'s default cap before its own value was parsed.
