@@ -30,11 +30,8 @@ __attribute__((weak)) int dm_focus_seen(void) { return 1; }   // hle_oe.c
 __attribute__((weak)) int guest_clock_frozen(void) { return 0; }   // hle_os.c
 #endif
 
-static uint64_t watch_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
+// Awake time: macOS's CLOCK_MONOTONIC goes on through system sleep, which would read as a stall at the wake
+static uint64_t watch_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static uint64_t stall_log_parse(const char *env) {   // unset: 10 s; 0 or not a number: off; at most an hour
     if (!env) return 10000000000ull;
     char *end = NULL;
