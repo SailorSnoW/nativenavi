@@ -69,6 +69,13 @@ class LauncherSettingsTests(unittest.TestCase):
         names = set(re.findall(r"""['"](_ZN2nn2vi\d+QueryDisplayHdr\w*)['"]""", (ROOT / 'dm/gfx/nvn/nvn_present.inc').read_text(encoding='utf-8')))
         self.assertEqual(names, {settings.VI_HDR_QUERY})
 
+    def test_rumble_strength_stops_at_the_hosts_ceiling(self):   # settings.tsv's slider and haptics_apple.m's RUMBLE_GAIN_MAX
+        host = re.search(r'#define RUMBLE_GAIN_MAX (\d+(?:\.\d+)?)f', (ROOT / 'dm/host/haptics_apple.m').read_text(encoding='utf-8'))
+        if host is None: self.fail('haptics_apple.m defines no RUMBLE_GAIN_MAX')
+        s = build(OOT)['DM_RUMBLE_GAIN']
+        self.assertEqual((s['kind'], s['min'], s['max'], s['default']), ('range', 0, float(host.group(1)), '1.0'))
+        self.assertGreaterEqual(s['max'], 12)   # the gain that felt right in this game on a genuine Pro Controller
+
     def test_frame_buffering_follows_the_profile(self):
         s = build(OOT)['DM_PRESENT_SNAP']
         self.assertEqual((s['kind'], s['section'], s['default']), ('toggle', 'Performance', '0'))   # the profile has no present_snap

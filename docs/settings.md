@@ -122,7 +122,7 @@ The game's vibration on a connected controller. On by default.
 
 ### Rumble strength
 
-How strong the game's vibration is, from 0 to 300 %. Shown while Game rumble is on.
+How strong the game's vibration is, from 0 to 1600 %, in steps of 50 %. Shown while Game rumble is on. The game sends very quiet vibration, written for the Switch 2's controllers: on a Switch Pro Controller it feels right at about 1200 %.
 
 ### Rumble cutoff
 
@@ -295,7 +295,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Speedrun timer | `DM_SPEEDRUN` | `1`, `0` |
 | Hide during gameplay | `DM_SPEEDRUN_HIDE` | `1`, `0` |
 | Game rumble | `DM_RUMBLE` | `1`, `0` |
-| Rumble strength | `DM_RUMBLE_GAIN` | `0` to `3` |
+| Rumble strength | `DM_RUMBLE_GAIN` | `0` to `16` |
 | Rumble cutoff | `DM_RUMBLE_MIN` | `0` to `0.9` |
 | Press a button to join | `DM_PAD_PRESS_TO_JOIN` | `1`, `0` |
 | Switch 2 controllers | `DM_SW2` | `1`, `0` |
