@@ -140,15 +140,23 @@ enum { CSH_RN = 1024, CSH_MAX = 64 };
 static const uint8_t *g_csh_op[CSH_MAX];
 static int g_csh_n;
 static uint64_t g_csh_moved, g_csh_depth, g_csh_stop[8];
+static int csh_has(const uint8_t *p) {
+    for (int i = 0; i < g_csh_n; i++) if (g_csh_op[i] == p) return 1;
+    return 0;
+}
 static int csh_take(const uint8_t *p) {
     for (int i = 0; i < g_csh_n; i++) if (g_csh_op[i] == p) { g_csh_op[i] = g_csh_op[--g_csh_n]; return 1; }
     return 0;
 }
+static int csh_occ_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_CSH_OCC", 1); return sw_on(m); }
 static int csh_add(csh_rng *r, int *n, uint64_t a, uint64_t sz) {
     if (!a) return 1;
     // sparse addresses can name the same storage through different pools
-    if (!sz || sz > UINT64_MAX - a || *n >= CSH_RN || nvn_sparse_alias(a, a + sz)) return 0;
-    r[(*n)++] = (csh_rng){a, a + sz}; return 1;
+    if (!sz || sz > UINT64_MAX - a || nvn_sparse_alias(a, a + sz)) return 0;
+    uint64_t hi = a + sz;
+    for (int i = 0; i < *n; i++) if (r[i].lo == a && r[i].hi == hi) return 1;
+    if (*n >= CSH_RN) return 0;
+    r[(*n)++] = (csh_rng){a, hi}; return 1;
 }
 static int csh_hit(const csh_rng *a, int na, const csh_rng *b, int nb) {
     for (int i = 0; i < na; i++)
@@ -157,13 +165,13 @@ static int csh_hit(const csh_rng *a, int na, const csh_rng *b, int nb) {
 }
 static int csh_attachment_hit(uint64_t addr, uint64_t size) {
     if (!addr) return 0;
-    csh_rng access[1]; int na = 0;
-    if (!csh_add(access, &na, addr, size)) return 1;
+    if (!size || size > UINT64_MAX - addr || nvn_sparse_alias(addr, addr + size)) return 1;
+    uint64_t ahi = addr + size;
     for (int k = 0; k < 9; k++) {
         const tex_t *t = k == 8 ? R.rt.depth : k < R.rt.n ? R.rt.color[k] : NULL;
         if (!t || !t->mem) continue;
-        csh_rng storage[1]; int ns = 0;
-        if (!csh_add(storage, &ns, (uint64_t)t->mem, t->L.size) || csh_hit(access, na, storage, ns)) return 1;
+        uint64_t slo = (uint64_t)t->mem, ssz = t->L.size;
+        if (!ssz || ssz > UINT64_MAX - slo || nvn_sparse_alias(slo, slo + ssz) || (addr < slo + ssz && slo < ahi)) return 1;
     }
     return 0;
 }
@@ -183,7 +191,10 @@ static int csh_draw_reads(NvProg *pr, const p_draw *dw, const p_draw_idx *di, cs
                     if (!t.serial || !csh_add(r, n, (uint64_t)t.mem, t.L.size)) return 0;
                     break; }
                 case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: return 0;
-                case NVN_RB_SBUFP: case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;
+                case NVN_RB_SBUFP:
+                    if (!csh_occ_on() || (b->rw && !(b->reg < 32 && (sh->sb_ro >> b->reg & 1))) || b->reg >= 16 || !csh_add(r, n, S.ssbo[st][b->reg].addr, S.ssbo[st][b->reg].size)) return 0;
+                    break;
+                case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;
                 default: break; } } }
     return 1;
 }
@@ -213,6 +224,12 @@ static int csh_dispatch_ahead(void) {
         switch (hq.op) {
             case OP_DISPATCH: return 1;
             case OP_BARRIER: { uint32_t bits; memcpy(&bits, aq, sizeof bits); if (bits) return 0; continue; }
+            case OP_RENDER_COND: if (csh_occ_on()) continue; return 0;
+            case OP_REPORT_COUNTER: case OP_RESET_COUNTER: {
+                uint64_t t; memcpy(&t, aq, 8);
+                if (csh_occ_on() && g_vis_on && t == NVN_COUNTER_TYPE_SAMPLES_PASSED) continue;
+                return 0;
+            }
             case OP_DRAW: case OP_DRAW_IDX:
             case OP_ALPHA_REF: case OP_BIND_IMG: case OP_BIND_PROGRAM: case OP_BIND_SAMP: case OP_BIND_SSBO: case OP_BIND_STATE: case OP_BIND_TEX: case OP_BIND_TEX1:
             case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_VATTR: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_VSTREAM: case OP_BLEND_COLOR: case OP_COPY_STRIDE:
@@ -224,16 +241,16 @@ static int csh_dispatch_ahead(void) {
     }
     return 0;   // the full scan stops at 4096 ops too: no dispatch past the guard can be moved
 }
-static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
-    if (!g_exec_next || g_ret_n > 8 || g_nlc || R.clear_d || R.clear_s) return;
-    for (int i = 0; i < 8; i++) if (R.clear_c[i]) return;   // a clear this pass takes as its load action comes before anything a moved dispatch could read
+static int cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
+    if (!g_exec_next || g_ret_n > 8 || g_nlc || R.clear_d || R.clear_s) return 0;
+    for (int i = 0; i < 8; i++) if (R.clear_c[i]) return 0;   // a clear this pass takes as its load action comes before anything a moved dispatch could read
     {
         static int pre = -1;
         if (pre < 0) { const char *e = getenv("DM_NVN_CSH_PRESCAN"); pre = !(e && !strcmp(e, "0")); }
-        if (pre && !csh_dispatch_ahead()) { g_csh_stop[5]++; return; }
+        if (pre && !csh_dispatch_ahead()) { g_csh_stop[5]++; return 0; }
     }
     static csh_rng rd[CSH_RN]; int nrd = 0;
-    if (!csh_draw_reads(pr0, dw0, di0, rd, &nrd)) { g_csh_stop[0]++; return; }
+    if (!csh_draw_reads(pr0, dw0, di0, rd, &nrd)) { g_csh_stop[0]++; return 0; }
     op_cursor cur = {.p = g_exec_next}; for (int k = 0; k < g_ret_n; k++) cur.ret[cur.ret_n++] = g_ret[k];
     static typeof(S) Ssave;
     memcpy(&Ssave, &S, sizeof S);
@@ -244,6 +261,18 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
         const uint8_t *q; op_hdr hq; const void *aq;
         if (!op_next(&cur, &q, &hq, &aq)) break;
         if (hq.op == OP_BARRIER) { uint32_t bits; memcpy(&bits, aq, sizeof bits); if (bits) { g_csh_stop[5]++; break; } continue; }
+        if (hq.op == OP_RENDER_COND && csh_occ_on()) {
+            const p_render_cond *rc = aq;
+            if (rc->mode < 2 && !csh_add(rd, &nrd, rc->addr, 32)) { g_csh_stop[5]++; break; }
+            continue;
+        }
+        if ((hq.op == OP_REPORT_COUNTER || hq.op == OP_RESET_COUNTER) && csh_occ_on() && g_vis_on) {
+            uint64_t t; memcpy(&t, aq, 8);
+            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
+                if (hq.op == OP_REPORT_COUNTER) { uint64_t ad; memcpy(&ad, (const uint8_t *)aq + 8, 8); if (!csh_add(rd, &nrd, ad, 16)) { g_csh_stop[5]++; break; } }
+                continue;
+            }
+        }
         if (hq.op == OP_DRAW || hq.op == OP_DRAW_IDX) {
             p_draw tdw; p_draw_idx tdi;
             const p_draw *d = hq.op == OP_DRAW ? draw_rec(aq, hq.size, &tdw) : NULL;
@@ -275,6 +304,7 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
     state_restore_caches();
     prog_resolve();
     { static int once; if (moved && !once++) MLOG("compute dispatches moved ahead of the render pass they would split (DM_NVN_CS_HOIST): first case pass %llu, %d dispatches", g_stat_pass + 1, moved); }
+    return moved;
 }
 void mtl_cshoist_stats(uint64_t *moved, uint64_t *depth, uint64_t *stops) { *moved = g_csh_moved; *depth = g_csh_depth; for (int i = 0; i < 8; i++) stops[i] = g_csh_stop[i]; }
 // a merged pass remaps logical outputs and channel masks; a specialized fragment's outputs are unknown here
@@ -435,6 +465,8 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     }
     if (g_enc && g_fsp_pass) rp_end();
     if (g_enc && !g_mtk_raster) pass_split_try();
+    if (g_enc && g_pass_ind_bar && (ia || (dw && dw->mdi_cnt) || (di && di->mdi_cnt)))
+        pass_ind_check(ia, di ? 20 : 16, dw ? dw->mdi_cnt : di->mdi_cnt);
     int mdx_on = (dw && dw->mdi_cnt) || (di && di->mdi_cnt) ? mdx_wanted(dw, di) : 0;
     if (!mdx_on && ((di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i)) || (dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)))) return;
     if (mdx_on && mdx_next(dw, di)) return;
@@ -475,7 +507,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
         if (x1 > (long)tw0) x1 = tw0; if (y1 > (long)th0) y1 = th0;
         if (x1 <= x0 || y1 <= y0) { PD("Z %llu draw skipped (before the pass begins): empty scissor (%d,%d %dx%d, target %lux%lu)", g_stat_pass + 1, R.sc.x, R.sc.y, R.sc.w, R.sc.h, (unsigned long)tw0, (unsigned long)th0); return; }
     }
-    if (!g_enc && !g_mtk_raster && cshoist_on() && !g_split_resume) cs_hoist_try(pr, dw, di);
+    if (!g_enc && !g_mtk_raster && cshoist_on() && !g_split_resume && cs_hoist_try(pr, dw, di) && g_exec_next) mdx_prescan();
     g_split_resume = 0;
     if (g_enc && g_sm_pass && draw_samples_rt(pr)) { PD("M %llu a draw in the slice-merged pass samples its attachment; split here", g_stat_pass); rp_end(); }
     if (g_enc && g_sm_pass && g_wl.on) { PD("M %llu a wide line in the slice-merged pass: split here", g_stat_pass); rp_end(); }

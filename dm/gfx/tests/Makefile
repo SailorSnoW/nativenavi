@@ -1028,6 +1028,14 @@ t_draw_cache: t_draw_cache.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_draw_cache.m $(MTL_T_OBJ) $(FW)
 check_t_draw_cache: RUN_ENV = MTL_DEBUG_LAYER=1
 
+# Relaxed pass alias-barrier tracking, SSBO-range deferred ORDER_INDIRECT_DATA barriers, and compute hoisting across read-only SSBOs and occlusion/cond-render ops
+t_pass_barriers: t_pass_barriers.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_pass_barriers.m $(MTL_T_OBJ) $(FW)
+.PHONY: check_t_pass_barriers
+check_t_pass_barriers: t_pass_barriers
+	MTL_DEBUG_LAYER=1 DM_NVN_BARRIER=game ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_BARRIER=game DM_NVN_ALIAS_TRACK=0 DM_NVN_IND_BAR_RANGE=0 DM_NVN_CSH_OCC=0 ./$<
+
 # Line coverage of the whole run, GPU tests included (../../sanitizers/coverage.mk; CI measures the host and texture tests only): every test of the run list built with
 # COV_FLAGS in place of the plain build ($(FLAGS) rebuilds both ways), run with -k so one failing test keeps the others' counts; writes coverage.lcov here
 # (dm/tools/coverage_report.py --gfx coverage.lcov)
