@@ -24,23 +24,78 @@ static int lc_same(const p_set_rt *a, int ka, const p_set_rt *b, int kb) {
     int h1 = ka == 8 ? a->has_dview : a->has_cview[ka], h2 = kb == 8 ? b->has_dview : b->has_cview[kb];
     return h1 == h2 && (!h1 || !memcmp(ka == 8 ? &a->dview : &a->cview[ka], kb == 8 ? &b->dview : &b->cview[kb], sizeof(view_t)));
 }
+static int lc_group_any(const lc_group *g) {
+    if (g->clear_d || g->clear_s) return 1;
+    for (int i = 0; i < 8; i++) if (g->clear_c[i]) return 1;
+    return 0;
+}
+static id<MTLTexture> lc_root_mtl(const tex_t *t) {
+    if (!t) return nil;
+    id<MTLTexture> r = tex_mtl_replay(t);
+    while (r.parentTexture) r = r.parentTexture;
+    return r;
+}
+static int lc_tex_must_land(const tex_t *t) {
+    if (!t) return 0;
+    id<MTLTexture> r = lc_root_mtl(t);
+    return !r || r.buffer != nil || r.isSparse;
+}
+static int lc_mtl_conflict(id<MTLTexture> ra, id<MTLTexture> rb) {
+    if (!ra || !rb) return 1;
+    if (ra == rb) return 1;
+    if (ra.buffer || rb.buffer) return ra.buffer == rb.buffer;
+    if (ra.heap && rb.heap && ra.heap == rb.heap) return 1;
+    if (ra.isSparse || rb.isSparse) return 1;
+    return 0;
+}
+static int lc_tex_overlap(const tex_t *a, const tex_t *b) {
+    if (!a || !b) return 0;
+    if (a->serial == b->serial) return 1;
+    return lc_mtl_conflict(lc_root_mtl(a), lc_root_mtl(b));
+}
+static int lc_group_hits_rt(const lc_group *g, const p_set_rt *rt) {
+    for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i]) {
+        if (lc_tex_must_land(g->rt.color[i])) return 1;
+        for (int j = 0; j < rt->n && j < 8; j++) if (lc_tex_overlap(g->rt.color[i], rt->color[j])) return 1;
+        if (lc_tex_overlap(g->rt.color[i], rt->depth)) return 1;
+    }
+    if ((g->clear_d || g->clear_s) && g->rt.depth) {
+        if (lc_tex_must_land(g->rt.depth)) return 1;
+        for (int j = 0; j < rt->n && j < 8; j++) if (lc_tex_overlap(g->rt.depth, rt->color[j])) return 1;
+        if (lc_tex_overlap(g->rt.depth, rt->depth)) return 1;
+    }
+    return 0;
+}
+static void lc_land_mask(uint32_t mask) {
+    if (!g_nlc) return;
+    int any_land = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if ((mask >> gi & 1) && lc_group_any(&g_lc[gi])) { any_land = 1; break; }
+    if (any_land) {
+        if (g_enc) rp_end();
+        g_lc_landing = 1;
+        typeof(R) save = R;
+        for (int gi = 0; gi < g_nlc; gi++) {
+            if (!(mask >> gi & 1) || !lc_group_any(&g_lc[gi]) || !g_cb) continue;
+            lc_group *g = &g_lc[gi];
+            R.rt = g->rt; R.has_rt = 1; memcpy(R.clear_c, g->clear_c, sizeof R.clear_c); memcpy(R.cc, g->cc, sizeof R.cc);
+            R.clear_d = g->clear_d; R.clear_s = g->clear_s; R.cd = g->cd; R.cs = g->cs;
+            memset(g->clear_c, 0, sizeof g->clear_c); g->clear_d = g->clear_s = 0;
+            rp_begin_ex(1);
+            rp_end();
+            g_lc_landed++;
+        }
+        R = save; fbc_gen_bump();
+        g_lc_landing = 0;
+    }
+    int out = 0;
+    for (int gi = 0; gi < g_nlc; gi++) {
+        if (lc_group_any(&g_lc[gi])) { if (out != gi) g_lc[out] = g_lc[gi]; out++; }
+    }
+    g_nlc = out;
+}
 static void lc_land(void) {
     if (!g_nlc) return;
-    if (g_enc) rp_end();
-    int n = g_nlc; g_nlc = 0;
-    typeof(R) save = R;
-    for (int gi = 0; gi < n; gi++) {
-        const lc_group *g = &g_lc[gi];
-        int any = g->clear_d || g->clear_s;
-        for (int i = 0; i < 8; i++) any |= g->clear_c[i];
-        if (!any || !g_cb) continue;
-        R.rt = g->rt; R.has_rt = 1; memcpy(R.clear_c, g->clear_c, sizeof R.clear_c); memcpy(R.cc, g->cc, sizeof R.cc);
-        R.clear_d = g->clear_d; R.clear_s = g->clear_s; R.cd = g->cd; R.cs = g->cs;
-        rp_begin_ex(1);
-        rp_end();
-        g_lc_landed++;
-    }
-    R = save; fbc_gen_bump();
+    lc_land_mask((1u << g_nlc) - 1u);
 }
 static void lc_push(void) {
     if (g_nlc == LC_MAX) lc_land();
@@ -60,31 +115,62 @@ static void lc_push(void) {
     g_nlc++;
     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
 }
-// a program with bindless or dynamic handles counts as sampling
-static int lc_sampled(NvProg *pr) {
-    if (!pr) return 1;
-    for (int st = 0; st < 5; st++) {
-        __unsafe_unretained NvShader *sh = pr->sh[st];
-        if (!sh || sh->stage >= 6) continue;
-        if (sh->rf.bindless || sh->rf.dyn) return 1;
-        for (int i = 0; i < sh->rf.nb; i++) {
-            const nvn_rbind *b = &sh->rf.b[i];
-            uint64_t h;
-            if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0;
-            else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = bound_tex(sh->stage, b->reg);
-            else continue;
-            uint64_t ser = h ? h_ser(h) : 0;
-            if (!ser) continue;
-            for (int gi = 0; gi < g_nlc; gi++) {
-                const lc_group *g = &g_lc[gi];
-                for (int k = 0; k < 8; k++) if (g->clear_c[k] && g->rt.color[k] && g->rt.color[k]->serial == ser) return 1;
-                if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial == ser) return 1;
-            }
-        }
-    }
+// a program with bindless or dynamic handles counts as sampling every waiting clear
+static int lc_tex_hits_handle(const tex_t *t, uint64_t h, uint64_t ser) {
+    if (!t) return 0;
+    if (t->serial == ser) return 1;
+    id<MTLTexture> ra = lc_root_mtl(t);
+    if (!ra || ra.buffer || ra.isSparse) return 1;
+    if (!ra.heap) return 0;
+    int tid = (int)(h & 0xfffff);
+    id<MTLTexture> rb = nil;
+    os_unfair_lock_lock(&g_rmu);
+    if (tid > 0 && tid < g_ntreg && g_treg[tid].ok) rb = tex_by_id(tid);
+    os_unfair_lock_unlock(&g_rmu);
+    while (rb.parentTexture) rb = rb.parentTexture;
+    return lc_mtl_conflict(ra, rb);
+}
+static int lc_group_must_land(const lc_group *g) {
+    for (int i = 0; i < 8; i++) if (g->clear_c[i] && lc_tex_must_land(g->rt.color[i])) return 1;
+    if ((g->clear_d || g->clear_s) && lc_tex_must_land(g->rt.depth)) return 1;
     return 0;
 }
-// the pass's own pending clear is newer still
+static uint32_t lc_shader_mask(__unsafe_unretained NvShader *sh) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!sh || sh->stage >= 6) return 0;
+    if (sh->rf.bindless || sh->rf.dyn) return all;
+    uint32_t hit = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if (lc_group_must_land(&g_lc[gi])) hit |= 1u << gi;
+    for (int i = 0; i < sh->rf.nb && hit != all; i++) {
+        const nvn_rbind *b = &sh->rf.b[i];
+        uint64_t h;
+        if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0;
+        else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = bound_tex(sh->stage, b->reg);
+        else continue;
+        uint64_t ser = h ? h_ser(h) : 0;
+        if (!ser) continue;
+        for (int gi = 0; gi < g_nlc; gi++) {
+            if (hit >> gi & 1) continue;
+            const lc_group *g = &g_lc[gi];
+            for (int k = 0; k < 8; k++) if (g->clear_c[k] && lc_tex_hits_handle(g->rt.color[k], h, ser)) { hit |= 1u << gi; break; }
+            if (!(hit >> gi & 1) && (g->clear_d || g->clear_s) && lc_tex_hits_handle(g->rt.depth, h, ser)) hit |= 1u << gi;
+        }
+    }
+    return hit;
+}
+static uint32_t lc_sampled_mask(NvProg *pr) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!pr) return all;
+    uint32_t hit = 0;
+    for (int st = 0; st < 5 && hit != all; st++) hit |= lc_shader_mask(pr->sh[st]);
+    return hit;
+}
+static uint32_t lc_cs_mask(NvShader *cs) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!cs) return all;
+    return lc_shader_mask(cs);
+}
+// the pass's own pending clear is newer still; unrelated waiting clears stay deferred until a pass, draw or dispatch touches them or the submission ends
 static void lc_take_rt(void) {
     for (int gi = g_nlc - 1; gi >= 0; gi--) {
         lc_group *g = &g_lc[gi];
@@ -101,11 +187,18 @@ static void lc_take_rt(void) {
             g_lc_taken++;
         }
     }
-    lc_land();
+    uint32_t hit = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if (lc_group_any(&g_lc[gi]) && lc_group_hits_rt(&g_lc[gi], &R.rt)) hit |= 1u << gi;
+    lc_land_mask(hit);
 }
 static void lc_take(NvProg *pr) {
-    if (lc_sampled(pr)) { lc_land(); return; }
-    lc_take_rt();
+    uint32_t hit = lc_sampled_mask(pr);
+    if (hit) lc_land_mask(hit);
+    if (g_nlc) lc_take_rt();
+}
+static void lc_check_draw(NvProg *pr) {
+    uint32_t hit = lc_sampled_mask(pr);
+    if (hit) lc_land_mask(hit);
 }
 static int lc_keeps(uint32_t op) {
     switch (op) {
@@ -114,7 +207,7 @@ static int lc_keeps(uint32_t op) {
         case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
         case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_LINE_WIDTH: case OP_VP_SWIZZLE: case OP_BLEND_COLOR: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE:
         case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
-        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF: return 1;
+        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF: case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_SIGNAL_EVENT: case OP_DISPATCH: return 1;
         default: return 0;
     }
 }
@@ -242,7 +335,7 @@ static int csh_dispatch_ahead(void) {
     return 0;   // the full scan stops at 4096 ops too: no dispatch past the guard can be moved
 }
 static int cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
-    if (!g_exec_next || g_ret_n > 8 || g_nlc || R.clear_d || R.clear_s) return 0;
+    if (!g_exec_next || g_ret_n > 8 || R.clear_d || R.clear_s) return 0;
     for (int i = 0; i < 8; i++) if (R.clear_c[i]) return 0;   // a clear this pass takes as its load action comes before anything a moved dispatch could read
     {
         static int pre = -1;
@@ -286,7 +379,7 @@ static int cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
             const p_dispatch *dp = aq;
             __unsafe_unretained NvShader *cs = S.cprog && prog_get(S.cprog) ? prog_get(S.cprog)->sh[5] : nil;
             static csh_rng wr[CSH_RN]; int nwr = 0, depth = 0;
-            if (!csh_cs(cs, dp, wr, &nwr, &depth)) { g_csh_stop[2]++; break; }
+            if (!csh_cs(cs, dp, wr, &nwr, &depth) || (g_nlc && lc_cs_mask(cs))) { g_csh_stop[2]++; break; }
             if (depth && dwrote) { g_csh_stop[7]++; break; }
             if (csh_hit(wr, nwr, rd, nrd)) { g_csh_stop[3]++; break; }
             if (g_csh_n >= CSH_MAX) { g_csh_stop[4]++; break; }
@@ -477,7 +570,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     // Rasterizer discard suppresses fragments, not vertex execution or its storage and image writes (such a vertex shader has main0_discard).
     if (S.rast_discard && (!pr->sh[0] || !pr->sh[0]->discard_fn)) { PD("Z %llu draw skipped: rasterizer discard with no vertex storage or image writes vs=%s", g_stat_pass + !g_enc, pr->sh[0] ? pr->sh[0]->key : "-"); return; }
     if (g_nubd && (g_enc || ubd_lazy()) && ubd_conflict(pr, dw, di)) { g_ubd_conflicts++; rp_end(); ubd_land(); }
-    if (g_nlc && !g_enc) lc_take(pr);
+    if (__builtin_expect(g_nlc != 0, 0)) { if (!g_enc) lc_take(pr); else lc_check_draw(pr); }
     if (ixc_wanted(dw, di) && !ixc_find(dw, di)) ixc_run(dw, di);
     uint64_t mdx = 0;
     if (mdx_on) { uint64_t ind = dw ? dw->ind : di->ind, cnt = dw ? dw->mdi_cnt : di->mdi_cnt; int i = dw ? dw->mdi_i : di->mdi_i;

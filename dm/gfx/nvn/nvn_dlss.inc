@@ -107,10 +107,12 @@ static void mfx_order(id<MTL4CommandBuffer> cb, id<MTLTexture> src, MTLOrigin o,
         res_commit();
     });
     id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
-    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:resource_vis()];
+    MTL4VisibilityOptions vis = cb == g_cb && alias_track_on() && !alias_need_flush() ? MTL4VisibilityOptionDevice : resource_vis();
+    [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:vis];
+    if (cb == g_cb && (vis & MTL4VisibilityOptionResourceAlias)) alias_flushed();
     if (dst) [ce copyFromTexture:src sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:z toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
     else [ce copyFromBuffer:word sourceOffset:0 toBuffer:word destinationOffset:8 size:4];
-    [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:resource_vis()];
+    [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:cb == g_cb && alias_track_on() ? MTL4VisibilityOptionDevice : resource_vis()];
     [ce endEncoding];
     if (cb == g_cb) g_last_end_relaxed = 0;
 }
@@ -171,6 +173,7 @@ static void dlss_eval(const p_dlss *c) {
     id<MTLTexture> expo = c->tex[DLSS_EXPOSURE] ? tex_mtl_replay(c->tex[DLSS_EXPOSURE]) : nil;
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // a usage upgrade copies through it
     ubd_land_compute();
+    alias_read_tex_pre(col); alias_read_tex_pre(dep); alias_read_tex_pre(mot); alias_read_tex_pre(bias); alias_read_tex_pre(expo);
     mfx_order(g_cb, nil, MTLOriginMake(0, 0, 0), MTLSizeMake(0, 0, 0), nil);
     if (@available(macOS 27.0, *)) {
     } else if (c->base[DLSS_COLOR][0] || c->base[DLSS_COLOR][1] || c->base[DLSS_DEPTH][0] || c->base[DLSS_DEPTH][1] || c->base[DLSS_MOTION][0] || c->base[DLSS_MOTION][1] ||
@@ -230,4 +233,6 @@ static void dlss_eval(const p_dlss *c) {
             m4_end(en);
         }
     });
+    alias_tex_add_heap(out);
+    if (g_alias_heap_n || g_alias_any_dirty) g_alias_from_prev = 1;
 }

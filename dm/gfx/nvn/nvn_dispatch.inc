@@ -94,11 +94,42 @@ static int ind_split(void) {
     }
     return v;
 }
+static int ind_split_range_on(void) {
+    static int m = -1;
+    if (m < 0) m = sw_mode("DM_NVN_IND_SPLIT_RANGE", 1);
+    return sw_on(m);
+}
 static uint64_t g_ind_splits;
+static void alias_cs_writes(NvShader *cs) {
+    if (!(resource_vis() & MTL4VisibilityOptionResourceAlias)) return;
+    for (int i = 0; i < cs->rf.nb && !g_alias_any_dirty; i++) {
+        const nvn_rbind *b = &cs->rf.b[i];
+        if (b->kind == NVN_RB_SBUFP) {
+            if (!b->rw || (b->reg < 32 && (cs->sb_ro >> b->reg & 1))) continue;
+            if (b->reg >= 16) { g_alias_any_dirty = 1; break; }
+            const p_bind_buf *u = &S.ssbo[5][b->reg];
+            if (u->addr) alias_buf_write(u->addr, u->size);
+        } else if (b->kind == NVN_RB_IMG && (b->rw || b->atom)) {
+            if (b->reg >= 32) { g_alias_any_dirty = 1; break; }
+            int tid = (int)(bound_img(5, b->reg) & 0xfffff);
+            if (tid <= 0) continue;
+            os_unfair_lock_lock(&g_rmu);
+            void *tv = NULL; if (tid < g_ntreg && g_treg[tid].ok) tex_fast_rid(tid, &tv);
+            id<MTLTexture> t = (__bridge id<MTLTexture>)tv;
+            os_unfair_lock_unlock(&g_rmu);
+            if (t) alias_tex_add_heap(t);
+            else g_alias_any_dirty = 1;
+        } else if ((b->kind == NVN_RB_IMGU && (b->rw || b->atom)) || ((b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM) && b->rw) || b->kind == NVN_RB_GMEML) {
+            g_alias_any_dirty = 1;
+            break;
+        }
+    }
+}
 static id<MTL4ComputeCommandEncoder> dispatch_enc(void) {
+    int was_open = g_blit != nil;
     id<MTL4ComputeCommandEncoder> e = blit_open(); g_gp_disp++;
-    if (g_blit_ops) blit_barrier();
-    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // recorded as "everything written": the next copy or dispatch gets a barrier
+    if (g_blit_ops || (was_open && alias_track_on() && alias_need_flush())) blit_barrier();
+    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_dw_unk = 1; g_dr_unk = 1; g_ew_unk = 1; g_blit_ops = 1;   // recorded as "everything written": the next copy or dispatch gets a barrier
     if (!g_blit_ct) { [e setArgumentTable:g_ct]; g_blit_ct = 1; }
     args_dirty_all();
     return e;
@@ -146,12 +177,12 @@ static int dbar_game(void) {
     return sw_on(v);
 }
 typedef struct { uint64_t lo, hi; int write; } cs_range;
-typedef struct { cs_range r[64]; uint64_t writes; int n, unknown; } cs_access;   // unknown: a range that cannot be listed (no size, sparse, more than 64)
+typedef struct { cs_range r[64]; uint64_t writes; int n, r_unk, w_unk; } cs_access;   // r_unk / w_unk: reads or writes whose guest range cannot be listed
 static void cs_access_add(cs_access *a, uint64_t lo, uint64_t size, int write) {
     if (!lo) return;
-    if (!size || lo > UINT64_MAX - size || nvn_sparse_alias(lo, lo + size)) { a->unknown = 1; return; }
+    if (!size || lo > UINT64_MAX - size || nvn_sparse_alias(lo, lo + size)) { if (write) a->w_unk = 1; else a->r_unk = 1; return; }
     for (int i = 0; i < a->n; i++) if (a->r[i].lo == lo && a->r[i].hi == lo + size) { a->r[i].write |= write; if (write) a->writes |= 1ull << i; return; }
-    if (a->n == 64) { a->unknown = 1; return; }
+    if (a->n == 64) { if (write) a->w_unk = 1; else a->r_unk = 1; return; }
     a->r[a->n] = (cs_range){lo, lo + size, write};
     if (write) a->writes |= 1ull << a->n;
     a->n++;
@@ -159,16 +190,29 @@ static void cs_access_add(cs_access *a, uint64_t lo, uint64_t size, int write) {
 static cs_access cs_access_of(NvShader *sh, uint64_t ind) {
     cs_access a = {0};
     if (ind) cs_access_add(&a, ind, 12, 0);
-    for (int i = 0; i < sh->rf.nb && !a.unknown; i++) {
+    for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i];
         switch (b->kind) {
         case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
-            if (b->reg >= 16) { a.unknown = 1; break; }
+            int wr = b->kind == NVN_RB_SBUFP && b->rw && !(b->reg < 32 && (sh->sb_ro >> b->reg & 1));
+            if (b->reg >= 16) { if (wr) a.w_unk = 1; else a.r_unk = 1; break; }
             const p_bind_buf *u = b->kind == NVN_RB_SBUFP ? &S.ssbo[5][b->reg] : &S.ubo[5][b->reg];
-            cs_access_add(&a, u->addr, b->kind == NVN_RB_CBUF ? cb_len(sh, b->reg, u->size) : u->size, b->kind == NVN_RB_SBUFP && b->rw && !(sh->sb_ro >> b->reg & 1));
+            cs_access_add(&a, u->addr, b->kind == NVN_RB_CBUF ? cb_len(sh, b->reg, u->size) : u->size, wr);
             break; }
-        case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: case NVN_RB_SBLEN: break;
-        default: a.unknown = 1;
+        case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2: case NVN_RB_CBSIZE: case NVN_RB_TBIAS: case NVN_RB_SBLEN:
+        case NVN_RB_BORDER: case NVN_RB_PUSH:
+        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPD: case NVN_RB_SAMPA: case NVN_RB_SAMPP:
+            break;
+        case NVN_RB_TEX: case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_TEXH:
+        case NVN_RB_TBUF: case NVN_RB_TBUFU: case NVN_RB_SAMPU: case NVN_RB_SAMPH:
+            a.r_unk = 1; break;
+        case NVN_RB_IMG: case NVN_RB_IMGU:
+            if (b->rw || b->atom) { a.w_unk = 1; a.r_unk = 1; } else a.r_unk = 1;
+            break;
+        case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_GMEM:
+            if (b->rw) { a.w_unk = 1; a.r_unk = 1; } else a.r_unk = 1;
+            break;
+        default: a.w_unk = 1; a.r_unk = 1;
         }
     }
     return a;
@@ -183,25 +227,51 @@ static uint64_t g_dbar_game, g_dbar_copy, g_dbar_unknown, g_dbar_free, g_dbar_uf
 void mtl_dispatch_barrier_stats(uint64_t *game, uint64_t *copy, uint64_t *unknown, uint64_t *none) {
     *game = g_dbar_game; *copy = g_dbar_copy; *unknown = g_dbar_unknown; *none = g_dbar_free + g_dbar_ufree; }
 static id<MTL4ComputeCommandEncoder> dispatch_enc_cs(NvShader *cs, uint64_t ind) {
-    if (!dbar_game()) { g_dsp_game_bar = 0; return dispatch_enc(); }
+    if (!dbar_game()) { g_dsp_game_bar = 0; id<MTL4ComputeCommandEncoder> e = dispatch_enc(); alias_cs_writes(cs); return e; }
     cs_access a = cs_access_of(cs, ind);
-    if (a.unknown && !dbar_unknown_game()) { g_dbar_unknown++; g_dsp_game_bar = 0; return dispatch_enc(); }
+    int any_unk = a.r_unk || a.w_unk;
+    if (any_unk && !dbar_unknown_game()) { g_dbar_unknown++; g_dsp_game_bar = 0; id<MTL4ComputeCommandEncoder> e = dispatch_enc(); alias_cs_writes(cs); return e; }
+    int was_open = g_blit != nil;
     id<MTL4ComputeCommandEncoder> e = blit_open(); g_gp_disp++;
-    if (a.unknown) {
-        if (g_blit_ops && (g_dsp_game_bar || g_bw_n || g_br_n)) { g_dbar_unknown++; blit_barrier(); } else g_dbar_ufree++;
-        g_dw_lo[0] = 0; g_dw_hi[0] = ~0ull; g_dw_n = 1; g_dr_lo[0] = 0; g_dr_hi[0] = ~0ull; g_dr_n = 1;
-    } else {
-        int copy = g_dr_n + a.n > DW_MAX || g_dw_n + a.n > DW_MAX;
-        for (int i = 0; i < a.n && !copy; i++) copy = bw_hit(a.r[i].lo, a.r[i].hi) || (a.r[i].write && br_hit(a.r[i].lo, a.r[i].hi));
-        if (g_blit_ops && (g_dsp_game_bar || copy)) { if (g_dsp_game_bar) g_dbar_game++; else g_dbar_copy++; blit_barrier(); } else g_dbar_free++;
-        for (int i = 0; i < a.n; i++) {   // a range already in its set is not added again: dispatches share their tables
-            uint64_t *lo = a.r[i].write ? g_dw_lo : g_dr_lo, *hi = a.r[i].write ? g_dw_hi : g_dr_hi;
-            int *n = a.r[i].write ? &g_dw_n : &g_dr_n;
-            int have = 0;
-            for (int k = 0; k < *n && !have; k++) have = lo[k] == a.r[i].lo && hi[k] == a.r[i].hi;
-            if (!have) { lo[*n] = a.r[i].lo; hi[(*n)++] = a.r[i].hi; }
+    int need_al = was_open && alias_track_on() && (g_cs_tex_alias_hit ||
+        atomic_load_explicit(&g_pair_gen, memory_order_relaxed) != g_alias_pair_seen ||
+        atomic_load_explicit(&g_buftex_gen, memory_order_relaxed) != g_alias_buftex_seen);
+    if (need_al && !g_blit_ops) {
+        [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:resource_vis()];
+        alias_flushed();
+        need_al = 0;
+    }
+    int full_bar = ind_split_range_on() ? (g_dsp_game_bar & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT)) != 0 : g_dsp_game_bar != 0;
+    int ind_bar = ind_split_range_on() && !full_bar && g_dsp_game_bar != 0;
+    int copy = (any_unk && (g_bw_n || g_br_n)) || g_dr_n + a.n > DW_MAX || g_dw_n + a.n > DW_MAX;
+    for (int i = 0; i < a.n && !copy; i++) copy = bw_hit(a.r[i].lo, a.r[i].hi) || (a.r[i].write && br_hit(a.r[i].lo, a.r[i].hi));
+    int dconf = 0;
+    if (ind_bar && g_blit_ops) {
+        dconf = g_dw_unk || a.w_unk;
+        for (int i = 0; i < a.n && !dconf; i++)
+            dconf = ranges_hit(g_dw_lo, g_dw_hi, g_dw_n, a.r[i].lo, a.r[i].hi) || (a.r[i].write && ranges_hit(g_dr_lo, g_dr_hi, g_dr_n, a.r[i].lo, a.r[i].hi));
+    }
+    if (g_blit_ops && (full_bar || dconf || copy || need_al)) {
+        if (any_unk && !full_bar && !dconf && copy) g_dbar_unknown++;
+        else if (full_bar || dconf) g_dbar_game++;
+        else g_dbar_copy++;
+        blit_barrier();
+    } else if (any_unk) g_dbar_ufree++;
+    else g_dbar_free++;
+    if (a.w_unk) { g_dw_unk = 1; g_ew_unk = 1; }
+    if (a.r_unk) g_dr_unk = 1;
+    for (int i = 0; i < a.n; i++) {   // a range already in its set is not added again: dispatches share their tables
+        if (a.r[i].write) ew_add(a.r[i].lo, a.r[i].hi);
+        uint64_t *lo = a.r[i].write ? g_dw_lo : g_dr_lo, *hi = a.r[i].write ? g_dw_hi : g_dr_hi;
+        int *n = a.r[i].write ? &g_dw_n : &g_dr_n;
+        int have = 0;
+        for (int k = 0; k < *n && !have; k++) have = lo[k] == a.r[i].lo && hi[k] == a.r[i].hi;
+        if (!have) {
+            if (*n < DW_MAX) { lo[*n] = a.r[i].lo; hi[(*n)++] = a.r[i].hi; }
+            else if (a.r[i].write) g_dw_unk = 1; else g_dr_unk = 1;
         }
     }
+    alias_cs_writes(cs);
     g_dsp_game_bar = 0;
     g_blit_ops++;
     if (!g_blit_ct) { [e setArgumentTable:g_ct]; g_blit_ct = 1; }
@@ -262,6 +332,23 @@ static id<MTLComputePipelineState> dispatch_cps(NvShader *cs, int off, const cps
     hm_put_id(&g_cps, k, ps);
     return ps;
 }
+static int cs_may_touch_rt(NvShader *cs) {
+    if (dispatch_host_may_take(cs)) return 1;
+    for (int i = 0; i < R.rt.n && i < 8; i++)
+        if (R.clear_c[i] && R.rt.color[i] && (R.rt.color[i]->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 1;
+    if ((R.clear_d || R.clear_s) && R.rt.depth && (R.rt.depth->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 1;
+    for (int i = 0; i < cs->rf.nb; i++) {
+        switch (cs->rf.b[i].kind) {
+        case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP:
+        case NVN_RB_SUPPORT: case NVN_RB_C1: case NVN_RB_DRV0: case NVN_RB_DRV2:
+        case NVN_RB_CBSIZE: case NVN_RB_TBIAS: case NVN_RB_SBLEN: case NVN_RB_BORDER: case NVN_RB_PUSH:
+        case NVN_RB_SAMP: case NVN_RB_SAMPT: case NVN_RB_SAMPI: case NVN_RB_SAMPD: case NVN_RB_SAMPA: case NVN_RB_SAMPP:
+            break;
+        default: return 1;
+        }
+    }
+    return 0;
+}
 static void dispatch_(const p_dispatch *dp) {
     // Metal rejects an empty direct grid; an indirect grid's counts are the GPU's
     if (!dp->ind && (!dp->x || !dp->y || !dp->z)) return;
@@ -292,7 +379,11 @@ static void dispatch_(const p_dispatch *dp) {
         if (u->addr) mtl_sub_fill(u->addr + 4ull * cs->rf.first[i].word, 4, cs->rf.first[i].value);
     }
     if (g_nubd && ubd_conflict_cs(cs, dp->ind)) { g_ubd_conflicts++; ubd_land(); }
-    rp_flush();   // a pending full clear comes before this dispatch, which may use its targets as images
+    if (g_nlc) {
+        if (dispatch_host_may_take(cs)) lc_land();
+        else { uint32_t hit = lc_cs_mask(cs); if (hit) lc_land_mask(hit); }
+    }
+    if (g_enc || !lc_on() || cs_may_touch_rt(cs)) rp_flush();   // a pending full clear comes before a dispatch that may read or write its targets as images
     image_prepare(prog_get(S.cprog), 0x20);
     if (ndve_engine_dispatch(cs, dp)) return;
     {
@@ -325,7 +416,7 @@ static void dispatch_(const p_dispatch *dp) {
         tg_groups = MAX((uint64_t)n[0] * n[1] * n[2], 1ull);
         if (tg_groups > (g_dev.maxBufferLength - (4u << 20)) / cs->rf.tg_spill) { RED_ONCE(162, "dispatch of %s: %llu workgroups of %u bytes of threadgroup memory exceed Metal's largest buffer; skipped", cs->key, (unsigned long long)tg_groups, cs->rf.tg_spill); return; }
     }
-    if (dp->ind && g_blit && ind_split()) { enc_b_end(g_blit); g_blit = nil;
+    if (dp->ind && g_blit && ind_split() && (!ind_split_range_on() || ew_hit(dp->ind, dp->ind + 12))) { enc_b_end(g_blit); g_blit = nil;
         if (!g_ind_splits++) MLOG("indirect dispatch: the copy encoder ends before it, so its group counts are read after the work before it (first time, %s)", cs->key); }
     g_dispatch_dim[0] = (uint32_t)dp->x; g_dispatch_dim[1] = (uint32_t)dp->y; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0
     g_c0_dim_buf = nil;
@@ -343,7 +434,7 @@ static void dispatch_(const p_dispatch *dp) {
         if (g_c0_dim_buf) {
             [ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off size:12];
             [ce copyFromBuffer:(__bridge id<MTLBuffer>)ib sourceOffset:io toBuffer:g_c0_dim_buf destinationOffset:g_c0_dim_off - DMSH_C0_DISPATCH + DMSH_C0_DISPATCH_NVN2 size:12];
-            [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:resource_vis()];
+            [ce barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageDispatch visibilityOptions:alias_track_on() ? MTL4VisibilityOptionDevice : resource_vis()];
         }
         enc_c_dispatch_indirect(ce, ig, MTLSizeMake(tg[0], tg[1], tg[2]));
     } else enc_c_dispatch(ce, MTLSizeMake(dp->x, dp->y, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));

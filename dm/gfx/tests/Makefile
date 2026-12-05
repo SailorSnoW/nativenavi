@@ -1034,7 +1034,7 @@ t_pass_barriers: t_pass_barriers.m $(MTL_T_DEP)
 .PHONY: check_t_pass_barriers
 check_t_pass_barriers: t_pass_barriers
 	MTL_DEBUG_LAYER=1 DM_NVN_BARRIER=game ./$<
-	MTL_DEBUG_LAYER=1 DM_NVN_BARRIER=game DM_NVN_ALIAS_TRACK=0 DM_NVN_IND_BAR_RANGE=0 DM_NVN_CSH_OCC=0 ./$<
+	MTL_DEBUG_LAYER=1 DM_NVN_BARRIER=game DM_NVN_ALIAS_TRACK=0 DM_NVN_IND_BAR_RANGE=0 DM_NVN_IND_SPLIT_RANGE=0 DM_NVN_CSH_OCC=0 ./$<
 
 # Line coverage of the whole run, GPU tests included (../../sanitizers/coverage.mk; CI measures the host and texture tests only): every test of the run list built with
 # COV_FLAGS in place of the plain build ($(FLAGS) rebuilds both ways), run with -k so one failing test keeps the others' counts; writes coverage.lcov here

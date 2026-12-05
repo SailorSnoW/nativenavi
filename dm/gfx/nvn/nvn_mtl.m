@@ -1093,4 +1093,5 @@ uint64_t mtl_present_tickets(void) {
 // A reset (dm_gfx_reset), g_sub_mu held, all game objects finalized: tables keyed by guest addresses that no Finalize empties
 void mtl_reset_guest(void) {
     rc_forget();
+    alias_flushed();
 }

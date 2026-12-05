@@ -163,35 +163,91 @@ static int g_imfit_npend;   // upgraded before the next draw pass opens
 static int g_last_end_relaxed, g_game_barrier;
 #define GAME_BARRIER_FULL (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_INDIRECT_DATA_BIT)   // bits that order earlier work before later vertex or indirect fetch: the next draw pass takes the full barrier
 static uint64_t g_bar_skip, g_bar_full;
-// Tracks writes from consecutive relaxed render passes that could be read through a different aliasing GPU address (MTL4VisibilityOptionResourceAlias).
-// On Apple Silicon, ResourceAlias on a pass's start barrier stalls vertex/fragment overlap even with beforeStages:MTLStageFragment, so it is emitted only
-// when an aliased write is actually pending or a different texture on a written image family heap is accessed.
+// Tracks writes across encoders that could be read through a different aliasing GPU address (MTL4VisibilityOptionResourceAlias).
+// On Apple Silicon, ResourceAlias on a render pass's start barrier stalls pass-to-pass vertex/fragment overlap (even on full barriers, preventing the next pass from overlapping
+// this pass's fragments), so it is emitted only when an aliased write is pending or a different texture on a written image family heap is accessed.
+int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 enum { ALIAS_HEAP_MAX = 16 };
 typedef struct { const void *heap, *tex; __strong NvImageHeap *owner; } alias_heap_ent;
 static alias_heap_ent g_alias_heaps[ALIAS_HEAP_MAX];
-static int g_alias_heap_n, g_alias_any_dirty, g_relaxed_swrite_pending;
-static uint64_t g_alias_pair_seen;
+static int g_alias_heap_n, g_alias_any_dirty, g_alias_from_prev, g_cs_tex_alias_hit, g_relaxed_swrite_pending;
+static uint64_t g_alias_pair_seen, g_alias_buftex_seen;
 static alias_heap_ent g_pass_heaps[10];
 static int g_pass_heap_n, g_pass_alias_any;
 static int alias_track_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_ALIAS_TRACK", 1); return sw_on(m); }
 static int ind_bar_range_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_IND_BAR_RANGE", 1); return sw_on(m); }
+static inline int alias_need_flush(void) {
+    return g_alias_any_dirty ||
+        atomic_load_explicit(&g_pair_gen, memory_order_relaxed) != g_alias_pair_seen ||
+        atomic_load_explicit(&g_buftex_gen, memory_order_relaxed) != g_alias_buftex_seen;
+}
 static inline void alias_flushed(void) {
     for (int i = 0; i < g_alias_heap_n; i++) g_alias_heaps[i].owner = nil;
-    g_alias_heap_n = 0; g_alias_any_dirty = 0;
+    g_alias_heap_n = 0; g_alias_any_dirty = 0; g_alias_from_prev = 0; g_cs_tex_alias_hit = 0;
     g_alias_pair_seen = atomic_load_explicit(&g_pair_gen, memory_order_relaxed);
+    g_alias_buftex_seen = atomic_load_explicit(&g_buftex_gen, memory_order_relaxed);
 }
-static inline void alias_att_scan(id<MTLTexture> t, int *need_alias) {
+static inline int alias_buf_may_alias(uint64_t lo, uint64_t size) {
+    if (!size || lo > UINT64_MAX - size || nvn_sparse_alias(lo, lo + size)) return 1;
+    return pool_may_alias(lo, lo + size);
+}
+static inline void alias_buf_write(uint64_t lo, uint64_t size) {
+    if (!g_alias_any_dirty && (resource_vis() & MTL4VisibilityOptionResourceAlias) && alias_buf_may_alias(lo, size)) g_alias_any_dirty = 1;
+}
+static inline void alias_heap_merge(const void *hp, const void *tp, NvImageHeap *o) {
+    for (int i = 0; i < g_alias_heap_n; i++) if (g_alias_heaps[i].heap == hp) {
+        if (g_alias_heaps[i].tex != tp) g_alias_heaps[i].tex = (const void *)1;
+        return;
+    }
+    if (g_alias_heap_n < ALIAS_HEAP_MAX) g_alias_heaps[g_alias_heap_n++] = (alias_heap_ent){hp, tp, o};
+    else g_alias_any_dirty = 1;
+}
+static inline void alias_tex_add_heap(id<MTLTexture> t) {
     if (!t) return;
     id<MTLTexture> r = t;
     while (r.parentTexture) r = r.parentTexture;
     id<MTLHeap> h = r.heap;
-    if (r.buffer || r.isSparse || (h && objc_getAssociatedObject(r, &g_pair_mark_key))) {
-        g_pass_alias_any = 1;
-    } else if (h) {
+    if (r.buffer || r.isSparse || (h && atomic_load_explicit(&g_pair_n, memory_order_relaxed) && objc_getAssociatedObject(r, &g_pair_mark_key))) {
+        if (resource_vis() & MTL4VisibilityOptionResourceAlias) g_alias_any_dirty = 1;
+    } else if (h && atomic_load_explicit(&g_image_heap_n, memory_order_relaxed)) {
         NvImageHeap *o = objc_getAssociatedObject(r, &g_image_heap_owner_key);
-        if (o) {
-            if (g_pass_heap_n < 10) g_pass_heaps[g_pass_heap_n++] = (alias_heap_ent){(__bridge const void *)h, (__bridge const void *)r, o};
-            else g_pass_alias_any = 1;
+        if (o) alias_heap_merge((__bridge const void *)h, (__bridge const void *)r, o);
+    }
+}
+static inline int alias_tex_read_hits(id<MTLTexture> t) {
+    if (__builtin_expect(!g_alias_heap_n || !t, 1)) return 0;
+    id<MTLTexture> r = t;
+    while (r.parentTexture) r = r.parentTexture;
+    const void *hp = (__bridge const void *)r.heap;
+    if (!hp) return 0;
+    const void *tp = (__bridge const void *)r;
+    for (int i = 0; i < g_alias_heap_n; i++)
+        if (g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) return 1;
+    return 0;
+}
+static inline int alias_pool_read_hits(void) {
+    if (__builtin_expect(!g_alias_heap_n, 1)) return 0;
+    for (int i = 0; i < g_alias_heap_n; i++)
+        if (atomic_load_explicit(&g_alias_heaps[i].owner->tex_n, memory_order_relaxed) > 1) return 1;
+    return 0;
+}
+static inline void alias_read_tex_pre(id<MTLTexture> t) {
+    if (alias_tex_read_hits(t)) g_alias_any_dirty = 1;
+}
+static inline void alias_att_scan(id<MTLTexture> t, int *need_alias, int record) {
+    if (!t) return;
+    id<MTLTexture> r = t;
+    while (r.parentTexture) r = r.parentTexture;
+    id<MTLHeap> h = r.heap;
+    if (record) {
+        if (r.buffer || r.isSparse || (h && atomic_load_explicit(&g_pair_n, memory_order_relaxed) && objc_getAssociatedObject(r, &g_pair_mark_key))) {
+            g_pass_alias_any = 1;
+        } else if (h && atomic_load_explicit(&g_image_heap_n, memory_order_relaxed)) {
+            NvImageHeap *o = objc_getAssociatedObject(r, &g_image_heap_owner_key);
+            if (o) {
+                if (g_pass_heap_n < 10) g_pass_heaps[g_pass_heap_n++] = (alias_heap_ent){(__bridge const void *)h, (__bridge const void *)r, o};
+                else g_pass_alias_any = 1;
+            }
         }
     }
     if (need_alias && !*need_alias && g_alias_heap_n > 0 && h) {
@@ -200,33 +256,35 @@ static inline void alias_att_scan(id<MTLTexture> t, int *need_alias) {
     }
 }
 static inline void alias_bind_tex(id<MTL4RenderCommandEncoder> en, int nvn_stage, id<MTLTexture> t) {
-    if (__builtin_expect(!g_alias_heap_n || !en || !t, 1)) return;
-    id<MTLTexture> r = t;
-    while (r.parentTexture) r = r.parentTexture;
-    const void *hp = (__bridge const void *)r.heap;
-    if (!hp) return;
-    const void *tp = (__bridge const void *)r;
-    for (int i = 0; i < g_alias_heap_n; i++) {
-        if (g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) {
-            [en barrierAfterQueueStages:MTLStageAll beforeStages:nvn_stage == 1 ? MTLStageFragment : MTLStageAll visibilityOptions:resource_vis()];
-            alias_flushed();
-            return;
-        }
-    }
+    if (!alias_tex_read_hits(t)) return;
+    if (nvn_stage == 5) { g_alias_any_dirty = 1; g_cs_tex_alias_hit = 1; return; }
+    if (!en) return;
+    [en barrierAfterQueueStages:MTLStageAll beforeStages:nvn_stage == 1 ? MTLStageFragment : MTLStageAll visibilityOptions:resource_vis()];
+    alias_flushed();
 }
 static inline void alias_bind_pool(id<MTL4RenderCommandEncoder> en, int nvn_stage) {
-    if (__builtin_expect(!g_alias_heap_n || !en, 1)) return;
-    for (int i = 0; i < g_alias_heap_n; i++) {
-        if (atomic_load_explicit(&g_alias_heaps[i].owner->tex_n, memory_order_relaxed) > 1) {
-            [en barrierAfterQueueStages:MTLStageAll beforeStages:nvn_stage == 1 ? MTLStageFragment : MTLStageAll visibilityOptions:resource_vis()];
-            alias_flushed();
-            return;
-        }
+    if (!alias_pool_read_hits()) return;
+    if (nvn_stage == 5) { g_alias_any_dirty = 1; g_cs_tex_alias_hit = 1; return; }
+    if (!en) return;
+    [en barrierAfterQueueStages:MTLStageAll beforeStages:nvn_stage == 1 ? MTLStageFragment : MTLStageAll visibilityOptions:resource_vis()];
+    alias_flushed();
+}
+static inline void alias_pass_commit(void) {
+    if (g_pass_swrite && (resource_vis() & MTL4VisibilityOptionResourceAlias)) {
+        if (g_pass_sw_unk) g_alias_any_dirty = 1;
+        else for (int i = 0; i < g_pass_sw_n; i++) alias_buf_write(g_pass_sw[i].lo, g_pass_sw[i].hi - g_pass_sw[i].lo);
     }
+    if (g_pass_alias_any && (resource_vis() & MTL4VisibilityOptionResourceAlias)) g_alias_any_dirty = 1;
+    for (int k = 0; k < g_pass_heap_n; k++) {
+        alias_heap_merge(g_pass_heaps[k].heap, g_pass_heaps[k].tex, g_pass_heaps[k].owner);
+        g_pass_heaps[k].owner = nil;
+    }
+    g_pass_heap_n = 0; g_pass_alias_any = 0;
+    if (g_alias_heap_n || g_alias_any_dirty) g_alias_from_prev = 1;
 }
 static void gp_end(id e);
 // MTL4VisibilityOptionResourceAlias costs a command allocator about 100 KB per encoder on the end barrier and nothing on the start barrier, so only start barriers carry it
-// (a copy encoder that wrote through an aliased address keeps it at its end too). Every encoder on the main command buffer starts with resource_vis().
+// (a copy encoder that wrote through an aliased address keeps it at its end too).
 static inline void m4_end(id e) {
     gp_end(e);
     static int end_alias = -1; if (end_alias < 0) end_alias = sw_mode("DM_NVN_END_ALIAS", 0);
@@ -234,6 +292,7 @@ static inline void m4_end(id e) {
     if (e == g_blit) g_blit_alias = 0;
     if ([e conformsToProtocol:@protocol(MTL4CommandEncoder)]) [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageAll beforeQueueStages:MTLStageAll visibilityOptions:vis];
     [e endEncoding]; g_last_end_relaxed = 0; cm_enc_mark(-1);
+    if (g_alias_heap_n || g_alias_any_dirty) g_alias_from_prev = 1;
 }
 // Draw passes ordered by the game's barriers: a pass ends with a barrier from its vertex and fragment stages to later fragment, compute and copy work, so the next pass's vertex
 // work overlaps its fragments. The next pass adds the full consumer barrier after GAME_BARRIER_FULL or non-draw work in between.
@@ -406,22 +465,34 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
     for (int i = 0; i < g_pass_heap_n; i++) g_pass_heaps[i].owner = nil;
     g_pass_heap_n = 0; g_pass_alias_any = 0;
     int relaxed = g_last_end_relaxed && !(g_game_barrier & GAME_BARRIER_FULL) && barrier_game();
-    int need_alias = relaxed && (g_alias_any_dirty || atomic_load_explicit(&g_pair_gen, memory_order_relaxed) != g_alias_pair_seen);
-    if (d && barrier_game()) {
-        int *np = relaxed ? &need_alias : NULL;
-        for (int i = 0; i < 8; i++) alias_att_scan(d.colorAttachments[i].texture, np);
-        alias_att_scan(d.depthAttachment.texture, np);
-        if (d.stencilAttachment.texture != d.depthAttachment.texture) alias_att_scan(d.stencilAttachment.texture, np);
+    int need_alias = alias_need_flush();
+    if (d) {
+        for (int i = 0; i < 8; i++) {
+            MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+            id<MTLTexture> ct = c.texture;
+            if (ct) { alias_att_scan(ct, &need_alias, 1); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
+        }
+        id<MTLTexture> dt = d.depthAttachment.texture;
+        if (dt) { alias_att_scan(dt, &need_alias, 1); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
+        id<MTLTexture> st = d.stencilAttachment.texture;
+        if (st && st != dt) alias_att_scan(st, &need_alias, 1);
+        id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
+        if (sr && sr != d.depthAttachment.resolveTexture) alias_att_scan(sr, &need_alias, 1);
     }
-    if (relaxed) {   // the alias flush runs only when an earlier relaxed pass wrote an aliased resource or another texture on a written image heap
+    if (relaxed) {   // the alias flush runs only when an earlier encoder wrote an aliased resource or another texture on a written image heap
         g_bar_skip++;
         MTL4VisibilityOptions vis = resource_vis();
         if ((vis & MTL4VisibilityOptionResourceAlias) && (!alias_track_on() || need_alias)) {
             [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:vis];
             alias_flushed();
         }
+    } else {
+        MTL4VisibilityOptions vis = (!alias_track_on() || need_alias) ? resource_vis() : MTL4VisibilityOptionDevice;
+        [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+        g_bar_full++;
+        if (vis & MTL4VisibilityOptionResourceAlias) alias_flushed();
+        g_relaxed_swrite_pending = 0;
     }
-    else { [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()]; g_bar_full++; alias_flushed(); g_relaxed_swrite_pending = 0; }
     g_game_barrier = 0;
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex];
     [e setArgumentTable:g_ft atStages:MTLRenderStageFragment];
@@ -430,26 +501,12 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
 }
 static inline void enc_r_end_pass(id e) {
     if (!barrier_game()) {
-        for (int i = 0; i < g_pass_heap_n; i++) g_pass_heaps[i].owner = nil;
-        g_pass_heap_n = 0; g_pass_alias_any = 0;
+        alias_pass_commit();
         m4_end(e); return;
     }
     gp_end(e);
     if (g_pass_swrite) g_relaxed_swrite_pending = 1;
-    if ((g_pass_swrite || g_pass_alias_any) && (resource_vis() & MTL4VisibilityOptionResourceAlias)) g_alias_any_dirty = 1;
-    for (int k = 0; k < g_pass_heap_n; k++) {
-        int found = 0;
-        for (int i = 0; i < g_alias_heap_n; i++) if (g_alias_heaps[i].heap == g_pass_heaps[k].heap) {
-            if (g_alias_heaps[i].tex != g_pass_heaps[k].tex) g_alias_heaps[i].tex = (const void *)1;
-            found = 1; break;
-        }
-        if (!found) {
-            if (g_alias_heap_n < ALIAS_HEAP_MAX) g_alias_heaps[g_alias_heap_n++] = g_pass_heaps[k];
-            else g_alias_any_dirty = 1;
-        }
-        g_pass_heaps[k].owner = nil;
-    }
-    g_pass_heap_n = 0; g_pass_alias_any = 0;
+    alias_pass_commit();
     [(id<MTL4CommandEncoder>)e barrierAfterStages:MTLStageVertex | MTLStageObject | MTLStageMesh | MTLStageFragment beforeQueueStages:MTLStageFragment | MTLStageDispatch | MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
     [e endEncoding];
     g_last_end_relaxed = 1;
@@ -459,8 +516,37 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin(MTL4RenderPassDescriptor 
     cm_enc_mark(2);
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d];
     cm_enc_mark(0);
-    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
-    alias_flushed(); g_relaxed_swrite_pending = 0;
+    int need_alias = alias_need_flush();
+    if (d) {
+        for (int i = 0; i < 8; i++) {
+            MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+            id<MTLTexture> ct = c.texture;
+            if (ct) { alias_att_scan(ct, &need_alias, 0); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 0); }
+        }
+        id<MTLTexture> dt = d.depthAttachment.texture;
+        if (dt) { alias_att_scan(dt, &need_alias, 0); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 0); }
+        id<MTLTexture> st = d.stencilAttachment.texture;
+        if (st && st != dt) alias_att_scan(st, &need_alias, 0);
+        id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
+        if (sr && sr != d.depthAttachment.resolveTexture) alias_att_scan(sr, &need_alias, 0);
+    }
+    MTL4VisibilityOptions vis = (!alias_track_on() || need_alias) ? resource_vis() : MTL4VisibilityOptionDevice;
+    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+    if (vis & MTL4VisibilityOptionResourceAlias) alias_flushed();
+    g_relaxed_swrite_pending = 0;
+    if (d) {
+        for (int i = 0; i < 8; i++) {
+            MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+            id<MTLTexture> ct = c.texture;
+            if (ct) { alias_tex_add_heap(ct); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_tex_add_heap(rt); }
+        }
+        id<MTLTexture> dt = d.depthAttachment.texture;
+        if (dt) { alias_tex_add_heap(dt); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_tex_add_heap(dr); }
+        id<MTLTexture> st = d.stencilAttachment.texture;
+        if (st && st != dt) alias_tex_add_heap(st);
+        id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
+        if (sr && sr != d.depthAttachment.resolveTexture) alias_tex_add_heap(sr);
+    }
     [e setArgumentTable:g_vt atStages:MTLRenderStageVertex];
     [e setArgumentTable:g_ft atStages:MTLRenderStageFragment];
     gp_begin(e, 'R', d);
@@ -553,13 +639,19 @@ static inline id<MTL4ComputeCommandEncoder> enc_c_begin(MTLComputePassDescriptor
     cm_enc_mark(3);
     id<MTL4ComputeCommandEncoder> e = [g_cb computeCommandEncoder];
     cm_enc_mark(1);
-    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
-    alias_flushed(); g_relaxed_swrite_pending = 0;
+    MTL4VisibilityOptions vis = (!alias_track_on() || alias_need_flush()) ? resource_vis() : MTL4VisibilityOptionDevice;
+    [e barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+    if (vis & MTL4VisibilityOptionResourceAlias) alias_flushed();
+    g_relaxed_swrite_pending = 0;
     [e setArgumentTable:g_ct];
     gp_begin(e, 'C', nil);
     return e;
 }
-static inline void enc_c_end(id e) { m4_end(e); }
+static inline void enc_c_end(id e) {
+    if (resource_vis() & MTL4VisibilityOptionResourceAlias) g_alias_any_dirty = 1;
+    m4_end(e);
+}
+static inline void enc_c_end_host(id e) { m4_end(e); }
 static inline void enc_c_pso(id e, id<MTLComputePipelineState> p) { [e setComputePipelineState:p]; }
 static inline void enc_c_args(id e, uint64_t gpu, NSUInteger i) {
     (void)e;
@@ -592,9 +684,11 @@ static uint64_t g_bw_lo[BW_MAX], g_bw_hi[BW_MAX], g_br_lo[BW_MAX], g_br_hi[BW_MA
 static int g_bw_n, g_br_n, g_blit_ops;
 static uint64_t g_blit_barriers;
 // What dispatches ordered by the game's barriers wrote and read since the last barrier: copies are ordered after them, dispatches only when the game asked.
+// g_ew_* holds every buffer range written anywhere in the open encoder (cleared only on blit_open, never on blit_barrier), because intra-encoder barriers do not order indirect dispatch fetches.
 enum { DW_MAX = 256 };
 static uint64_t g_dw_lo[DW_MAX], g_dw_hi[DW_MAX], g_dr_lo[DW_MAX], g_dr_hi[DW_MAX];
-static int g_dw_n, g_dr_n, g_dsp_game_bar;
+static uint64_t g_ew_lo[DW_MAX], g_ew_hi[DW_MAX];
+static int g_dw_n, g_dr_n, g_dw_unk, g_dr_unk, g_ew_n, g_ew_unk, g_dsp_game_bar;
 static uint64_t g_blit_splits;
 uint64_t mtl_blit_splits(void) { return g_blit_splits; }
 static int enc_open(void);
@@ -602,9 +696,11 @@ static int g_blit_ct;   // dispatches share it
 static id<MTL4ComputeCommandEncoder> blit_open(void) {
     if (!g_blit) {
         g_blit = enc_b_begin(g_cb);
-        [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:blit_vis()];
+        MTL4VisibilityOptions vis = (!alias_track_on() || alias_need_flush() || g_blit_alias) ? blit_vis() : MTL4VisibilityOptionDevice;
+        [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:vis];
+        if (vis & MTL4VisibilityOptionResourceAlias) alias_flushed();
         gp_begin(g_blit, 'C', nil);
-        g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0;
+        g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_unk = g_dr_unk = g_ew_n = g_ew_unk = 0; g_dsp_game_bar = 0; g_blit_ops = 0; g_blit_ct = 0;
     }
     return g_blit;
 }
@@ -635,8 +731,13 @@ static void ubd_land_compute(void) {   // no other encoder may be open then
 }
 static void blit_barrier(void) {
     // MTLStageAll here fails Metal validation for a compute encoder
-    [g_blit barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:blit_vis()];
-    g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0;
+    int need = !alias_track_on() || alias_need_flush() || g_blit_alias;
+    MTL4VisibilityOptions vis = need ? blit_vis() : MTL4VisibilityOptionDevice;
+    if (need && g_alias_from_prev && (vis & MTL4VisibilityOptionResourceAlias))
+        [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:vis];
+    [g_blit barrierAfterEncoderStages:MTLStageDispatch | MTLStageBlit beforeEncoderStages:MTLStageDispatch | MTLStageBlit visibilityOptions:vis];
+    if (vis & MTL4VisibilityOptionResourceAlias) alias_flushed();
+    g_bw_n = g_br_n = g_dw_n = g_dr_n = g_dw_unk = g_dr_unk = 0; g_dsp_game_bar = 0; g_blit_ops = 0;
     g_blit_barriers++; g_gp_bar++;
 }
 uint64_t mtl_blit_barriers(void) { return g_blit_barriers; }
@@ -646,15 +747,22 @@ static int ranges_hit(const uint64_t *lo, const uint64_t *hi, int n, uint64_t a,
 }
 static int bw_hit(uint64_t lo, uint64_t hi) { return ranges_hit(g_bw_lo, g_bw_hi, g_bw_n, lo, hi); }
 static int br_hit(uint64_t lo, uint64_t hi) { return ranges_hit(g_br_lo, g_br_hi, g_br_n, lo, hi); }
-static int dw_hit(uint64_t lo, uint64_t hi) { return ranges_hit(g_dw_lo, g_dw_hi, g_dw_n, lo, hi); }
-static int dr_hit(uint64_t lo, uint64_t hi) { return ranges_hit(g_dr_lo, g_dr_hi, g_dr_n, lo, hi); }
+static int dw_hit(uint64_t lo, uint64_t hi) { return g_dw_unk || ranges_hit(g_dw_lo, g_dw_hi, g_dw_n, lo, hi); }
+static int dr_hit(uint64_t lo, uint64_t hi) { return g_dr_unk || ranges_hit(g_dr_lo, g_dr_hi, g_dr_n, lo, hi); }
+static int ew_hit(uint64_t lo, uint64_t hi) { return g_ew_unk || ranges_hit(g_ew_lo, g_ew_hi, g_ew_n, lo, hi); }
+static void ew_add(uint64_t lo, uint64_t hi) {
+    if (g_ew_unk) return;
+    if (hi <= lo || nvn_sparse_alias(lo, hi)) { g_ew_unk = 1; return; }
+    for (int i = 0; i < g_ew_n; i++) if (g_ew_lo[i] == lo && g_ew_hi[i] == hi) return;
+    if (g_ew_n >= DW_MAX) { g_ew_unk = 1; return; }
+    g_ew_lo[g_ew_n] = lo; g_ew_hi[g_ew_n++] = hi;
+}
 static uint64_t g_wr_epoch;   // bumped by every buffer write outside a render pass: indirect-draw conversions made before it are stale
 static uint64_t g_mdx_epoch;
 // Writes since the last drain (mdi_wait), which completed every GPU write before it; trusted only while g_wr_epoch has not moved and the list has not overflowed.
 enum { DRW_N = 512 };
 static uint64_t g_drw_lo[DRW_N], g_drw_hi[DRW_N], g_drain_sub = ~0ull, g_drain_epoch;
 static int g_ndrw, g_drw_over;
-int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 static void drw_note(uint64_t lo, uint64_t n) {
     if (g_drain_sub != g_sub_serial || g_drw_over) return;
     if (!n || lo > UINT64_MAX - n || nvn_sparse_alias(lo, lo + n)) { g_drw_over = 1; return; }
@@ -676,21 +784,35 @@ static int drw_hits(uint64_t lo, uint64_t n) { return ranges_hit(g_drw_lo, g_drw
 // reads [rlo, rhi) (0, 0 when nothing is read), writes [wlo, whi)
 static id<MTL4ComputeCommandEncoder> blit_buf(uint64_t rlo, uint64_t rhi, uint64_t wlo, uint64_t whi) {
     g_wr_epoch++;
-    g_blit_alias = 1;   // before blit_raw, so an encoder it opens starts with alias visibility
+    int ma_w = !alias_track_on() || alias_buf_may_alias(wlo, whi > wlo ? whi - wlo : 0);
+    int ma_r = rhi > rlo && (!alias_track_on() || alias_buf_may_alias(rlo, rhi - rlo));
+    if (ma_w || ma_r) g_blit_alias = 1;   // before blit_raw, so an encoder it opens starts with alias visibility
     id<MTL4ComputeCommandEncoder> e = blit_raw();
-    g_blit_alias = 1;   // again: blit_raw may have ended an encoder in between
+    if (ma_w || ma_r) g_blit_alias = 1;   // again: blit_raw may have ended an encoder in between
     // sparse mappings can join unrelated physical runs: ordered with everything
     if (nvn_sparse_alias(rlo, rhi) || nvn_sparse_alias(wlo, whi)) { wlo = 0; whi = ~0ull; }
     if (g_blit_ops && (g_bw_n == BW_MAX || g_br_n == BW_MAX || (rhi > rlo && (bw_hit(rlo, rhi) || dw_hit(rlo, rhi))) ||
                        bw_hit(wlo, whi) || br_hit(wlo, whi) || dw_hit(wlo, whi) || dr_hit(wlo, whi))) blit_barrier();
+    if (ma_w) { g_blit_alias = 1; g_alias_any_dirty = 1; }
     g_bw_lo[g_bw_n] = wlo; g_bw_hi[g_bw_n++] = whi; g_blit_ops++; g_gp_copies++;
+    ew_add(wlo, whi);
     if (rhi > rlo) { g_br_lo[g_br_n] = rlo; g_br_hi[g_br_n++] = rhi; }
     return e;
 }
 static id<MTL4ComputeCommandEncoder> blit(void) {
     id<MTL4ComputeCommandEncoder> e = blit_raw();
     if (g_blit_ops) blit_barrier();
-    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;   // "everything written": the next operation always gets a barrier
+    if (resource_vis() & MTL4VisibilityOptionResourceAlias) g_alias_any_dirty = 1;
+    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_ew_unk = 1; g_blit_ops = 1;   // "everything written": the next operation always gets a barrier
+    return e;
+}
+static id<MTL4ComputeCommandEncoder> blit_tex(id<MTLTexture> src, id<MTLTexture> dst) {
+    if (src) alias_read_tex_pre(src);
+    int was_open = g_blit != nil;
+    id<MTL4ComputeCommandEncoder> e = blit_raw();
+    if (g_blit_ops || (was_open && alias_track_on() && alias_need_flush())) blit_barrier();
+    if (dst) { alias_tex_add_heap(dst); if (dst.buffer) g_ew_unk = 1; }
+    g_bw_lo[0] = 0; g_bw_hi[0] = ~0ull; g_bw_n = 1; g_br_n = 0; g_blit_ops = 1;
     return e;
 }
 

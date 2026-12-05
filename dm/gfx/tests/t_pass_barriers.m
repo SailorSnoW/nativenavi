@@ -16,6 +16,7 @@ static const char *k_msl =
     "struct VOut { float4 pos [[position]]; };\n"
     "struct WrArgs { device uint *buf [[id(0)]]; constant uint *c0 [[id(1)]]; };\n"
     "struct SampleArgs { texture2d<float> tex [[id(0)]]; sampler smp [[id(1)]]; };\n"
+    "struct CsSampArgs { texture2d<float> tex [[id(0)]]; sampler smp [[id(1)]]; device uint *out [[id(2)]]; };\n"
     "struct RoArgs { device const uint *buf [[id(0)]]; };\n"
     "static float4 tri(uint vid) { float2 p[3] = {float2(-1,-1), float2(3,-1), float2(-1,3)}; return float4(p[vid % 3], 0, 1); }\n"
     "vertex VOut vs_plain(uint vid [[vertex_id]]) { return {tri(vid)}; }\n"
@@ -35,6 +36,15 @@ static const char *k_msl =
     "}\n"
     "kernel void cs_write(constant WrArgs &a [[buffer(0)]], uint3 p [[thread_position_in_grid]]) {\n"
     "    if (!any(p != uint3(0))) a.buf[0] = 0x12345678u;\n"
+    "}\n"
+    "kernel void cs_write_ind(constant WrArgs &a [[buffer(0)]], uint3 p [[thread_position_in_grid]]) {\n"
+    "    if (!any(p != uint3(0))) { a.buf[0] = 1u; a.buf[1] = 1u; a.buf[2] = 1u; }\n"
+    "}\n"
+    "kernel void cs_sample(constant CsSampArgs &a [[buffer(0)]], uint3 p [[thread_position_in_grid]]) {\n"
+    "    if (!any(p != uint3(0))) {\n"
+    "        float4 c = a.tex.sample(a.smp, float2(0.5, 0.5));\n"
+    "        a.out[0] = (uint(c.r * 255.0f + 0.5f)) | (uint(c.g * 255.0f + 0.5f) << 8) | (uint(c.b * 255.0f + 0.5f) << 16) | (uint(c.a * 255.0f + 0.5f) << 24);\n"
+    "    }\n"
     "}\n";
 
 static NvShader *mk_sh(id<MTLLibrary> lib, NSString *name, int stage, int has_args) {
@@ -105,9 +115,21 @@ int main(void) { @autoreleasepool {
     cs_wr->rf.nb = 2; cs_wr->rf.drv_read[0] = 1;
     cs_wr->rf.b[0] = (nvn_rbind){.kind = NVN_RB_SBUFP, .rw = 1, .reg = 0, .aid = 0};
     cs_wr->rf.b[1] = (nvn_rbind){.kind = NVN_RB_DRV0, .aid = 1};
+    NvShader *cs_ind = mk_sh(lib, @"cs_write_ind", 5, 1);
+    cs_ind->rf.tg[0] = cs_ind->rf.tg[1] = cs_ind->rf.tg[2] = 1;
+    cs_ind->rf.nb = 2; cs_ind->rf.drv_read[0] = 1;
+    cs_ind->rf.b[0] = (nvn_rbind){.kind = NVN_RB_SBUFP, .rw = 1, .reg = 0, .aid = 0};
+    cs_ind->rf.b[1] = (nvn_rbind){.kind = NVN_RB_DRV0, .aid = 1};
+    NvShader *cs_samp = mk_sh(lib, @"cs_sample", 5, 1);
+    cs_samp->rf.tg[0] = cs_samp->rf.tg[1] = cs_samp->rf.tg[2] = 1;
+    cs_samp->rf.nb = 3;
+    cs_samp->rf.b[0] = (nvn_rbind){.kind = NVN_RB_TEX, .reg = 0, .aid = 0, .dtt = MTLTextureType2D, .dpf = NVN_DPF_FLOAT};
+    cs_samp->rf.b[1] = (nvn_rbind){.kind = NVN_RB_SAMP, .reg = 0, .aid = 1};
+    cs_samp->rf.b[2] = (nvn_rbind){.kind = NVN_RB_SBUFP, .rw = 1, .reg = 0, .aid = 2};
 
     prog_t p_red = {.serial = 980001}, p_green = {.serial = 980002}, p_blue = {.serial = 980003};
     prog_t p_samp = {.serial = 980004}, p_wr = {.serial = 980005}, p_ro = {.serial = 980006}, p_cs = {.serial = 980007};
+    prog_t p_cs_ind = {.serial = 980008}, p_cs_samp = {.serial = 980009};
     NvProg *np_red = [NvProg new]; np_red->sh[0] = vs_plain; np_red->sh[1] = fs_red; serial_put(p_red.serial, np_red);
     NvProg *np_green = [NvProg new]; np_green->sh[0] = vs_plain; np_green->sh[1] = fs_green; serial_put(p_green.serial, np_green);
     NvProg *np_blue = [NvProg new]; np_blue->sh[0] = vs_plain; np_blue->sh[1] = fs_blue; serial_put(p_blue.serial, np_blue);
@@ -115,6 +137,8 @@ int main(void) { @autoreleasepool {
     NvProg *np_wr = [NvProg new]; np_wr->sh[0] = vs_wr; np_wr->sh[1] = fs_green; serial_put(p_wr.serial, np_wr);
     NvProg *np_ro = [NvProg new]; np_ro->sh[0] = vs_ro; np_ro->sh[1] = fs_green; serial_put(p_ro.serial, np_ro);
     NvProg *np_cs = [NvProg new]; np_cs->sh[5] = cs_wr; serial_put(p_cs.serial, np_cs);
+    NvProg *np_cs_ind = [NvProg new]; np_cs_ind->sh[5] = cs_ind; serial_put(p_cs_ind.serial, np_cs_ind);
+    NvProg *np_cs_samp = [NvProg new]; np_cs_samp->sh[5] = cs_samp; serial_put(p_cs_samp.serial, np_cs_samp);
 
     size_t page = (size_t)getpagesize(), sz = 16 * page;
     uint8_t *buf = NULL, *imgmem = NULL, *cmds = NULL;
@@ -278,6 +302,157 @@ int main(void) { @autoreleasepool {
         EXPECT("3b: conflicting dispatch keeps 2 passes", 2, g_stat_pass - p0);
         end_sub("3b completes");
         EXPECT("3b: compute dispatch wrote after draw 1", 0x12345678u, ro_buf[0]);
+    }
+
+    // 4. Unified alias tracking across full draw passes and compute encoders (DM_NVN_ALIAS_TRACK):
+    {
+        int track = alias_track_on();
+        uint32_t *cs_out = (uint32_t *)(buf + 20480);
+        cs_out[0] = 0;
+        p_set_rt rt1 = {.n = 1, .color = {&t1}}, rt_out = {.n = 1, .color = {&t_out}};
+        p_bind_program bp_green = {.prog = &p_green, .stages = 3}, bp_red = {.prog = &p_red, .stages = 3}, bp_samp = {.prog = &p_samp, .stages = 3};
+        p_bind_program bp_cs = {.prog = &p_cs, .stages = 0x20}, bp_cs_samp = {.prog = &p_cs_samp, .stages = 0x20};
+        p_bind_tex1 bt1 = {.stage = 1, .slot = 0, .h = 10u | (1u << 20)}, bt2_cs = {.stage = 5, .slot = 0, .h = 11u | (1u << 20)};
+        p_bind_buf ssbo_cs = {.stage = 5, .index = 0, .addr = (uint64_t)cs_out, .size = 64};
+        p_draw tri = {.prim = 4, .count = 3, .instances = 1};
+        p_dispatch dp = {.x = 1, .y = 1, .z = 1};
+        int32_t bar_full = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_INVALIDATE_TEXTURE_BIT;
+
+        // 4a: Pass 1 writes T1; non-aliased compute + full draw pass sampling T1 keep alias flush skipped when DM_NVN_ALIAS_TRACK=1.
+        begin_sub();
+        EMIT(OP_SET_RT, rt1); EMIT(OP_BIND_PROGRAM, bp_green); EMIT(OP_DRAW, tri);
+        EMIT(OP_BIND_PROGRAM, bp_cs); EMIT(OP_BIND_SSBO, ssbo_cs); EMIT(OP_DISPATCH, dp);
+        EMIT(OP_BARRIER, bar_full);
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_BIND_PROGRAM, bp_samp); EMIT(OP_BIND_TEX1, bt1); EMIT(OP_DRAW, tri);
+        RUN();
+        if (track) CHECK(g_alias_heap_n > 0, "4a: full draw pass after non-aliased compute keeps ResourceAlias skipped");
+        else EXPECT("4a: DM_NVN_ALIAS_TRACK=0 flushed aliases on compute/full pass", 0, g_alias_heap_n);
+        end_sub("4a completes");
+        EXPECT("4a: compute wrote its SSBO", 0x12345678u, cs_out[0]);
+        EXPECT("4a: full draw pass reading T1 sees green", 0xff00ff00u, read_px(tex_mtl_replay(&t_out)));
+
+        // 4b: Pass 1 writes T1 (red); compute sampling T2 (other texture on the same NvImageHeap) triggers ResourceAlias and reads red.
+        cs_out[0] = 0;
+        begin_sub();
+        EMIT(OP_SET_RT, rt1); EMIT(OP_BIND_PROGRAM, bp_red); EMIT(OP_DRAW, tri);
+        EMIT(OP_BIND_PROGRAM, bp_cs_samp); EMIT(OP_BIND_TEX1, bt2_cs); EMIT(OP_BIND_SSBO, ssbo_cs); EMIT(OP_DISPATCH, dp);
+        RUN();
+        EXPECT("4b: compute sampling a different texture on the written image heap flushes aliases", 0, g_alias_heap_n);
+        end_sub("4b completes");
+        EXPECT("4b: compute sampling T2 sees T1's red bytes", 0xff0000ffu, cs_out[0]);
+    }
+
+    // 5. Range-tracked indirect compute dispatches (DM_NVN_IND_SPLIT_RANGE):
+    {
+        int ind_rng = ind_split_range_on();
+        uint32_t *ind1 = (uint32_t *)(buf + 24576), *ind2 = (uint32_t *)(buf + 24640), *ind_ov = (uint32_t *)(buf + 24704);
+        uint32_t *out1 = (uint32_t *)(buf + 28672), *out2 = (uint32_t *)(buf + 28736), *out3 = (uint32_t *)(buf + 28800);
+        ind1[0] = 1; ind1[1] = 1; ind1[2] = 1;
+        ind2[0] = 1; ind2[1] = 1; ind2[2] = 1;
+        out1[0] = out2[0] = out3[0] = 0;
+        p_bind_program bp_cs = {.prog = &p_cs, .stages = 0x20}, bp_cs_ind = {.prog = &p_cs_ind, .stages = 0x20};
+        p_bind_buf s_out1 = {.stage = 5, .index = 0, .addr = (uint64_t)out1, .size = 64};
+        p_bind_buf s_out2 = {.stage = 5, .index = 0, .addr = (uint64_t)out2, .size = 64};
+        p_bind_buf s_out3 = {.stage = 5, .index = 0, .addr = (uint64_t)out3, .size = 64};
+        p_bind_buf s_ind_ov = {.stage = 5, .index = 0, .addr = (uint64_t)ind_ov, .size = 64};
+        p_dispatch d_ind1 = {.ind = (uint64_t)ind1}, d_ind2 = {.ind = (uint64_t)ind2}, d_ind_ov = {.ind = (uint64_t)ind_ov}, d_dir = {.x = 1, .y = 1, .z = 1};
+        int32_t bar_ind = NVN_BARRIER_ORDER_INDIRECT_DATA_BIT | NVN_BARRIER_INVALIDATE_SHADER_BIT;
+        int32_t bar_full = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_INVALIDATE_SHADER_BIT;
+
+        // 5a: Two disjoint indirect dispatches separated by 0x28 stay in one encoder with no barrier when DM_NVN_IND_SPLIT_RANGE=1.
+        begin_sub();
+        uint64_t s0 = g_ind_splits, b0 = mtl_blit_barriers();
+        EMIT(OP_BIND_PROGRAM, bp_cs);
+        EMIT(OP_BIND_SSBO, s_out1); EMIT(OP_DISPATCH, d_ind1);
+        EMIT(OP_BARRIER, bar_ind);
+        EMIT(OP_BIND_SSBO, s_out2); EMIT(OP_DISPATCH, d_ind2);
+        RUN();
+        EXPECT("5a: disjoint indirect dispatches ind_splits", ind_rng ? 0 : 1, g_ind_splits - s0);
+        EXPECT("5a: disjoint indirect dispatches blit_barriers", 0, mtl_blit_barriers() - b0);
+        end_sub("5a completes");
+        EXPECT("5a: first indirect dispatch wrote out1", 0x12345678u, out1[0]);
+        EXPECT("5a: second indirect dispatch wrote out2", 0x12345678u, out2[0]);
+
+        // 5b: Dispatch writes ind_ov, intermediate full barrier + unrelated dispatch clears g_dw (NOT g_ew!), then indirect dispatch reads ind_ov -> must split and see {1,1,1}.
+        memset(ind_ov, 0, 64); out1[0] = out3[0] = 0;
+        begin_sub();
+        s0 = g_ind_splits;
+        EMIT(OP_BIND_PROGRAM, bp_cs_ind); EMIT(OP_BIND_SSBO, s_ind_ov); EMIT(OP_DISPATCH, d_dir);
+        EMIT(OP_BARRIER, bar_full);
+        EMIT(OP_BIND_PROGRAM, bp_cs); EMIT(OP_BIND_SSBO, s_out1); EMIT(OP_DISPATCH, d_dir);
+        EMIT(OP_BARRIER, bar_ind);
+        EMIT(OP_BIND_SSBO, s_out3); EMIT(OP_DISPATCH, d_ind_ov);
+        RUN();
+        EXPECT("5b: indirect dispatch reading encoder-written args splits even after blit_barrier", 1, g_ind_splits - s0);
+        end_sub("5b completes");
+        EXPECT("5b: indirect dispatch ran with GPU-written {1,1,1} and wrote out3", 0x12345678u, out3[0]);
+
+        // 5c: Pure-buffer compute dispatch between a full clear and its draw pass keeps the clear folded into the draw pass (1 pass instead of 2).
+        out1[0] = 0;
+        p_set_rt rt_out = {.n = 1, .color = {&t_out}};
+        p_clear_color clr_g = {.index = 0, .mask = 0xf, .rgba = {0, 1, 0, 1}};
+        p_bind_program bp_ro = {.prog = &p_ro, .stages = 3};
+        p_bind_buf ssbo_ro = {.stage = 0, .index = 0, .addr = (uint64_t)out1, .size = 64};
+        p_draw tri = {.prim = 4, .count = 3, .instances = 1};
+        begin_sub();
+        uint64_t p0 = g_stat_pass;
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_CLEAR_COLOR, clr_g);
+        EMIT(OP_BIND_PROGRAM, bp_cs); EMIT(OP_BIND_SSBO, s_out1); EMIT(OP_DISPATCH, d_dir);
+        uint64_t reset_sp = NVN_COUNTER_TYPE_SAMPLES_PASSED;
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_RESET_COUNTER, reset_sp);
+        EMIT(OP_BIND_PROGRAM, bp_ro); EMIT(OP_BIND_SSBO, ssbo_ro); EMIT(OP_DRAW, tri);
+        RUN();
+        EXPECT("5c: pure-buffer compute between clear and draw keeps 1 pass", 1, g_stat_pass - p0);
+        end_sub("5c completes");
+        EXPECT("5c: compute wrote out1", 0x12345678u, out1[0]);
+        EXPECT("5c: draw pass painted green", 0xff00ff00u, read_px(tex_mtl_replay(&t_out)));
+
+        // 5d: Two dispatches with no game barrier between them emit 0 intra-encoder barriers even when g_alias_any_dirty is set.
+        out1[0] = out2[0] = 0;
+        begin_sub();
+        uint64_t b1 = mtl_blit_barriers();
+        g_alias_any_dirty = 1;
+        EMIT(OP_BIND_PROGRAM, bp_cs);
+        EMIT(OP_BIND_SSBO, s_out1); EMIT(OP_DISPATCH, d_dir);
+        g_alias_any_dirty = 1;
+        EMIT(OP_BIND_SSBO, s_out2); EMIT(OP_DISPATCH, d_dir);
+        RUN();
+        EXPECT("5d: unbarriered dispatches emit 0 spurious alias barriers", 0, mtl_blit_barriers() - b1);
+        end_sub("5d completes");
+        EXPECT("5d: both dispatches ran", 1, out1[0] == 0x12345678u && out2[0] == 0x12345678u);
+
+        // 5e: Selective lazy clear: a clear of t_out survives an unrelated render pass (t1) and compute dispatch, then folds into t_out's pass.
+        out1[0] = 0;
+        p_set_rt rt_a = {.n = 1, .color = {&t1}};
+        p_bind_program bp_red = {.prog = &p_red, .stages = 3};
+        p_clear_color clr_b = {.index = 0, .mask = 0xf, .rgba = {0, 0, 1, 1}};
+        struct { int32_t kind; chmask_st cm; } cm_off = {2, {0}};
+        struct { int32_t kind; chmask_st cm; } cm_on = {2, {0xffffffffu}};
+        begin_sub();
+        uint64_t lct0, lcl0; mtl_lc_stats(&lct0, &lcl0);
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_CLEAR_COLOR, clr_b);
+        EMIT(OP_SET_RT, rt_a); EMIT(OP_BIND_STATE, cm_on); EMIT(OP_BIND_PROGRAM, bp_red); EMIT(OP_DRAW, tri);
+        EMIT(OP_BIND_PROGRAM, bp_cs); EMIT(OP_BIND_SSBO, s_out1); EMIT(OP_DISPATCH, d_dir);
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_BIND_STATE, cm_off); EMIT(OP_BIND_PROGRAM, bp_red); EMIT(OP_DRAW, tri);
+        RUN();
+        uint64_t lct1, lcl1; mtl_lc_stats(&lct1, &lcl1);
+        end_sub("5e completes");
+        EXPECT("5e: lazy clear folded into later pass of t_out", 1, lct1 - lct0);
+        EXPECT("5e: no standalone clear pass landed", 0, lcl1 - lcl0);
+        EXPECT("5e: t1 received red draw", 0xff0000ffu, read_px(tex_mtl_replay(&t1)));
+        EXPECT("5e: compute wrote out1", 0x12345678u, out1[0]);
+        EXPECT("5e: t_out holds blue clear (not overwritten by chmask=0 draw)", 0xffff0000u, read_px(tex_mtl_replay(&t_out)));
+
+        // 5f: Unwritten-color MTLLoadActionDontCare: a pass whose color slot has chmask=0 skips loading from DRAM and leaves memory intact.
+        begin_sub();
+        uint64_t bwl0 = g_bw_load, bws0 = g_bw_store;
+        EMIT(OP_SET_RT, rt_out); EMIT(OP_BIND_STATE, cm_off); EMIT(OP_BIND_PROGRAM, bp_red); EMIT(OP_DRAW, tri);
+        RUN();
+        end_sub("5f completes");
+        uint64_t bwl1 = g_bw_load, bws1 = g_bw_store;
+        EXPECT("5f: unwritten color slot skipped DRAM load (MTLLoadActionDontCare)", 0, bwl1 - bwl0);
+        EXPECT("5f: unwritten color slot skipped DRAM store (MTLStoreActionDontCare)", 0, bws1 - bws0);
+        EXPECT("5f: t_out memory untouched (still blue)", 0xffff0000u, read_px(tex_mtl_replay(&t_out)));
     }
 
     printf("t_pass_barriers: %d checks, %d failed\n", checks, failed);

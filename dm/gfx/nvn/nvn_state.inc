@@ -479,6 +479,7 @@ static __attribute__((noinline)) void udc_note_draw_slow(NvProg *pr, uint32_t ra
         else if (t->depth == 2 && S.ds.st && (S.st_wmask[0] || S.st_wmask[1])
                 && (S.ds.fail_f != NVN_STENCIL_OP_KEEP || S.ds.zfail_f != NVN_STENCIL_OP_KEEP || S.ds.zpass_f != NVN_STENCIL_OP_KEEP
                     || S.ds.fail_b != NVN_STENCIL_OP_KEEP || S.ds.zfail_b != NVN_STENCIL_OP_KEEP || S.ds.zpass_b != NVN_STENCIL_OP_KEEP)) { t->wrote = 1; t->wwhy = 5; }
+        if (t->load_dc && t->wrote) RED_ONCE(179, "unwritten-load DontCare color slot %d was written (wwhy=%u pass %llu)", t->idx, t->wwhy, g_stat_pass);
         if (t->depth == 0 && t->idx >= 0 && (!t->wrote || !t->rast)) pend |= 1u << t->idx;
         else if (t->depth == 1 && !t->wrote) pend |= 1u << 8;
         else if (t->depth == 2 && !t->wrote) pend |= 1u << 9;

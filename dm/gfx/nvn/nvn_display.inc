@@ -894,10 +894,12 @@ static uint64_t snap_take(id<MTLTexture> src, double period, const int crop[4], 
     if (scaled) {
         if (!fg_scale(cb, k, raw, dst, cr)) { cb_end(cb, nil); return 0; }
     } else {
+        id<MTLTexture> rr = raw; while (rr.parentTexture) rr = rr.parentTexture;
+        MTL4VisibilityOptions svis = alias_track_on() && !rr.heap && !rr.buffer && !rr.isSparse ? MTL4VisibilityOptionDevice : resource_vis();
         id<MTL4ComputeCommandEncoder> ce = [cb computeCommandEncoder];
-        [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:resource_vis()];   // after the frame's work and the slot's last blit to the screen
+        [ce barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageBlit visibilityOptions:svis];   // after the frame's work and the slot's last blit to the screen
         [ce copyFromTexture:raw sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(sub ? cr[0] : 0, sub ? cr[1] : 0, 0) sourceSize:MTLSizeMake(tw, th, 1) toTexture:dst destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-        [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:resource_vis()];   // the game's next writes to its texture come after the copy
+        [ce barrierAfterStages:MTLStageBlit beforeQueueStages:MTLStageAll visibilityOptions:svis];   // the game's next writes to its texture come after the copy
         [ce endEncoding];
     }
     if (fg_on()) {

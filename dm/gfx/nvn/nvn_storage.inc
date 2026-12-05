@@ -195,7 +195,9 @@ static id<MTLTexture> tex_linear(const tex_t *t) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pf width:t->d.width ? t->d.width : 1 height:t->d.height ? t->d.height : 1 mipmapped:NO];
     d.resourceOptions = b.resourceOptions;
     d.usage = MTLTextureUsageShaderRead | img_usage(t, (MTLPixelFormat)pf) | (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET ? MTLTextureUsageRenderTarget : 0);
-    return [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
+    id<MTLTexture> mt = [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
+    if (mt) pool_note_buftex(b);
+    return mt;
 }
 // CPU-written textures with no packaged layout resolve through the packaged path. A finalized serial stays, retired, until its pool is finalized: records and descriptors
 // may still resolve it. Under g_cpu_tex_mu.
@@ -880,6 +882,7 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:(MTLPixelFormat)pf width:w resourceOptions:b.resourceOptions
                                                                                      usage:tbuf_usage((MTLPixelFormat)pf)];
     id<MTLTexture> mt = [b newTextureWithDescriptor:d offset:mo - lead bytesPerRow:row];
+    if (mt) pool_note_buftex(b);
     if (!mt) RED_ONCE(39, "cannot create buffer texture: %u elements format %#x", t->d.width, t->d.format);
     return mt;
 }
