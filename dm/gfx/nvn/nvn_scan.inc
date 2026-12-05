@@ -422,7 +422,7 @@ static void pso_bg_look(const pso_key *k, MTLRenderPipelineDescriptor *full, MTL
         id<MTLRenderPipelineState> ps = pso_build_ex(full, off, &e, 0);
         if (!ps && pull) { ps = pso_build_ex(pull, pull_off, &e, 0); if (!ps) hy_base_kick(pull, pull_off); }
         if (ps) g_bgl_found++;
-        else if (pso_pend_kick_d(&kc, full, spec, budget)) g_pp_admit++;   // a draw met at once is admitted whatever runs, a guess within the budget
+        else if (pso_pend_kick_do(&kc, full, off, spec, budget)) g_pp_admit++;   // a draw met at once is admitted whatever runs, a guess within the budget
         g_bgl_ns += bp_now() - t0; g_bgl_done++;
     } });
 }
@@ -505,7 +505,8 @@ static void pso_predict_rest_(void) {
         if (hy && d && bk_ok) {
             if (hm_get_id(&g_pp_looked, &bk)) continue;
             hm_put_id(&g_pp_looked, &bk, NSNull.null);
-            pso_bg_look(qk, d, qv->has_pull ? pso_desc_pull(qk, qv, qf) : nil, pso_off(qk, qf, 0), qk->border ? 0 : FN_OFF_BORDER, i < na ? 2 : 1, budget);
+            int pull_off = (qk->border ? 0 : FN_OFF_BORDER) | (((qv && qv->has_pmark) || (qf && qf->has_pmark)) && !(qk->early_read_only & PSO_MARK_ON) ? FN_OFF_MARK : 0);
+            pso_bg_look(qk, d, qv->has_pull ? pso_desc_pull(qk, qv, qf) : nil, pso_off(qk, qf, 0), pull_off, i < na ? 2 : 1, budget);
             continue;
         }
         if (hy && hybrid_get(qk, qv, qf) != nil) continue;

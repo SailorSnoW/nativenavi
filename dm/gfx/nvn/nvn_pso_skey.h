@@ -11,9 +11,9 @@ typedef struct {
     uint32_t atest, logic;   // 1 = alpha test / logic op (fragment from <key>_bx); added fields go last so an older prewarm row reads them as 0
     va_st attr_hi[16];       // NVN2's attributes 16 to 31
     uint32_t border, early_read_only;   // border: 1 = a bound sampler has a twin: shaders keep their border colour corrections. early_read_only (in what was padding,
-                                        // 0 in older rows): PSO_EARLY_RO, the early-test entry of a fragment that discards (read-only depth); PSO_EARLY_OFF, DM_NVN_EARLY_DEPTH=0
+                                        // 0 in older rows): bits 0..1 = PSO_EARLY_RO / PSO_EARLY_OFF; bit 2 = PSO_MARK_ON (dm_mark_off = false while pool marking is live)
 } pso_key;
-enum { PSO_EARLY_RO = 1, PSO_EARLY_OFF = 2 };
+enum { PSO_EARLY_RO = 1, PSO_EARLY_OFF = 2, PSO_EARLY_MASK = 3, PSO_MARK_ON = 4 };
 static inline va_st pso_key_attr(const pso_key *k, int a) { return a < 16 ? k->attr[a] : k->attr_hi[a - 16]; }
 
 typedef struct {

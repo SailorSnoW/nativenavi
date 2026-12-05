@@ -616,9 +616,9 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
         vbuf_prepare(pr->sh[0] ? &pr->sh[0]->rf : NULL, dw, di); en = rp_begin_ex(0);
         if (!en) return;
     }
-    // The pipeline also depends on whether a bound sampler has a border colour twin (pso_key.border) and on the early-test entry (pso_early: the depth state and
-    // DM_NVN_EARLY_DEPTH's phase), which mark nothing dirty: the draw compares them (pso_flags).
-    uint8_t pso_flags = (uint8_t)(prog_border(pr) != 0) | (uint8_t)(pso_early(pr->sh[1]) << 1);
+    // The pipeline also depends on whether a bound sampler has a border colour twin (pso_key.border), on the early-test entry (pso_early), and on whether pool
+    // texture-read marking is live (pso_mark_on), which mark nothing dirty: the draw compares them (pso_flags).
+    uint8_t pso_flags = (uint8_t)(prog_border(pr) != 0) | (uint8_t)(pso_early(pr->sh[1]) << 1) | (uint8_t)(pso_mark_on(pr->sh[0], pr->sh[1]) ? 8 : 0);
     static uint8_t cur_flags;
     static id<MTLRenderPipelineState> cur_ps; static NvProg *cur_pr; static uint64_t cur_ps_pass; static int cur_pull;
     if (g_fb_tseq == g_draw_seq && g_fb_tfn) { g_pso_lmap = g_fb_tlmap; g_pso_fsfn = g_fb_tfn; g_pso_fz = g_fb_tdesc; PSO_DIRTY(); }

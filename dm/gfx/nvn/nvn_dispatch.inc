@@ -365,7 +365,7 @@ static void dispatch_(const p_dispatch *dp) {
         if (dp->ind && nvn_host_readable(dp->ind, 12)) memcpy(n, (const void *)(uintptr_t)dp->ind, 12);
         PD("g %llu dispatch %s %ux%ux%u indirect=%#llx (now %u %u %u)", g_stat_pass, cs->key, dp->x, dp->y, dp->z, (unsigned long long)dp->ind, n[0], n[1], n[2]);
     }
-    int off = !border_need(cs, 5);
+    int off = (border_need(cs, 5) ? 0 : FN_OFF_BORDER) | (cs->has_pmark && pool_mark_off_now() ? FN_OFF_MARK : 0);
     cps_key k = {(__bridge const void *)cs, (uintptr_t)off};
     id<MTLComputePipelineState> ps = hm_get_id(&g_cps, &k);
     // Its pipeline waits until the host leaves it to the shader: Apple's compiler takes minutes on each of nn::ndve's kernels.

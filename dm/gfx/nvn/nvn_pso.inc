@@ -271,8 +271,19 @@ static int pso_blend_live(const pso_key *k, NvShader *fs, int merged) {
     const uint8_t *lm = merged ? k->lmap : NULL;
     return (bz_word_for(k->cfmt, lm, k->blend_en, k->blend) | rop_word_for(k->cfmt, lm, k->blend_en, k->blend, k->logic != 0)) != 0;
 }
-static inline int pso_off(const pso_key *k, NvShader *fs, int merged) {
-    return (k->border ? 0 : FN_OFF_BORDER) | (fs && fs->has_bz && !pso_blend_live(k, fs, merged) ? FN_OFF_BLEND : 0);
+static int pool_mark_off_now(void);
+static inline uint32_t pso_mark_on(NvShader *vs, NvShader *fs) {
+    if (!((vs && vs->has_pmark) || (fs && fs->has_pmark))) return 0;
+    return pool_mark_off_now() ? 0 : PSO_MARK_ON;
+}
+static inline int pso_off_vf(const pso_key *k, __unsafe_unretained NvShader *vs, __unsafe_unretained NvShader *fs, int merged) {
+    int pm = (vs && vs->has_pmark) || (fs && fs->has_pmark);
+    return (k->border ? 0 : FN_OFF_BORDER)
+         | (fs && fs->has_bz && !pso_blend_live(k, fs, merged) ? FN_OFF_BLEND : 0)
+         | (pm && !(k->early_read_only & PSO_MARK_ON) ? FN_OFF_MARK : 0);
+}
+static inline int pso_off(const pso_key *k, __unsafe_unretained NvShader *fs, int merged) {
+    return pso_off_vf(k, (__bridge NvShader *)k->vs, fs, merged);
 }
 // DM_NVN_EARLY_DEPTH=0 (measurement): shaders with an early-test entry keep main0. A phase of its own key, so DM_AB gives each phase its pipelines
 static int early_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_EARLY_DEPTH", 1); return sw_on(m); }
@@ -291,8 +302,9 @@ static void pso_key_fill(pso_key *k, NvShader *vs, NvShader *fs, const uint32_t 
     k->blend_en = S.color.blend_en; k->chmask = S.chmask.mask; k->a2c = S.ms.a2c; k->atest = atest_key(fs, cfmt, lmap ? g_pso_lmap : NULL);
     for (int i = 0; i < 8; i++) if (k->cfmt[i] || lmap) k->blend[i] = S.blend[i];
     k->logic = lop_key(k, fs, lmap);
-    k->early_read_only = pso_early(fs);
-    if (k->early_read_only == PSO_EARLY_RO && (lmap || !dfmt || k->a2c || k->atest || k->logic)) k->early_read_only = 0;
+    uint32_t er = pso_early(fs);
+    if (er == PSO_EARLY_RO && (lmap || !dfmt || k->a2c || k->atest || k->logic)) er = 0;
+    k->early_read_only = er | pso_mark_on(vs, fs);
     k->border = border_need(vs, vs->stage) || border_need(fs, 1);   // as prog_border, which the draw compares
     const nvn_refl *rf = &vs->rf;
     for (int v = 0; v < rf->nv; v++) {
@@ -390,7 +402,7 @@ static void pso_pend_start(int slot, uint32_t gen, MTLRenderPipelineDescriptor *
     });
 }
 // spec as pso_pend_slot. Any thread (g_pp_mu)
-static int pso_pend_kick_d(const pso_key *k, MTLRenderPipelineDescriptor *d, int spec, PsoPredictBudget *budget) {
+static int pso_pend_kick_do(const pso_key *k, MTLRenderPipelineDescriptor *d, int off, int spec, PsoPredictBudget *budget) {
     pthread_mutex_lock(&g_pp_mu);
     uint32_t gen = 0; int slot = -1;
     if (spec != 1 || !budget || budget->admitted < PSO_PREDICT_BUDGET) {
@@ -399,13 +411,16 @@ static int pso_pend_kick_d(const pso_key *k, MTLRenderPipelineDescriptor *d, int
     }
     pthread_mutex_unlock(&g_pp_mu);
     if (slot < 0) return 0;
-    pso_pend_start(slot, gen, d, pso_off(k, (__bridge NvShader *)k->fs, 0), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    pso_pend_start(slot, gen, d, off, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
     return 1;
+}
+static int __attribute__((unused)) pso_pend_kick_d(const pso_key *k, MTLRenderPipelineDescriptor *d, int spec, PsoPredictBudget *budget) {   // unit tests only
+    return pso_pend_kick_do(k, d, k->border ? 0 : FN_OFF_BORDER, spec, budget);
 }
 static int pso_pend_kick_budget(const pso_key *k, NvShader *vs, NvShader *fs, int spec, PsoPredictBudget *budget) {   // the submit thread
     if (hm_get_id(&g_pso, k)) return 0;
     PD("J pipeline source=predict key=%016llx vs=%s fs=%s depth=%u stencil=%u samples=%u", (unsigned long long)nvn_hm_hash(k, sizeof *k), vs->key, fs ? fs->key : "-", k->dfmt, k->sfmt, k->samples);
-    return pso_pend_kick_d(k, pso_desc(k, vs, fs, nil, 0), spec, budget);
+    return pso_pend_kick_do(k, pso_desc(k, vs, fs, nil, 0), pso_off_vf(k, vs, fs, 0), spec, budget);
 }
 static int pso_pend_kick_(const pso_key *k, NvShader *vs, NvShader *fs, int spec) { return pso_pend_kick_budget(k, vs, fs, spec, nil); }
 static int __attribute__((unused)) pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs) { return pso_pend_kick_(k, vs, fs, 1); }   // unit tests only
@@ -505,7 +520,8 @@ static id<MTLRenderPipelineState> hybrid_get(const pso_key *k, NvShader *vs, NvS
     if (h) return h;
     MTLRenderPipelineDescriptor *d = vs->has_pull ? pso_desc_pull(k, vs, fs) : nil;
     if (!d) return nil;
-    NSError *e = nil; int off = k->border ? 0 : FN_OFF_BORDER;   // dm_blend_off = false serves every blend state of the pair
+    NSError *e = nil; int pm = (vs && vs->has_pmark) || (fs && fs->has_pmark);
+    int off = (k->border ? 0 : FN_OFF_BORDER) | (pm && !(k->early_read_only & PSO_MARK_ON) ? FN_OFF_MARK : 0);   // dm_blend_off = false serves every blend state of the pair
     id<MTLRenderPipelineState> ps = pso_build_ex(d, off, &e, 0);
     if (!ps) { hy_base_kick(d, off); g_hy_none++; return nil; }
     g_hy_made++; hm_put_id(&g_pso_hy, k, ps);
