@@ -10,6 +10,7 @@ This repository has one graphical app that packs the game, [the NativeNavi app](
 - [Mods](#mods)
 - [An app that hosts the engine](#an-app-that-hosts-the-engine)
 - [Microphone input on Mac](#microphone-input-on-mac)
+- [Practice saves on Mac](#practice-saves-on-mac)
 - [Following main](#following-main)
 - [What a front end cannot see yet](#what-a-front-end-cannot-see-yet)
 
@@ -37,9 +38,9 @@ The built app carries the settings the game supports, as its settings window sho
 
 ```json
 {"schema": 1, "game": "0400486024DEC000", "settings": [
- {"env": "DM_FPS_TARGET", "kind": "choice", "section": "Game", "label": "Frame rate", "note": "", "default": "60", "level": "basic",
+ {"env": "DM_FPS_TARGET", "kind": "choice", "section": "Graphics", "label": "Frame rate", "note": "", "default": "60", "level": "basic", "group": "Display",
   "options": [["30", "30 fps"], ["60", "60 fps"]]},
- {"env": "DM_UPSCALER_SHARPNESS", "kind": "range", "section": "Game", "label": "3D upscaler sharpness", "note": "", "default": "0.7", "needs": "DM_UPSCALER=metalfx", "min": 0.0, "max": 1.0, "step": 0.05},
+ {"env": "DM_UPSCALER_SHARPNESS", "kind": "range", "section": "Graphics", "label": "3D upscaler sharpness", "note": "", "default": "0.7", "needs": "DM_UPSCALER=metalfx", "group": "Picture", "min": 0.0, "max": 1.0, "step": 0.05},
  {"env": "DM_FPS_HOLD", "kind": "toggle", "section": "Performance", "label": "Hold frames when late", "note": "", "default": "on", "on": "on", "off": "off"}
 ]}
 ```

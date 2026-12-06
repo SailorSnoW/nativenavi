@@ -41,11 +41,11 @@ writes), and the commit gets `skip?` when every file is away from this fork.
 A `skip?` commit still gets its message read: a game port can carry a host fix
 for every game.
 
-The ledger's base is the import (`2edad182`), so the first unreviewed commits
-may be older than the user expects: in November 2026 the 86 commits between
-the import and the fork's main `6c50d74e` were never reviewed (except
-`f7ae8a3a`). Say how many there are and ask whether to include them, rather
-than silently doing either.
+The ledger's base is the import (`2edad182`), so a plain `list` starts with
+the 86 commits between the import and the fork's main `6c50d74e`, which have
+no rows (but `f7ae8a3a` and the two taken later as bases, `d0824312` and
+`d2fd78b4`). The user counts them as reviewed: list with `--since` the newest
+commit the ledger has reviewed, and do not offer them again.
 
 ## 2. Triage
 

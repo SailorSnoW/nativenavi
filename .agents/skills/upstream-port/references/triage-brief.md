@@ -17,7 +17,7 @@ You are analysing upstream commits of nxnative for a hard fork of it. READ-ONLY 
   dm/gfx/nvn/nvn_mesh.inc), the Switch 1 paths; in the translator what the game's shaders do not use. `git -C <repo> log --oneline` and the
   removal commits' messages say what went and why.
 - The game: 42,847 shaders (22,352 pixel, 15,850 vertex, 4,125 compute, 500 mesh, 20 task; no geometry, no tessellation, NVN2 only); modules main,
-  subsdk0 (movies, all AV1) and sdk; its profile keys in game.tsv (enc_thread on, replay_ahead on, fps_target 60, the frame step stub).
+  subsdk0 (movies, all AV1) and sdk; its profile keys in game.tsv (replay_ahead on, fps_target 60) and the frame step stub in patches.py.
 - Goals: the game as well as possible on a Mac (frame pacing, power, load times, memory, the picture), a faithful copy (its own resolution and
   60 fps; no mode above them as a goal), root-cause fixes, no workarounds. The user's Mac: <model, memory>.
 - The commits are in the mirror <mirror> (blobless: `git -C <mirror> show <sha>` fetches contents as it reads them; skip binary diffs).

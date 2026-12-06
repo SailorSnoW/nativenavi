@@ -58,7 +58,7 @@ Reading the report (`report.md` beside `report.json` in `<root>/reports/<date-ti
 
 ## 5. Continuous integration
 
-The workflows in `.github/workflows` run on GitHub (`SailorSnoW/nativenavi`, a private repository) on pushes to `main` and pull requests; `gh run list` and `gh run view --log-failed` read them. macOS minutes are the costly ones there (ten Linux minutes each), so a run is the net, not the check: the local commands of the next section come first.
+The workflows in `.github/workflows` run on GitHub (`SailorSnoW/nativenavi`, a public repository) on pushes to `main` and pull requests; `gh run list` and `gh run view --log-failed` read them. GitHub's macOS runners cost a public repository nothing, but a run is the net, not the check: the local commands of the next section come first.
 
 - `tests.yml`: the host's unit tests, the Rust library's tests and lints, the CPU texture test, the CPU-only graphics tests (`make -C dm/gfx/tests cpu-run`) and a Mac host build; the same tests under ASan, UBSan and TSan (a ratchet over the findings listed in `dm/sanitizers/`: `make -C dm/host/tests asan tsan memory-tsan tsan-threads`, `make -C dm/gfx/tex/tests asan` and `make -C dm/gfx/tests cpu-tsan` locally); the Python tool tests (`dm/tools/tests`, `dm/gfx/tests`), including the translator's synthetic-shader tests; line coverage (report only); every graphics test compiled, not run ([Continuous integration](../development.md#continuous-integration)).
 - `lint-python.yml` and `lint-c.yml`: the ratchets of `dm/tools/lint_python.py` and `dm/tools/lint_c.py`; `lint-actions.yml`: actionlint over the workflows.

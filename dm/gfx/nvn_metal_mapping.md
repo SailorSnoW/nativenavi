@@ -13,12 +13,12 @@ Two conventions that run through the whole table:
 
 | NVN object | Metal implementation | Key points |
 |---|---|---|
-| Device | `MTLDevice` (unified memory required) | The device properties returned by `nvnDeviceGetInteger` are still given to the game with the Tegra X1's values (`g_devinfo` in `hle_nvn.c`) |
+| Device | `MTLDevice` (unified memory required) | The device properties returned by `nvnDeviceGetInteger` are NVN2's constants (`g_devinfo2` in `hle_nvn.c`); the items NVN2 reads from the GPU at run time get the Tegra X1's values (`g_devinfo`) |
 | MemoryPool | `newBufferWithBytesNoCopy` on game memory | Pages on Apple silicon are 16 KiB and pools are not guaranteed to be aligned to that: the start is rounded down and the end rounded up to page boundaries before the buffer is created, and the buffers of adjacent pools are allowed to overlap (`mtl_pool_add()`; the approach was verified by a probe in nxnative, `p_nocopy.m`) |
 | Buffer address (`NVNbufferAddress`) | (`MTLBuffer`, offset) | Looked up in the pools' interval table |
 | Texture | `MTLTexture` | The game's packaged textures are in block-linear layout and are deswizzled at upload; format mapping and deswizzling are in `tex/`. After the game rewrites pool memory the texture is uploaded again, which is detected by the write-protection dirty page tracking of `nvn/nvn_dirty.c`. `ReadTexels`: packaged textures are deswizzled and read directly from pool memory, and textures written by the GPU are read back from the `MTLTexture` |
 | TextureView | `newTextureViewWithPixelFormat:textureType:levels:slices:` | — |
-| Sampler | `MTLSamplerState` | For border color Metal has only three presets (transparent black, opaque black, opaque white); the nearest one to the border color NVN gives is chosen |
+| Sampler | `MTLSamplerState` | For border color Metal has only three presets (transparent black, opaque black, opaque white); the nearest one to the border color NVN gives is chosen, and where a sample can take the border the shader corrects it exactly from a twin sampler of another preset (`nvn/nvn_border.h`) |
 | TexturePool / SamplerPool | A host-side table: descriptor number → texture / sampler | The value of a separate texture handle is the descriptor number |
 | Program | One `MTLFunction` per stage | Keyed by the hash of the shader's control section plus code area and loaded from the offline-translated `<key>_b.metallib`; nothing is translated at run time. For the translation chain see the README |
 | State objects (Blend / Color / ChannelMask / Multisample / Polygon / DepthStencil / VertexAttrib / VertexStream) | Fields of the render pipeline descriptor + `MTLDepthStencilState` + encoder state | The game copies these small structures by value, and the host side packs them in place with bit fields. Render pipelines and depth-stencil states are cached by state hash |
@@ -33,7 +33,7 @@ Two conventions that run through the whole table:
 | NVN command | Metal | Notes |
 |---|---|---|
 | SetRenderTargets | Ends the current render encoder and opens a new render pass | Clears before the first command in the pass are folded into the attachment's load action (load = Clear). A view that changes the format (an `RGBA8_SRGB` view of an `RGBA8` texture) is attached as a Metal view of that format, so writes are encoded as on the Switch |
-| ClearColor / ClearDepthStencil | Same as above | Clears in the middle of a pass, and color clears with a partial mask or partial scissor, are not implemented and report red when encountered |
+| ClearColor / ClearDepthStencil | Same as above | Clears in the middle of a pass, color clears with a partial mask or partial scissor and depth / stencil clears with a partial scissor or stencil mask are drawn as triangles in the pass (`clear_color_tri` / `clear_ds_tri` in `nvn/nvn_exec.inc`); a whole depth-stencil clear in the middle of a pass ends it and becomes the next pass's load action |
 | ClearTexture / ClearTextureui | Clears one texture on its own | Some forms are not implemented and report red when encountered |
 | BindProgram and the various state Bind* calls | Recorded into the current state; the pipeline is fetched as needed before the next draw | — |
 | BindUniformBuffer(s) / BindStorageBuffer(s) / BindSeparateTextures / BindSeparateSamplers / BindImages | Fills the argument buffer according to the shader's reflection json | For how slot numbers correspond to the constant sections in the shader see "Shader translation chain" in the README |
@@ -51,7 +51,7 @@ Two conventions that run through the whole table:
 
 The following are empty implementations (`g_nops` in `hle_nvn.c`); calling them neither reports red nor has any effect:
 
-`SetPatchSize`, `MultiDrawArraysIndirectCount`, `MultiDrawElementsIndirectCount`, `SetDepthBounds`, `DownsampleTextureView`, `WaitSync`, `SetShaderScratchMemory`, `PushDebugGroupDynamic`, `PopDebugGroup`, `InsertDebugMarkerDynamic`, `WaitEvent`, and `nvnWindowFinalize`.
+`SetDepthBounds`, `SetShaderScratchMemory`, `PushDebugGroup`, `PushDebugGroupStatic`, `PushDebugGroupDynamic`, `PopDebugGroup`, `PopDebugGroupId`, `InsertDebugMarker`, `InsertDebugMarkerStatic` and `InsertDebugMarkerDynamic`.
 
 ## 3. Shader bindings
 

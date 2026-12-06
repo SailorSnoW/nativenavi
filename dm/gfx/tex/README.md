@@ -1,10 +1,11 @@
-# dm/gfx/tex — texture format mapping, block-linear deswizzling, BC decompression
+# dm/gfx/tex — texture format mapping, block-linear deswizzling
 
-The part of the graphics layer that deals with texture data, called by the replay layer `../nvn/nvn_mtl.m`. It does three things:
+The part of the graphics layer that deals with texture data, called by the replay layer `../nvn/nvn_mtl.m`. It does two things:
 
 1. converts NVN texture format numbers to Metal pixel formats;
-2. unpacks the Switch's "block-linear" layout into an ordinary row-by-row layout;
-3. decompresses BC textures on GPUs that do not support BC compressed textures.
+2. unpacks the Switch's "block-linear" layout into an ordinary row-by-row layout.
+
+BC textures are not decompressed ([BC textures](#bc-textures)).
 
 Block linear is how the Tegra X1 GPU stores textures: the data is not one row after another, but interleaved in small blocks of 64 bytes × 8 rows (GOBs), and several GOBs are then stacked into larger blocks according to a "block height" and a "block depth". The game's packaged texture files are in exactly this layout, and it must be undone before uploading to Metal.
 

@@ -13,7 +13,7 @@ The Mac app shows the game's settings in a [window](#the-mac-settings-window) be
 
 ## Tested defaults
 
-The game comes with the settings it was tested with: its profile in this repository says, for example, that Ocarina of Time runs with the Encode thread on and a 3D upscaler sharpness of 70 %. Those are the defaults the settings window shows the first time.
+The game comes with the settings it was tested with: its profile in this repository says, for example, that Ocarina of Time runs at 60 fps with a 3D upscaler sharpness of 70 %. Those are the defaults the settings window shows the first time.
 
 When you change a setting and click **Play**, the app keeps your choice, also when a later build of the app ships other defaults. A setting you leave at its default is not stored: it follows the defaults of the build you have, so a newer build's tested settings reach you without doing anything. **Reset to tested defaults**, in the General tab, sets every setting back to its default, and **Play** then forgets your choices, so the game's defaults apply again. For testing, a line in the app's `env.txt` overrides any setting ([Settings in a file](#settings-in-a-file)).
 
@@ -282,6 +282,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Setting | Variable | Values |
 |---|---|---|
 | Frame rate | `DM_FPS_TARGET` | `30`, `60` |
+| Frame generation | `DM_FRAMEGEN` | `1`, `0` |
 | Dynamic resolution | `DM_DYNAMIC_RESOLUTION` | `1`, `0` |
 | Render scale | `DM_RENDER_SCALE` | `0.5` to `1.0` |
 | Console mode | `DM_OPMODE` | `1` docked, `0` handheld |
@@ -299,6 +300,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Rumble cutoff | `DM_RUMBLE_MIN` | `0` to `0.9` |
 | Press a button to join | `DM_PAD_PRESS_TO_JOIN` | `1`, `0` |
 | Switch 2 controllers | `DM_SW2` | `1`, `0` |
+| Stick dead zone | `DM_PAD_DEADZONE` | `0` to `0.5` |
 | Microphone | `DM_MIC` | `1`, `0` |
 | Microphone gain | `DM_MIC_GAIN` | `1` to `8` |
 | Frame buffering | `DM_PRESENT_SNAP` | `1`, `0` |
