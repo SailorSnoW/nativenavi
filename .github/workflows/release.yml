@@ -69,20 +69,25 @@ jobs:
           security unlock-keychain -p "$keychain_pass" "$keychain"
           security import "$p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
           security list-keychains -d user -s "$keychain" login.keychain-db
+          security default-keychain -s "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain"
           rm -f "$p12"
-          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-
-      - name: Build and sign NativeNavi.dmg
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then
-            echo "::error::Missing repository secret APPLE_SIGNING_IDENTITY"
+          # Resolve the 40-char SHA-1 hash from the imported keychain so non-ASCII names in the cert never hit encoding mismatches.
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            security find-identity -v -p codesigning "$keychain"
+            echo "::error::No valid Developer ID Application identity found in the imported certificate"
             exit 1
           fi
-          python3 scripts/build_gui.py --version "$VERSION" --sign "$APPLE_SIGNING_IDENTITY" --dmg
+          {
+            echo "SIGNING_KEYCHAIN=$keychain"
+            echo "SIGNING_IDENTITY=$identity"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and sign NativeNavi.dmg
+        run: |
+          set -euo pipefail
+          python3 scripts/build_gui.py --version "$VERSION" --sign "$SIGNING_IDENTITY" --dmg
 
       - name: Notarize and staple NativeNavi.dmg
         env:
