@@ -179,16 +179,27 @@ game addresses in host code.
 
 ## 6. Test suites, lints, docs, and cleanup
 
-Run the required checks from [06-dev-loop.md](../../../docs/agents/06-dev-loop.md):
+Run the full set of checks enforced by CI (`.github/workflows/tests.yml`,
+`lint-c.yml`, `lint-python.yml`) and [06-dev-loop.md](../../../docs/agents/06-dev-loop.md)
+before claiming the update is complete:
 
-- If Rust changed: `cargo test --manifest-path dm/host/rust/Cargo.toml --locked --offline`
-  and `cargo clippy --manifest-path dm/host/rust/Cargo.toml --locked --offline --all-targets -- -D warnings`.
-- If C/host changed: `make -C dm/host dmhost`, `make -C dm/host/tests run`,
-  ASan+UBSan on touched tests (e.g. `t_mods`), and `dm/tools/lint_c.py compdb` +
-  `tidy` on modified C files.
-- Always: `.venv/default/bin/python3 scripts/test.py python`,
-  `.venv/lint/bin/python3 dm/tools/lint_python.py`, and
-  `.venv/default/bin/python3 -m unittest dm/tools/tests/test_docs.py`.
+- **If Rust changed** (`dm/host/rust`):
+  - `cargo test --manifest-path dm/host/rust/Cargo.toml --locked --offline`
+  - `cargo clippy --manifest-path dm/host/rust/Cargo.toml --locked --offline --all-targets -- -D warnings`
+  - `cargo clippy --manifest-path dm/host/rust/Cargo.toml --locked --offline --release --target aarch64-apple-darwin -- -D warnings`
+  - `cargo fmt --manifest-path dm/host/rust/Cargo.toml --check`
+- **If C/host changed** (`dm/host`):
+  - `make -C dm/host dmhost`
+  - `make -C dm/host/tests run`
+  - `make -C dm/host/tests asan` (ASan + UBSan) and `make -C dm/host/tests tsan`
+    (or at minimum the touched tests under ASan+UBSan and TSan, e.g. `t_mods`)
+  - `python3 dm/tools/lint_c.py compdb && python3 dm/tools/lint_c.py tidy <modified C files>`
+- **Always**:
+  - `.venv/default/bin/python3 scripts/test.py python`
+  - `.venv/lint/bin/python3 dm/tools/lint_python.py`
+  - `.venv/default/bin/python3 -m unittest dm/tools/tests/test_docs.py`
+  - If you changed `scripts/audit_practice.py`, also run
+    `.venv/lint/bin/python3 -m ruff check .agents/skills/update-practice/scripts/audit_practice.py`.
 
 Update `dm/games/0400486024DEC000/README.md` (`Practice tools`: `What it does`,
 `What the IPS does`, `What the host needed`, move previous `Current` to a
