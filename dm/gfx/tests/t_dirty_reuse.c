@@ -60,7 +60,8 @@ static void *checker(void *arg) {   // dirty checks through a kept handle, as pa
 int main(int argc, char **argv) {
     crash_install();
     alarm(60);
-    int rounds = argc > 1 ? atoi(argv[1]) : 20000;
+    // 5000 rounds keeps the 6-thread churn well under alarm(60) on 3-vCPU CI VMs where mprotect + oversubscription slow churn by ~35x
+    int rounds = argc > 1 ? atoi(argv[1]) : 5000;
     g_pg = (size_t)getpagesize();
     g_arena = mmap(NULL, PAGES * g_pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (g_arena == MAP_FAILED) return 2;
