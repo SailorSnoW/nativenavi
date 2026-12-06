@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Packs the NativeNavi app (dm/gui, docs/gui.md) with setup.json and source.tar.gz of this checkout. --sign adds the hardened runtime: this app runs none of the game's code.
-# Usage: python3 scripts/build_gui.py [-o <path>.app] [--sign "Developer ID Application: <name> (<team ID>)"] [--zip]
+# Usage: python3 scripts/build_gui.py [-o <path>.app] [--version <ver>] [--sign "Developer ID Application: <name> (<team ID>)"] [--zip] [--dmg]
 import argparse
 import ast
 import hashlib
@@ -114,11 +114,11 @@ def setup(source_commit):
     return s
 
 
-def info_plist(minos, build_number):
+def info_plist(minos, build_number, version=VERSION):
     return {
         'CFBundleName': NAME, 'CFBundleDisplayName': NAME, 'CFBundleIdentifier': BUNDLE_ID, 'CFBundleExecutable': NAME,
         'CFBundlePackageType': 'APPL', 'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleDevelopmentRegion': 'en',
-        'CFBundleShortVersionString': VERSION, 'CFBundleVersion': str(build_number),
+        'CFBundleShortVersionString': version, 'CFBundleVersion': str(build_number),
         'CFBundleIconFile': 'AppIcon', 'CFBundleIconName': 'AppIcon',
         'LSMinimumSystemVersion': minos, 'LSArchitecturePriority': ['arm64'], 'LSApplicationCategoryType': 'public.app-category.utilities',
         'NSPrincipalClass': 'NSApplication', 'NSHighResolutionCapable': True,
@@ -139,9 +139,24 @@ def pack_source(dest, files):
         for rel in files: t.add(REPO / rel, arcname=rel, recursive=False, filter=plain)
 
 
-def build(out, identity=None, zip_it=False, say=print):
+def make_dmg(app, dmg, identity=None):
+    dmg.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / NAME
+        stage.mkdir()
+        run(['ditto', app, stage / app.name])
+        os.symlink('/Applications', stage / 'Applications')
+        run(['hdiutil', 'create', '-volname', NAME, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg])
+    if identity:
+        run(['codesign', '--force', '--sign', identity, '--timestamp', dmg])
+        run(['codesign', '--verify', '--strict', dmg])
+    return dmg
+
+
+def build(out, identity=None, zip_it=False, dmg_it=False, version=VERSION, say=print):
     if out.suffix != '.app': raise Error(f'the app (-o) must end in .app: {out}')
     if not (GUI / 'AppIcon.icon').is_dir(): raise Error(f'no icon at {GUI / "AppIcon.icon"}')
+    version = version.lstrip('v') or VERSION
     minos, files = min_os(), source_files()
     source_commit = commit(files)
     if '+dirty' in source_commit: say(f'note: the checkout has changes; the app packs its files as they are on disk ({source_commit})')
@@ -163,7 +178,7 @@ def build(out, identity=None, zip_it=False, say=print):
     pack_source(res / 'source.tar.gz', files)
     (res / 'setup.json').write_text(json.dumps(setup(source_commit), indent=2) + '\n')
     count = git('rev-list', '--count', 'HEAD').strip()
-    with open(contents / 'Info.plist', 'wb') as f: plistlib.dump(info_plist(minos, count), f)
+    with open(contents / 'Info.plist', 'wb') as f: plistlib.dump(info_plist(minos, count, version), f)
     sign = ['codesign', '--force', '--sign', identity or '-', '--options', 'runtime'] + (['--timestamp'] if identity else [])
     run([*sign, partial])
     run(['codesign', '--verify', '--strict', partial])
@@ -174,19 +189,24 @@ def build(out, identity=None, zip_it=False, say=print):
         z.unlink(missing_ok=True)
         run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', out, z])
         say(f'zip: {z}')
+    if dmg_it:
+        d = make_dmg(out, out.with_suffix('.dmg'), identity)
+        say(f'dmg: {d}')
     size = sum(p.stat().st_size for p in out.rglob('*') if p.is_file())
-    say(f'done: {out} ({size / 2**20:.0f} MB, {"signed by " + identity if identity else "signed ad-hoc"}, builds {source_commit})')
+    say(f'done: {out} ({size / 2**20:.0f} MB, v{version}, {"signed by " + identity if identity else "signed ad-hoc"}, builds {source_commit})')
     return out
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description='Pack the NativeNavi app, which builds the game for players who do not use Terminal (docs/gui.md).')
     ap.add_argument('-o', '--out', default=str(REPO / 'dist' / f'{NAME}.app'), help='the app to write, a path ending in .app (default: dist/NativeNavi.app in the repository)')
+    ap.add_argument('--version', default=VERSION, help=f'CFBundleShortVersionString (default: {VERSION}; a leading v is stripped)')
     ap.add_argument('--sign', help='the codesign identity, e.g. "Developer ID Application: <name> (<team ID>)" (default: ad-hoc)')
     ap.add_argument('--zip', action='store_true', help='also write <app>.zip beside the app, for notarytool and a download page')
+    ap.add_argument('--dmg', action='store_true', help='also write <app>.dmg beside the app, with an Applications symlink, signed when --sign is given')
     args = ap.parse_args(argv)
     try:
-        build(Path(os.path.expanduser(args.out)).resolve(), args.sign, args.zip)
+        build(Path(os.path.expanduser(args.out)).resolve(), args.sign, args.zip, args.dmg, args.version)
     except Error as e:
         print(f'[RED] {e}', file=sys.stderr)
         return 1

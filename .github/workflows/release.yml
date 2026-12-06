@@ -1,0 +1,132 @@
+# Build, sign, notarize, staple and publish NativeNavi.dmg on tag push (v*).
+# A manual workflow_dispatch runs the full build, sign and notarization pipeline without publishing a release.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  release:
+    name: Build, sign and notarize NativeNavi.dmg
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # build_gui.py uses git rev-list --count HEAD for CFBundleVersion
+          persist-credentials: false
+
+      - name: Resolve version
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+          else
+            tag="v0.0.0-dev"
+            version="0.0.0-dev"
+          fi
+          {
+            echo "TAG=$tag"
+            echo "VERSION=$version"
+            echo "DMG_NAME=NativeNavi-${version}-arm64.dmg"
+          } >> "$GITHUB_ENV"
+
+      - name: Import Developer ID certificate
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Missing repository secret $var"
+              exit 1
+            fi
+          done
+          keychain="$RUNNER_TEMP/nativenavi-signing.keychain-db"
+          keychain_pass="$(openssl rand -base64 24)"
+          p12="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$p12"
+          security create-keychain -p "$keychain_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pass" "$keychain"
+          security import "$p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain"
+          rm -f "$p12"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Build and sign NativeNavi.dmg
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            echo "::error::Missing repository secret APPLE_SIGNING_IDENTITY"
+            exit 1
+          fi
+          python3 scripts/build_gui.py --version "$VERSION" --sign "$APPLE_SIGNING_IDENTITY" --dmg
+
+      - name: Notarize and staple NativeNavi.dmg
+        env:
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
+            if [[ -z "${!var}" ]]; then
+              echo "::error::Missing repository secret $var"
+              exit 1
+            fi
+          done
+          key_path="$RUNNER_TEMP/notary-key.p8"
+          printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$key_path"
+          chmod 600 "$key_path"
+          xcrun notarytool submit dist/NativeNavi.dmg \
+            --key "$key_path" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+          xcrun stapler staple dist/NativeNavi.dmg
+          xcrun stapler validate dist/NativeNavi.dmg
+          spctl -a -t open --context context:primary-signature -v dist/NativeNavi.dmg
+          mv dist/NativeNavi.dmg "dist/$DMG_NAME"
+          (cd dist && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256")
+
+      - name: Clean up signing keychain and notary key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8"
+          if [[ -n "${SIGNING_KEYCHAIN:-}" && -f "$SIGNING_KEYCHAIN" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(release create "$TAG" "dist/$DMG_NAME" "dist/$DMG_NAME.sha256" --title "NativeNavi $TAG" --generate-notes)
+          if [[ "$TAG" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

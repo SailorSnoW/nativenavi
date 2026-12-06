@@ -30,7 +30,9 @@ Nothing from the game is in this repository: you build the Mac app from your own
 
 ### With the NativeNavi app
 
-NativeNavi builds the game for you: it gets the tools it needs, checks your file and shows each step. Make it once, in Terminal:
+Download the latest `NativeNavi-*-arm64.dmg` from [Releases](https://github.com/SailorSnoW/nativenavi/releases), drag **NativeNavi** into Applications and open it. Drop your `.nup` file on its window, choose the version and click **Build**. The first build takes a few hours, most of it the game's shaders; later updates redo only what changed. More: [The NativeNavi app](docs/gui.md).
+
+Or build NativeNavi yourself from this repository, in Terminal:
 
 ```
 sudo xcode-select -s /Applications/Xcode.app      # Xcode 27.2
@@ -39,8 +41,6 @@ cd nativenavi
 python3 scripts/build_gui.py
 open dist/NativeNavi.app
 ```
-
-Then drop your `.nup` file on its window, choose the version and click **Build**. The first build takes a few hours, most of it the game's shaders; later updates redo only what changed. More: [The NativeNavi app](docs/gui.md).
 
 ### In Terminal
 
