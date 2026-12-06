@@ -17,7 +17,7 @@ def main():
     img, (text, ro, data), bss, build_id = load(src)
     mod0 = struct.unpack_from('<I', img, 4)[0]
     if img[mod0:mod0 + 4] != b'MOD0': sys.exit('no MOD0 header')
-    dyn_off, bss_s, bss_e, eh_s, eh_e = (mod0 + x for x in struct.unpack_from('<iiiii', img, mod0 + 4))
+    dyn_off, _, bss_e, eh_s, eh_e = (mod0 + x for x in struct.unpack_from('<iiiii', img, mod0 + 4))
     n = 0
     while struct.unpack_from('<q', img, dyn_off + n * 16)[0] != 0: n += 1
     dyn_sz = (n + 1) * 16

@@ -4,7 +4,7 @@
 #   Exit code 0 when every run gave frames and its host stayed up until the run ended, 1 otherwise, 130 when interrupted, 143 on SIGTERM (either way the host is stopped and --lock released first).
 #   Compare variants of one invocation, not invocations: load on the Mac moves the numbers.
 import argparse, contextlib, datetime, fcntl, json, math, os, re, shutil, signal, statistics, subprocess, sys, threading, time
-from typing import NoReturn
+from typing import Any, NoReturn
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -104,7 +104,9 @@ def frames(tsv, t0, t1, by_frame=False):
 def summary(ft, shown, gpu, dropped, n, secs, budget):
     d = {'frames': n, 'fps': round(n / secs, 1) if secs else None, 'dropped': dropped}
     for name, xs in (('frame', ft), ('shown', shown), ('gpu', gpu)):
-        for p in (50, 95, 99): d[f'{name}_p{p}'] = round(pct(xs, p), 2) if xs else None
+        for p in (50, 95, 99):
+            v = pct(xs, p)
+            d[f'{name}_p{p}'] = None if v is None else round(v, 2)
         d[f'{name}_max'] = round(max(xs), 2) if xs else None
     d['over_budget'] = sum(1 for x in ft if x > budget * 1.5)   # the spikes the Metal HUD shows
     return d
@@ -242,7 +244,7 @@ def run_one(a, gid, build, var, route, out, lock):
                 host_exit = p.poll()   # None when this script stops the host; its status when it ended on its own first
                 stop_host(p)
     budget = 1000.0 / (a.fps or 60)
-    s = {'frames': 0}
+    s: dict[str, Any] = {'frames': 0}
     if (out / 'frames.tsv').is_file():
         sel = window_rows(out / 'frames.tsv', route['from'], route['from'] + route['secs'], by_frame)
         secs = route['secs']
@@ -337,15 +339,15 @@ def run_ok(r):
 
 
 def table(results, keys):
+    def cell(ok, k):
+        values = [r[k] for r in ok if r.get(k) is not None]
+        if not values: return '–'
+        return f'{statistics.median(values):g}' + (f' ({min(values):g}–{max(values):g})' if len(values) > 1 else '')
     head = ['variant', 'runs'] + keys
     rows = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
     for label, rs in results.items():
         ok = [r for r in rs if run_ok(r)]
-        def cell(k):
-            values = [r[k] for r in ok if r.get(k) is not None]
-            if not values: return '–'
-            return f'{statistics.median(values):g}' + (f' ({min(values):g}–{max(values):g})' if len(values) > 1 else '')
-        rows.append('| ' + ' | '.join([label, str(len(ok))] + [cell(k) for k in keys]) + ' |')
+        rows.append('| ' + ' | '.join([label, str(len(ok))] + [cell(ok, k) for k in keys]) + ' |')
     return '\n'.join(rows)
 
 

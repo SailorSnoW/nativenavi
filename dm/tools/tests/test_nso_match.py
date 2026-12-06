@@ -88,11 +88,11 @@ def image_with(img, start, words, keep=None):
 
 
 def registry_code():
-    """patch_nso.py's registry block (SHARED to KEYS: the shared files, then PATCH_FILES), compiled to run alone"""
+    """patch_nso.py's registry block (SHARED to KEY_INDEX: the shared files, then PATCH_FILES), compiled to run alone"""
     source = TOOLS / 'patch_nso.py'
     tree = ast.parse(source.read_text())
     start = next(i for i, n in enumerate(tree.body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'SHARED')
-    end = next(i for i, n in enumerate(tree.body[start:], start) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'KEYS')
+    end = next(i for i, n in enumerate(tree.body[start:], start) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'KEY_INDEX')
     return compile(ast.Module(body=tree.body[start:end], type_ignores=[]), str(source), 'exec')
 
 

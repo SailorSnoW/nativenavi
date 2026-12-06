@@ -397,7 +397,7 @@ class PackReuse(unittest.TestCase):
             with self.subTest(option=name): setattr(self.args, name, None); self.assert_repacked()
 
     def test_packer_source_content_invalidates(self):
-        source = self.tmp / 'source/pack_app.py'; shutil.copy2(pack_app.__file__, source)
+        source = self.tmp / 'source/pack_app.py'; shutil.copy2(REPO / 'dm/mac/pack_app.py', source)
         with mock.patch.object(pack_app, '__file__', str(source)):
             self.pack(); source.write_text(source.read_text() + '\n# fixture change\n'); self.assert_repacked()
 
@@ -1204,7 +1204,7 @@ class Script(unittest.TestCase):
         o, tmp = self.pack_cmd()
         self.assertNotIn('--pso-pairs', o)
         (tmp / 'shader').mkdir(); (tmp / 'shader/pso_pairs.tsv').write_text('v\tf\n')
-        o, tmp2 = self.pack_cmd(work=tmp)
+        o, _ = self.pack_cmd(work=tmp)
         self.assertEqual(o['--pso-pairs'], str(tmp / 'shader/pso_pairs.tsv'))
         o, tmp = self.pack_cmd()
         self.assertEqual((o['--msl'], o['--romfs'], o['--tables'], o['--title-id'], o['--sign'], o['--marker']),
@@ -1225,7 +1225,7 @@ class Script(unittest.TestCase):
         (tmp / 'profile').mkdir(); (tmp / 'profile/shader_pairs.tsv').write_text('v\tf\n')
         o, _ = self.pack_cmd(work=tmp)
         self.assertEqual(o['--pso'], str(tmp / 'pso/mac'))
-        p = self.pso_cmd; self.assertTrue(p[1].endswith('dm/gfx/tools/pso_offline.py'))
+        p = self.pso_cmd; assert p is not None; self.assertTrue(p[1].endswith('dm/gfx/tools/pso_offline.py'))
         self.assertEqual({p[i]: p[i + 1] for i in range(2, len(p) - 1) if p[i].startswith('--')},
                          {'--game': '01008CF01BAAC000', '--msl': str(tmp / 'shader/cache/b-0123456789ab'), '--out': str(tmp / 'pso/mac'), '--work': str(tmp / 'pso/mac-work'),
                           '--gpu': 'applegpu_g14s'})

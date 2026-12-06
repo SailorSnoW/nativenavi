@@ -133,7 +133,7 @@ def ab_summary(phases, skip=1):
         by.setdefault(p['config'], []).append(p)
     res = collections.OrderedDict()
     for cfg, ps in by.items():
-        r = {'phases': len(ps)}
+        r: dict[str, float | None] = {'phases': len(ps)}
         for k in ('gpu_p50', 'gpu_p90', 'gpu_mean', 'frame_p50', 'frame_p90', 'frame_mean', 'load_mb', 'store_mb', 'passes'):
             v = [p[k] for p in ps if p[k] is not None]
             r[k] = statistics.median(v) if v else None
@@ -142,7 +142,7 @@ def ab_summary(phases, skip=1):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or '').split('\n\n')[0])
     ap.add_argument('log', help='the run log')
     ap.add_argument('--frames', type=int, nargs='+', help='only these profiled frames')
     ap.add_argument('--by', choices=('shape', 'class'), default='shape', help='group passes by exact shape (default) or by size class relative to the largest colour pass')

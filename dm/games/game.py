@@ -96,10 +96,6 @@ def by_title(tid, skip=()):
     return next((g for g in all_games(skip) if g.title_id == tid), None)
 
 
-def by_build(main_id, skip=()):   # a release of the same build under another title ID
-    return next((g for g in all_games(skip) if any(b.get('main') == main_id for b in g.builds().values())), None)
-
-
 # NDSR pack sources (shader_split.py ndsr_shaders), under whatever name ships them; a shader whose colour the host does not know runs as the game's
 UPSCALER_SOURCE = re.compile(r'#NDSR@0x[0-9a-f]+$')
 # agl's variable-ratio NDSR: a chain of compute dispatches a frame, told apart by what they bind (up_chain_dispatch)
@@ -262,10 +258,6 @@ def saves(g):
     return out
 
 
-def header(g):
-    return header_one(g)
-
-
 def header_one(g):
     q = lambda s: '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
     mods = g.words('modules')
@@ -399,7 +391,7 @@ if __name__ == '__main__':
     if a == ['list']:
         for g in all_games(): print(f'{g.id}\t{g.title_id:016X}\t{g.get("name", "")}')
     elif len(a) == 3 and a[0] == 'header':
-        out, text = Path(a[2]), header(load(a[1]))
+        out, text = Path(a[2]), header_one(load(a[1]))
         out.parent.mkdir(parents=True, exist_ok=True)
         if not (out.exists() and out.read_text() == text):   # make runs this every time, and an unchanged header must not rebuild the host
             tmp = out.with_name(out.name + '.tmp')

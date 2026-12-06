@@ -57,7 +57,7 @@ class Interval:
         try: value = self.expression(text)
         finally: self.depth -= 1
         if kind == "bool": value = (0, 1)
-        elif kind.startswith("u") and not (known(value[0]) and value[0] >= 0): value = (0, None)   # a possibly negative value wraps to a huge unsigned one
+        elif kind.startswith("u") and ((low := value[0]) is None or low < 0): value = (0, None)   # a possibly negative value wraps to a huge unsigned one
         self.memo[name] = value
         return value
 
@@ -89,7 +89,7 @@ class Interval:
 
     def binary(self, level):
         left = self.unary()
-        while self.peek() in BINARY and BINARY[self.peek()] >= level:
+        while (t := self.peek()) in BINARY and BINARY[t] >= level:
             op = self.take()
             right = self.binary(BINARY[op] + 1)
             left = self.combine(op, left, right)
@@ -126,7 +126,7 @@ class Interval:
         if t == "-":
             self.take()
             l, h = self.unary()
-            return (-h if known(h) else None, -l if known(l) else None)
+            return (-h if h is not None else None, -l if l is not None else None)
         if t == "+":
             self.take()
             return self.unary()
@@ -141,7 +141,7 @@ class Interval:
         return self.postfix(self.primary())
 
     def postfix(self, value):
-        while self.peek() is not None and (self.peek() == "[" or self.peek().startswith(".")):
+        while (t := self.peek()) is not None and (t == "[" or t.startswith(".")):
             if self.take() == "[":
                 self.ternary()
                 self.take("]")
@@ -210,7 +210,7 @@ def definitions_of(source):
 
 def proven(index, definitions, span):
     low, high = Interval(definitions).expression(index)
-    return span is not None and known(low, high) and low >= 0 and 16 * (high + 1) <= span
+    return span is not None and low is not None and high is not None and low >= 0 and 16 * (high + 1) <= span
 
 
 def outputs(version_dir, ext):

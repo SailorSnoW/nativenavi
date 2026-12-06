@@ -42,8 +42,9 @@ def offset(coord, extent):
 def synthetic_shader(x, y, layer=0, *, array=True, mode=0, discard=True, reduction=False, size=0, dim=None, bindless=None, consume_result=False, cas=None):
     table = (RYU / 'Decoders/InstTable.cs').read_text()
     def base(name):
-        pattern = re.search(r'Add\("([01x]{64})", InstName\.' + name + r'\s*,', table)[1]
-        return int(pattern.replace('x', '0'), 2)
+        pattern = re.search(r'Add\("([01x]{64})", InstName\.' + name + r'\s*,', table)
+        assert pattern, name
+        return int(pattern[1].replace('x', '0'), 2)
     def mov(reg, value):
         return base('Mov32i') | ((value & 0xffffffff) << 20) | (7 << 16) | (15 << 12) | reg
     instructions = [mov(0, x), mov(1, y), mov(2, layer), mov(3, cas[0] if cas else 1)]
@@ -92,6 +93,14 @@ def instructions(path):
         assert n > 0 and i + n <= len(words)
         result.append((op, list(words[i + 1:i + n]))); i += n
     return result
+
+
+def reaches(dependencies, value, target, seen=None):
+    seen = set() if seen is None else seen
+    if value == target: return True
+    if value in seen: return False
+    seen.add(value)
+    return any(reaches(dependencies, source, target, seen) for source in dependencies.get(value, ()))
 
 
 def buffer_image_bias(defs, coord_id):
@@ -230,13 +239,7 @@ class Compiler(unittest.TestCase):
                             dependencies.setdefault(args[1], set()).add(args[2])
                         elif op == 62:
                             dependencies.setdefault(args[0], set()).add(args[1])
-                    def reaches(value, target, seen=None):
-                        seen = set() if seen is None else seen
-                        if value == target: return True
-                        if value in seen: return False
-                        seen.add(value)
-                        return any(reaches(source, target, seen) for source in dependencies.get(value, ()))
-                    self.assertTrue(any(op == 234 and reaches(args[-1], phi[1]) for op, args in ops))
+                    self.assertTrue(any(op == 234 and reaches(dependencies, args[-1], phi[1]) for op, args in ops))
                     msl = work / (key + '.metal')
                     cross(spv, msl)
                     self.compile_metal(msl, work, key, gpu=('buffer' if image == 'buf' else image, 6 if x == 0 else 3))

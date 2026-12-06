@@ -85,7 +85,6 @@ SWITCH_BINDING = [
     ('upscaler_sharpness', '', {'what': "a share of a bilinear picture blended into MetalFX's", 'now': 'game', 'goal': 'game', 'purpose': 'rendering',
      'why': "the look closest to the game's own upscaler, judged per game"}),
     ('present_snap', '', {'what': 'present snapshots', 'now': 'game', 'goal': 'host', 'purpose': 'rendering', 'why': f'a setting the game was tested with: {DEFAULT_SOON}'}),
-    ('game_env', 'DOTNET_GCRegionRange=', {'what': ".NET's garbage-collector region range", 'now': 'game', 'goal': 'game', 'purpose': 'address space', 'why': "measured for the game's regions"}),
     ('present_interval', '', {'what': 'one frame per display tick', 'now': 'game', 'goal': 'game', 'purpose': 'frame rate', 'why': 'right only for games whose logic does not count frames'}),
     ('fps_hold', '', {'what': 'no frame held past the cap', 'now': 'game', 'goal': 'game', 'purpose': 'frame rate', 'why': "the game's pacing"}),
     ('fps_target', '', {'what': 'frame rate target', 'now': 'game', 'goal': 'game', 'purpose': 'frame rate', 'why': 'a choice per game'}),
@@ -191,7 +190,7 @@ def shader_rules():   # 64-hex literals in the C# tools
 
 
 def switches(gs):
-    src = inspect.getsource(game.header) + '\n' + inspect.getsource(game.header_one)   # the keys the host's header takes
+    src = inspect.getsource(game.header_one)   # the keys the host's header takes
     defaults = {}
     for k, d in re.findall(r'g\.(?:get|words)\(\s*[\'"](\w+)[\'"]\s*,\s*[\'"]([^\'"]*)[\'"]\s*\)', src): defaults.setdefault(k, d)
     out = {}

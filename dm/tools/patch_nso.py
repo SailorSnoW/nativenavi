@@ -7,7 +7,7 @@ from itertools import combinations
 import capstone
 if capstone.cs_version()[0] != 5:   # Capstone 6 renamed CS_ARCH_ARM64 / ARM64_OP_*: rewriter.md#capstone-api-version
     sys.exit(f'[RED] Capstone {capstone.__version__} is unsupported; the rewriter requires Capstone 5.x. Run: {shlex.join([sys.executable, "-m", "pip", "install", "capstone>=5,<6"])}')
-from capstone import *
+from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM, CsError
 from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG
 import nso, nso_asm, nso_syms
 from nso_asm import *
@@ -157,7 +157,6 @@ for off, ob, nb, why in cuts:
     assert len(ob) == len(nb) and IMG[off:off + len(ob)] == ob, f'cut original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
     IMG[off:off + len(nb)] = nb
 # Fixed indices; the loader writes "actual key number × 8" into the key page.
-KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
 KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); md.detail = True
@@ -1290,7 +1289,8 @@ def spin_ins(a):
     if a not in spin_dec: spin_dec[a] = next(md.disasm(bytes(IMG[a:a + 4]), a), None)
     return spin_dec[a]
 def spin_norm(n):
-    n = {'fp': 'x29', 'lr': 'x30', 'wsp': 'sp'}.get(n, n)
+    if n is None: return None   # Capstone names no register for an invalid ID
+    n = {'fp': 'x29', 'lr': 'x30', 'wsp': 'sp'}.get(n) or n
     if n in ('wzr', 'xzr'): return None
     m = re.fullmatch(r'[wx](\d+)', n)
     if m: return 'x' + m.group(1)

@@ -53,7 +53,9 @@ class Letters:
     def __init__(self, path):
         self.f = TTFont(path, fontNumber=0)
         self.gs = self.f.getGlyphSet()
-        self.cmap = self.f.getBestCmap()
+        cmap = self.f.getBestCmap()
+        if cmap is None: raise ValueError(f'{path}: no Unicode character map')
+        self.cmap = cmap
     def knock(self, pen, text, cx, cy, h):
         names = [self.cmap[ord(ch)] for ch in text]
         x = 0

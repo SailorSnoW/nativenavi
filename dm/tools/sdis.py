@@ -6,7 +6,7 @@
 #        sdis.py <image> --find <substring>     defined symbols
 #        sdis.py <image> --callers <symbol>     its direct calls
 import struct, sys, bisect
-from capstone import *
+from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from capstone.arm64 import ARM64_OP_IMM
 
 img = open(sys.argv[1], 'rb').read()
@@ -27,7 +27,7 @@ nsym = (STR - SYM) // 24
 defs = {}
 byaddr = {}
 for i in range(1, nsym):
-    nm, info, oth, shn, val, sz = struct.unpack_from('<IBBHQQ', img, SYM + i * 24)
+    nm, info, _, shn, val, sz = struct.unpack_from('<IBBHQQ', img, SYM + i * 24)
     if shn and val:
         n = cstr(STR + nm)
         defs[n] = (val, sz)

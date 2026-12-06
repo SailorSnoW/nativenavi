@@ -42,8 +42,9 @@ def index():
     for p in ref_files():
         e = entries(p)
         if not e: continue
-        title = re.match(r'# (.*)', p.read_text()).group(1)
-        lines += [f'## {title}', ''] + [f'- {sym} → [{h}](../reference/{p.name}#{a})' for h, a, sym in e] + ['']
+        title = re.match(r'# (.*)', p.read_text())
+        if not title: sys.exit(f'{p.relative_to(REPO)}: its first line is not a "# " title')
+        lines += [f'## {title.group(1)}', ''] + [f'- {sym} → [{h}](../reference/{p.name}#{a})' for h, a, sym in e] + ['']
     return '\n'.join(lines).rstrip() + '\n'
 
 if __name__ == '__main__':

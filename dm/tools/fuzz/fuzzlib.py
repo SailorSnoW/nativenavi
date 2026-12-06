@@ -137,7 +137,7 @@ def matches(sig, pattern):
     return fnmatch.fnmatchcase(sig, pattern)
 
 
-def _alarm(signum, frame): raise Timeout(f'one input ran longer than {TIMEOUT} s')
+def _alarm(_signum, _frame): raise Timeout(f'one input ran longer than {TIMEOUT} s')
 
 
 def run(check, data, skip=(), alarm=False):

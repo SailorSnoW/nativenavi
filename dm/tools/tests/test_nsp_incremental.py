@@ -17,7 +17,7 @@ import game, nacp
 spec = importlib.util.spec_from_file_location('build_app', REPO / 'scripts/build_app.py')
 assert spec and spec.loader
 nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
-nsp.nacp = nacp   # main sets it
+vars(nsp)['nacp'] = nacp   # main imports it as a global
 
 TID = 0x0100AAAA00000000
 BID, BID2 = 'ab' * 16, 'cd' * 16

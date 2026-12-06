@@ -508,10 +508,6 @@ def refl_losses_obj(j):
     return {**({'deleted': dict(deleted)} if deleted else {}), **({'lost': dict(lost)} if lost else {})}
 
 
-def refl_losses(p):
-    return refl_losses_obj(refl_load(p))
-
-
 def nvn_manifest(lib, jobs):
     files = collections.defaultdict(list)
     for n in rfs.os.listdir(lib):

@@ -46,7 +46,6 @@ CASES = [
                                     ('DrawElementsBaseVertex', (4, 1, 300, IB, 7))]),
 ]
 BASE, STUBS, OBJ, CMD, CTL, ARG, STK, RET = 0x80000000, 0x16000000, 0x10000000, 0x11000000, 0x12000000, 0x13000000, 0x14000000, 0x15000000
-IDENT = set(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_')
 
 
 def dyn_tags(d):

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import struct
 import sys
-from typing import Callable, cast
+from typing import Any
 import unittest
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
@@ -14,7 +14,7 @@ sys.path.insert(0, str(TOOLS))
 from nso_asm import ADDI, BR, LDP, LDP_POST, LDRX, NOP, STP, STP_PRE, STUR, STRX
 
 tree = ast.parse((TOOLS / 'patch_nso.py').read_text())
-scope = {'re': re}
+scope: dict[str, Any] = {'re': re}
 exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
     and n.name in ('tail_call', 'tail_call_at_end', 'tail_call_padded')], type_ignores=[]), str(TOOLS / 'patch_nso.py'), 'exec'), scope)
 
@@ -125,7 +125,7 @@ class TailCall(unittest.TestCase):
                     self.assertFalse(self.check([LDP(18, 17, 0, 16), word, BR(18), padding], 2))
             ins = decode([LDP(18, 17, 0, 16), ADDI(0, 0, 8), BR(18), padding])
             del ins[1]
-            self.assertFalse(cast(Callable[[list, int], bool], scope['tail_call'])(ins, 1))
+            self.assertFalse(scope['tail_call'](ins, 1))
         self.assertFalse(self.check([LDP(18, 17, 0, 16), BR(18), 1], 1))
         self.assertFalse(self.check([LDP(18, 17, 0, 16), BR(18), 0x94000400], 1))
 

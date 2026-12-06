@@ -136,7 +136,7 @@ def address_only(insts, text, skip):
             live = False
             for reg in w:
                 for j in range(i + 1, n_all):
-                    tj, mnj, gj, wj, rj = info[j]
+                    _, mnj, gj, wj, rj = info[j]
                     if j not in dead and reg in rj:
                         live = True
                         break
