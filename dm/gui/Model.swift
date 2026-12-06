@@ -322,7 +322,7 @@ private struct BuildEvent: Decodable {
         let env = Toolchain.environment(xcode)
         screen = .working
         steps = []; lines = []; failure = nil; lastRed = nil; outApp = nil; stderrTail = Tail()
-        gameName = nil; gameIcon = nil; activity = nil; started = .now
+        gameName = nil; gameVersion = nil; gameIcon = nil; activity = nil; started = .now
         Notify.ask()
         let busy = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .suddenTerminationDisabled], reason: "Building the game")
         job = Task {
