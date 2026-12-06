@@ -16,6 +16,7 @@ pub struct Image {
     changed: *const [u32; 2],
     nchanged: usize,
     changed_ok: c_int,
+    k18_off: u32,
 }
 const _: () = assert!(size_of::<Image>() == 56); // mods_rs.h asserts the same
 
@@ -53,17 +54,29 @@ unsafe fn kept<'a>(data: *const u8, len: usize, fill: c_int) -> Patch<'a> {
 }
 
 /// # Safety
-/// im valid, its base..base+len and changed..changed+nchanged readable; the record's bytes readable as `kept` reads them; at and fin valid
+/// im valid, its base..base+len and changed..changed+nchanged readable; the record's bytes readable as `kept` reads them; tramp_off valid or null; at and fin valid
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dm_mods_refusal(im: *const Image, off: u64, data: *const u8, len: u64, fill: c_int, at: *mut u64, fin: *mut c_int) -> *const c_char {
+pub unsafe extern "C" fn dm_mods_refusal(
+    im: *const Image,
+    off: u64,
+    data: *const u8,
+    len: u64,
+    fill: c_int,
+    tramp_off: *mut u64,
+    tramp_end: u64,
+    at: *mut u64,
+    fin: *mut c_int,
+) -> *const c_char {
     // SAFETY: the caller's locals
     let (Some(im), Some(at), Some(fin)) = (unsafe { im.as_ref() }, unsafe { at.as_mut() }, unsafe { fin.as_mut() }) else { return ptr::null() };
     let (Ok(image_len), Ok(len)) = (usize::try_from(im.len), usize::try_from(len)) else { return mods::Refusal::Outside.text().as_ptr() };
     // SAFETY: the image is mapped up to its key page and only the loader thread, which is here, writes it before it is sealed; the changed list and
     // the record's bytes are hle_mods.c's heap blocks
     let (bytes, changed, data) = unsafe { (input(im.base, image_len), input(im.changed, im.nchanged), kept(data, len, fill)) };
-    let image = mods::Image { bytes, text_end: im.text_end, ro_off: im.ro_off, changed, changed_ok: im.changed_ok != 0 };
-    match image.refusal(off, data) {
+    // SAFETY: tramp_off is either null or a live local owned by the caller
+    let tramp = unsafe { tramp_off.as_mut() }.map(|cur| (cur, tramp_end));
+    let image = mods::Image { bytes, text_end: im.text_end, ro_off: im.ro_off, changed, changed_ok: im.changed_ok != 0, k18_off: im.k18_off };
+    match image.refusal_with_tramp(off, data, tramp) {
         Some((why, where_)) => {
             (*at, *fin) = (where_, c_int::from(why.is_final()));
             why.text().as_ptr()
@@ -80,6 +93,28 @@ pub unsafe extern "C" fn dm_mods_apply(base: *mut u8, image_len: u64, off: u64, 
     // SAFETY: as dm_mods_refusal: the image before the loader seals it, and a heap block of hle_mods.c
     let (image, data) = unsafe { (output(base, image_len), kept(data, len, fill)) };
     c_int::from(mods::apply(image, off, data))
+}
+
+/// # Safety
+/// base..base+size writable and touched by nothing else during the call; tramp_off valid
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dm_mods_rewrite_x18(
+    base: *mut u8,
+    size: u64,
+    code_end: u64,
+    off: u64,
+    len: u64,
+    k18_off: u32,
+    tramp_off: *mut u64,
+    tramp_end: u64,
+) -> c_int {
+    let Ok(size) = usize::try_from(size) else { return -1 };
+    // SAFETY: the loader's writable module image and the caller's cursor
+    let (image, Some(tramp_off)) = (unsafe { output(base, size) }, unsafe { tramp_off.as_mut() }) else { return -1 };
+    match mods::rewrite_x18(image, code_end, off, len, k18_off, tramp_off, tramp_end) {
+        Some(n) => c_int::try_from(n).unwrap_or(-1),
+        None => -1,
+    }
 }
 
 /// # Safety
@@ -127,10 +162,11 @@ mod tests {
             changed: changed.as_ptr(),
             nchanged: changed.len(),
             changed_ok: 1,
+            k18_off: 0,
         };
         let (mut at, mut fin) = (7, 7);
         // SAFETY: im describes live slices; data is one; at and fin are locals
-        let why = unsafe { dm_mods_refusal(&im, off, data.as_ptr(), len, fill, &mut at, &mut fin) };
+        let why = unsafe { dm_mods_refusal(&im, off, data.as_ptr(), len, fill, ptr::null_mut(), 0, &mut at, &mut fin) };
         if why.is_null() {
             assert_eq!((at, fin), (7, 7), "a patch that passes leaves the outputs alone");
             return None;
@@ -174,7 +210,22 @@ mod tests {
         }
         assert!(bytes[..0x7C] == [0xE0, 0x03, 0x01, 0xAA].repeat(0x1F) && bytes[0x7C..] == nop);
         // SAFETY: null pointers only
-        assert!(unsafe { dm_mods_refusal(ptr::null(), 0x100, ptr::null(), 0, 0, ptr::null_mut(), ptr::null_mut()) }.is_null());
+        assert!(unsafe { dm_mods_refusal(ptr::null(), 0x100, ptr::null(), 0, 0, ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut()) }.is_null());
+        // x18 trampoline through FFI
+        let mut full = vec![0u8; 0x200];
+        let stp = 0xA908_7BF2u32.to_le_bytes();
+        let im = Image { base: full.as_ptr(), len: 0x80, text_end: 0x40, ro_off: 0x80, changed: ptr::null(), nchanged: 0, changed_ok: 1, k18_off: 265 * 8 };
+        let (mut tramp, mut at, mut fin) = (0x100u64, 0u64, 0);
+        // SAFETY: im, stp, tramp, at, fin and full are live locals
+        unsafe {
+            assert!(dm_mods_refusal(&im, 0x140, stp.as_ptr(), 4, 0, &mut tramp, 0x200, &mut at, &mut fin).is_null());
+            assert_eq!(tramp, 0x100 + mods::X18_TRAMP_BYTES);
+            assert_eq!(dm_mods_apply(full.as_mut_ptr(), 0x80, 0x140, stp.as_ptr(), 4, 0), 1);
+            tramp = 0x100;
+            assert_eq!(dm_mods_rewrite_x18(full.as_mut_ptr(), full.len() as u64, 0x80, 0x140, 4, 265 * 8, &mut tramp, 0x200), 1);
+            assert_eq!(tramp, 0x100 + mods::X18_TRAMP_BYTES);
+            assert_eq!(dm_mods_rewrite_x18(full.as_mut_ptr(), full.len() as u64, 0x80, 0x140, 4, 265 * 8, ptr::null_mut(), 0x200), -1);
+        }
         // a run-length record: its one byte, len times
         assert_eq!(refusal_of(&bytes, &[], 0x110, &[0xF2], 1, 1), Some((c"uses x18, which Apple's kernel owns", 0x10, 0)));
         assert_eq!(refusal_of(&bytes, &[], 0x150, &[0x00], 0x30, 1), None);

@@ -22,6 +22,7 @@ static uint8_t *test_section(const struct mach_header_64 *mh, const char *seg, c
 #define getsectiondata test_section
 #include "../hle.c"
 #include "../loader.c"
+int dm_mods_has_for_build(const char *build_id) { (void)build_id; return 0; }
 void dm_mods_patch_module(module_t *m, const char *dir) { (void)m; (void)dir; }
 #undef getsectiondata
 

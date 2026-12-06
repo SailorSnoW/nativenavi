@@ -3,7 +3,14 @@
 // and the instruction check's own cases are in rust/src/mods.rs.
 #include "../hle_mods.c"
 #include "t_files.h"
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#include <sys/mman.h>
 #include <unistd.h>
+
+static pthread_key_t g_test_k18;
+static int g_clobber_ran;
+static void clobber_k18(void) { g_clobber_ran++; pthread_setspecific(g_test_k18, (void *)0xDEADull); }
 
 static char live_overlay[4096];
 void dm_fs_overlay_set(const char *list) { strlcpy(live_overlay, list, sizeof live_overlay); }
@@ -179,6 +186,58 @@ int main(void) {
     size_t on; char *text = (char *)read_file(p, &on);
     CHECK(text && strstr(text, "\n# Tunics/Pink\nTunics/Green\n") && strstr(text, "\n# Pack/Red\n"), "order.txt is rewritten with the choice");
     free(text);
+
+    // Load-time x18 save/restore trampolines (e.g. sloperinaGZ 0.0.18's trail_stub): execute the rewritten stub on Apple silicon
+    // and verify it saves/restores the K18 thread slot without executing raw x18 instructions.
+#ifdef __aarch64__
+    {
+        CHECK(!pthread_key_create(&g_test_k18, NULL), "create test K18 pthread key");
+        uint32_t stub[] = {
+            0xD10243FFu,   // sub sp, sp, #0x90
+            0xA9087BF2u,   // stp x18, x30, [sp, #0x80]
+            0xD63F0000u,   // blr x0
+            0xA9487BF2u,   // ldp x18, x30, [sp, #0x80]
+            0xF94043E0u,   // ldr x0, [sp, #0x80]
+            0x910243FFu,   // add sp, sp, #0x90
+            0xD65F03C0u,   // ret
+        };
+        uint8_t ips_tramp[5 + 4 + 2 + sizeof stub + 4];
+        memcpy(ips_tramp, "IPS32", 5);
+        uint32_t rec_off = 0x100 + 0x4100;   // code cave at 0x4100
+        ips_tramp[5] = (uint8_t)(rec_off >> 24); ips_tramp[6] = (uint8_t)(rec_off >> 16);
+        ips_tramp[7] = (uint8_t)(rec_off >> 8);  ips_tramp[8] = (uint8_t)rec_off;
+        ips_tramp[9] = 0; ips_tramp[10] = (uint8_t)sizeof stub;
+        memcpy(ips_tramp + 11, stub, sizeof stub);
+        memcpy(ips_tramp + 11 + sizeof stub, "EEOF", 4);
+        #define BUILD_TRAMP "abcdef0123456789abcdef0123456789"
+        snprintf(p, sizeof p, "%s/tramp/" BUILD_TRAMP ".ips", base); put(p, ips_tramp, sizeof ips_tramp);
+        snprintf(p, sizeof p, "%s/tramp", base); dm_mods_add_builtin("tramp", p);
+        CHECK(dm_mods_has_for_build(BUILD_TRAMP), "dm_mods_has_for_build sees the built-in patch");
+        uint8_t *img = mmap(NULL, 0xC000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        CHECK(img != MAP_FAILED, "mmap trampoline test image");
+        module_t mt = {0};
+        strcpy(mt.name, "main"); strcpy(mt.build_id, BUILD_TRAMP);
+        mt.base = img; mt.size = 0xC000; mt.text_end = 0x4000; mt.ro_off = 0x5000; mt.key_page_off = 0x8000;
+        mt.mod_tramp_off = 0x8000; mt.mod_tramp_end = 0xC000;
+        mt.k18_off = (uint32_t)(g_test_k18 * 8);
+        snprintf(p, sizeof p, "%s/dm3", base);
+        dm_mods_patch_module(&mt, p);
+        CHECK(mt.mod_tramp_off == 0x8000 + 2 * 28, "two x18 trampolines emitted (stp + ldp)");
+        CHECK((word_at(&mt, 0x4104) & 0xFC000000u) == 0x14000000u && (word_at(&mt, 0x410C) & 0xFC000000u) == 0x14000000u, "stp and ldp replaced by branches");
+        CHECK(!mprotect(img, 0xC000, PROT_READ | PROT_EXEC), "mprotect trampoline test image RX");
+        sys_icache_invalidate(img, 0xC000);
+        void *want_k18 = (void *)0x1122334455667788ull;
+        pthread_setspecific(g_test_k18, want_k18);
+        g_clobber_ran = 0;
+        uint64_t (*fn)(void (*)(void)) = (uint64_t (*)(void (*)(void)))(img + 0x4100);
+        uint64_t saved_slot = fn(clobber_k18);
+        CHECK(g_clobber_ran == 1, "trampolined stub called its callee");
+        CHECK(saved_slot == (uint64_t)(uintptr_t)want_k18, "stp x18 trampoline saved the K18 thread slot onto the stack");
+        CHECK(pthread_getspecific(g_test_k18) == want_k18, "ldp x18 trampoline restored K18 after the callee clobbered it");
+        munmap(img, 0xC000);
+        pthread_key_delete(g_test_k18);
+    }
+#endif
 
     if (t_rmtree(base)) fails++;
     printf(fails ? "t_mods: %d FAILED\n" : "t_mods: ok\n", fails);

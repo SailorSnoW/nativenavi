@@ -73,6 +73,8 @@ typedef struct {
     int64_t patch_off;         // relative to base; negative = before it (patch_nso.py FAR), then not in size
     uint64_t image_size, file_image_len, patch_len;   // only when patch_off < 0
     uint64_t back_off, back_len;   // a second patch area after the image (patch_nso.py TWO), inside size; 0 = none
+    uint64_t mod_tramp_off, mod_tramp_end;   // free tail of the executable patch area for load-time mod x18 trampolines; 0 = none
+    uint32_t k18_off;              // byte offset of K18 from tpidrro_el0 (g_key18 * 8), written by install_key_page; 0 = none
     char build_id[33];         // first 16 bytes, hex; may be empty
     unsigned key_idx[4];       // K18, KTLS, KTLR, KGATE
     const Elf64_Dyn *dyn;
@@ -158,6 +160,7 @@ void dm_guest_write_prep_register(void (*fn)(void *addr, size_t len));
 void dm_guest_write_prepare(void *addr, size_t len);
 void dm_guest_heap_range(uint64_t *base, size_t *open_len);   // guest addresses; 0 / 0 when none
 void dm_mods_init(void);              // before load_modules: puts the mods' romfs folders into DM_ROMFS_OVERLAY
+int dm_mods_has_for_build(const char *build_id);   // 1 if any loaded mod or practice set has a patch file for build_id
 void dm_mods_patch_module(module_t *m, const char *dir);   // while the module is mapped and writable
 void dm_mods_add_builtin(const char *name, const char *dir);   // highest priority, not in the Mods menu
 void dm_mods_check_done(void);

@@ -23,6 +23,7 @@ static uint8_t *test_section(const struct mach_header_64 *mh, const char *seg, c
 #undef getsectiondata
 
 static int mods_patched;
+int dm_mods_has_for_build(const char *build_id) { (void)build_id; return 0; }
 void dm_mods_patch_module(module_t *m, const char *dir) { (void)m; (void)dir; mods_patched++; }
 struct dm_flags g_flag;
 uint64_t unimpl_stubs[MAX_STUB];

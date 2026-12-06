@@ -333,6 +333,7 @@ static void install_key_page(module_t *m) {
     memset(page, 0, m->key_page_size);
     for (unsigned i = 0; i < KEY_N; i++) page[m->key_idx[i]] = (uint64_t)key_value(i) * 8;
     for (int k = 0; k < KEY_N; k++) if (!page[m->key_idx[k]]) die("%s: key page entry %d is 0 (host key not created) -- the game would read TSD slot 0", m->name, k);
+    m->k18_off = (uint32_t)page[m->key_idx[KEY_K18]];
     if (mprotect(m->base + m->key_page_off, m->key_page_size, PROT_READ)) die("%s key page mprotect", m->name);
     if (m->fps_state_off) install_fps_state(m);
 }
@@ -507,6 +508,12 @@ static void map_image(module_t *m, const char *dir) {
         return;
     }
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
+    uint64_t tramp0 = (sz + 3) & ~3ull;
+    if (m->patch_off >= 0 && tramp0 >= (uint64_t)m->patch_off) {
+        if (m->size - tramp0 < 0x1000 && dm_mods_has_for_build(m->build_id)) m->size += 0x4000;
+        m->mod_tramp_off = tramp0;
+        m->mod_tramp_end = m->size;
+    }
     m->base = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); dm_mods_patch_module(m, dir);

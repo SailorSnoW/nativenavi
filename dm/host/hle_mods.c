@@ -401,6 +401,12 @@ static void check_file(const module_t *m, const pfile_t *p, const char *status, 
     }
 }
 
+int dm_mods_has_for_build(const char *build_id) {
+    for (int i = 0; i < g_npfiles; i++)
+        if (dm_mods_bid_matches(g_pfiles[i].bid, build_id)) return 1;
+    return 0;
+}
+
 // While the image is writable, before sealing and relocation, as Horizon's loader; a file applies whole or not at all
 void dm_mods_patch_module(module_t *m, const char *dir) {
     changed_t changed = {0}; int read_changed = 0, nbaked = 0;
@@ -426,10 +432,11 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
         free(buf);
         if (!whole) { LOG("[RED] mods: %s: %s is not a whole IPS or IPS32 file: not applied", g_mods[p->mod].name, p->path); continue; }
         if (!read_changed) { changed_read(&changed, m, dir); read_changed = 1; }
-        dm_mods_image im = {m->base, m->key_page_off, m->text_end, m->ro_off, changed.run, (size_t)changed.n, changed.ok};
+        dm_mods_image im = {m->base, m->key_page_off, m->text_end, m->ro_off, changed.run, (size_t)changed.n, changed.ok, m->k18_off};
+        uint64_t tramp_sim = m->mod_tramp_off, *tramp_arg = m->k18_off && m->mod_tramp_off < m->mod_tramp_end ? &tramp_sim : NULL;
         const char *why = NULL; uint64_t at = 0; int refused = 0, final = 0;
         for (int k = 0; k < rs.n; k++) {
-            uint64_t a = 0; int fin = 0; const char *w = dm_mods_refusal(&im, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, (int)rs.r[k].fill, &a, &fin);
+            uint64_t a = 0; int fin = 0; const char *w = dm_mods_refusal(&im, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, (int)rs.r[k].fill, tramp_arg, m->mod_tramp_end, &a, &fin);
             if (w && (!refused++ || (fin && !final))) { why = w; at = a; }
             if (w && fin) final = 1;
         }
@@ -439,11 +446,20 @@ void dm_mods_patch_module(module_t *m, const char *dir) {
                 final ? "" : " It needs the module rewritten with the patch before the game starts (dm/tools/mods_rewrite.py)");
             check_file(m, p, final ? "invalid" : "refused", sha, why, final ? NULL : &rs);
         } else {
+            uint64_t code_end = m->ro_off > m->text_end ? m->ro_off : m->text_end;
+            int need_tramp = tramp_arg && tramp_sim > m->mod_tramp_off, ntramp = 0;
             for (int k = 0; k < rs.n; k++) {
                 if (!dm_mods_apply(m->base, m->key_page_off, rs.r[k].off, rs.data + rs.r[k].at, rs.r[k].len, (int)rs.r[k].fill)) die("mods: a patch that passed its checks lies outside %s", m->name);
+                if (need_tramp) {
+                    int got = dm_mods_rewrite_x18(m->base, m->size, code_end, rs.r[k].off, rs.r[k].len, m->k18_off, &m->mod_tramp_off, m->mod_tramp_end);
+                    if (got < 0) die("mods: x18 trampoline rewrite failed on %s", m->name);
+                    ntramp += got;
+                }
                 note_applied(m, rs.r[k].off - NSO_HEADER, rs.r[k].len, p->mod);
             }
-            LOG("mods: %s: %d patch(es) from %s applied to %s (build %s)", g_mods[p->mod].name, rs.n, strrchr(p->path, '/') + 1, m->name, m->build_id);
+            char extra[48] = "";
+            if (ntramp) snprintf(extra, sizeof extra, " (%d x18 trampoline(s))", ntramp);
+            LOG("mods: %s: %d patch(es) from %s applied to %s (build %s)%s", g_mods[p->mod].name, rs.n, strrchr(p->path, '/') + 1, m->name, m->build_id, extra);
             check_file(m, p, "applied", sha, NULL, &rs);
         }
         recs_free(&rs);

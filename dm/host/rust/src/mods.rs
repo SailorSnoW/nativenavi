@@ -462,6 +462,79 @@ const fn needs_rewriter(w: u32) -> Option<Refusal> {
     }
 }
 
+/// Size in bytes of one load-time x18 trampoline (7 AArch64 words).
+pub(crate) const X18_TRAMP_BYTES: u64 = 28;
+
+fn branch_b(from: u64, to: u64) -> Option<u32> {
+    if !from.is_multiple_of(4) || !to.is_multiple_of(4) {
+        return None;
+    }
+    let delta = i128::from(to) - i128::from(from);
+    if !(-(1i128 << 27)..(1i128 << 27)).contains(&delta) {
+        return None;
+    }
+    Some(0x1400_0000 | (((delta >> 2) as u32) & 0x03FF_FFFF))
+}
+
+/// Rewrites a 64-bit load/store saving or restoring x18 (signed-offset stp/ldp or unsigned-offset str/ldr, rn != 18)
+/// into a 7-word trampoline at `tramp` backed by the thread's K18 slot (`tpidrro_el0 + k18_off`).
+fn x18_trampoline(w: u32, at: u64, tramp: u64, tramp_end: u64, k18_off: u32) -> Option<(u32, [u32; 7])> {
+    if k18_off == 0 || !k18_off.is_multiple_of(8) || k18_off / 8 >= 4096 {
+        return None;
+    }
+    if !tramp.is_multiple_of(4) || tramp_end.checked_sub(tramp).is_none_or(|avail| avail < X18_TRAMP_BYTES) {
+        return None;
+    }
+    let (rt, rn) = (w & 31, (w >> 5) & 31);
+    if rn == 18 {
+        return None;
+    }
+    let (is_load, pair, rt2) = match w & 0xFFC0_0000 {
+        0xA900_0000 | 0xA940_0000 => {
+            let is_load = (w & 0x0040_0000) != 0;
+            let rt2 = (w >> 10) & 31;
+            let imm7 = ((w >> 15) & 0x7F) as i32;
+            let imm7 = if imm7 >= 64 { imm7 - 128 } else { imm7 };
+            // Negative [sp, #imm] would overlap the red-zone scratch save at [sp, #-16]; ldp x18, x18 is UNPREDICTABLE.
+            if (rt != 18 && rt2 != 18) || (is_load && rt == 18 && rt2 == 18) || (rn == 31 && imm7 < 0) {
+                return None;
+            }
+            (is_load, true, rt2)
+        }
+        0xF900_0000 | 0xF940_0000 => {
+            if rt != 18 {
+                return None;
+            }
+            ((w & 0x0040_0000) != 0, false, 31)
+        }
+        _ => return None,
+    };
+    let mut free = (0u32..16).filter(|&r| r != rn && r != rt && (!pair || r != rt2));
+    let (s, t) = (free.next()?, free.next()?);
+    let mut sub = w;
+    if rt == 18 {
+        sub = (sub & !31) | s;
+    }
+    if pair && rt2 == 18 {
+        sub = (sub & !(31 << 10)) | (s << 10);
+    }
+    let b_to = branch_b(at, tramp)?;
+    let b_back = branch_b(tramp.checked_add(24)?, at.checked_add(4)?)?;
+    let stp_save = 0xA900_0000 | (0x7E << 15) | (t << 10) | (31 << 5) | s; // stp xS, xT, [sp, #-16]
+    let mrs_tlr = 0xD53B_D060 | t; // mrs xT, tpidrro_el0
+    let and_align = 0x927D_F000 | (t << 5) | t; // and xT, xT, #~7
+    let k18_imm12 = k18_off / 8;
+    let ldr_k18 = 0xF940_0000 | (k18_imm12 << 10) | (t << 5) | s;
+    let str_k18 = 0xF900_0000 | (k18_imm12 << 10) | (t << 5) | s;
+    let ldp_rest = 0xA940_0000 | (0x7E << 15) | (t << 10) | (31 << 5) | s; // ldp xS, xT, [sp, #-16]
+    let code = if is_load {
+        [stp_save, mrs_tlr, and_align, sub, str_k18, ldp_rest, b_back]
+    } else {
+        [stp_save, mrs_tlr, and_align, ldr_k18, sub, ldp_rest, b_back]
+    };
+    Some((b_to, code))
+}
+
 /// A module's image up to its key page, as the rewriter wrote it
 pub(crate) struct Image<'a> {
     pub(crate) bytes: &'a [u8],
@@ -471,6 +544,8 @@ pub(crate) struct Image<'a> {
     pub(crate) changed: &'a [[u32; 2]],
     /// The list is of the module's build
     pub(crate) changed_ok: bool,
+    /// Byte offset of the K18 thread slot from tpidrro_el0 (0 = no load-time x18 trampolines)
+    pub(crate) k18_off: u32,
 }
 
 impl Image<'_> {
@@ -489,7 +564,13 @@ impl Image<'_> {
     }
 
     /// The reason a patch of `data` at the file's offset `rec_off` is refused, and the image offset it is about
+    #[cfg(test)]
     pub(crate) fn refusal<'p>(&self, rec_off: u64, data: impl Into<Patch<'p>>) -> Option<(Refusal, u64)> {
+        self.refusal_with_tramp(rec_off, data, None)
+    }
+
+    /// Like `refusal`, advancing `tramp` for each x18 load/store that can move into the module's trampoline tail
+    pub(crate) fn refusal_with_tramp<'p>(&self, rec_off: u64, data: impl Into<Patch<'p>>, mut tramp: Option<(&mut u64, u64)>) -> Option<(Refusal, u64)> {
         let data = data.into();
         let Some(off) = rec_off.checked_sub(NSO_HEADER) else {
             return Some((Refusal::Header, rec_off));
@@ -524,10 +605,18 @@ impl Image<'_> {
                     *byte = patched;
                 }
             }
+            let word = u32::from_le_bytes(now);
             if now != was
-                && let Some(why) = needs_rewriter(u32::from_le_bytes(now))
+                && let Some(why) = needs_rewriter(word)
             {
-                return Some((why, at));
+                if why == Refusal::X18
+                    && let Some((cur, end_)) = tramp.as_mut()
+                    && x18_trampoline(word, at, **cur, *end_, self.k18_off).is_some()
+                {
+                    **cur += X18_TRAMP_BYTES;
+                } else {
+                    return Some((why, at));
+                }
             }
             at += 4;
         }
@@ -545,6 +634,35 @@ pub(crate) fn apply<'p>(image: &mut [u8], rec_off: u64, data: impl Into<Patch<'p
             Patch::Fill(byte, _) => slot.fill(byte),
         })
         .is_some()
+}
+
+/// Rewrites every rewritable x18 load/store word touched by a record in `[0, code_end)` to branch into `tramp_off..tramp_end`.
+pub(crate) fn rewrite_x18(image: &mut [u8], code_end: u64, rec_off: u64, rec_len: u64, k18_off: u32, tramp_off: &mut u64, tramp_end: u64) -> Option<usize> {
+    let off = rec_off.checked_sub(NSO_HEADER)?;
+    let end = off.checked_add(rec_len)?;
+    if off >= code_end {
+        return Some(0);
+    }
+    let mut at = off - off % 4;
+    let limit = end.min(code_end);
+    let mut count = 0usize;
+    while at < limit {
+        let a = usize::try_from(at).ok()?;
+        let word = u32::from_le_bytes(*image.get(a..)?.first_chunk::<4>()?);
+        if needs_rewriter(word) == Some(Refusal::X18) {
+            let (b_to, code) = x18_trampoline(word, at, *tramp_off, tramp_end, k18_off)?;
+            let t = usize::try_from(*tramp_off).ok()?;
+            let dst = image.get_mut(t..)?.get_mut(..X18_TRAMP_BYTES as usize)?;
+            for (chunk, insn) in dst.chunks_exact_mut(4).zip(code) {
+                chunk.copy_from_slice(&insn.to_le_bytes());
+            }
+            image.get_mut(a..a + 4)?.copy_from_slice(&b_to.to_le_bytes());
+            *tramp_off += X18_TRAMP_BYTES;
+            count += 1;
+        }
+        at += 4;
+    }
+    Some(count)
 }
 
 /// A patch file names its build with the trailing zeros cut or all 32 bytes; the loader keeps 16
@@ -674,7 +792,7 @@ mod tests {
         assert!(recs.iter().enumerate().all(|(k, r)| *r == RecOut { off: 0x100 + k as u64, len: 0xFFFF, at: k as u64, fill: 1 }) && data == [0xAB; 1000]);
         // a run checks and writes as the bytes it stands for
         let mut bytes = MOV.repeat(0x20);
-        let img = Image { bytes: &MOV.repeat(0x20), text_end: 0x80, ro_off: 0x80, changed: &[], changed_ok: true };
+        let img = Image { bytes: &MOV.repeat(0x20), text_end: 0x80, ro_off: 0x80, changed: &[], changed_ok: true, k18_off: 0 };
         assert_eq!(img.refusal(0x100, Patch::Fill(0, 0x80)), None);
         assert_eq!(img.refusal(0x101, Patch::Fill(0, 0x80)), Some((Refusal::Outside, 1)));
         assert_eq!(img.refusal(0x104, Patch::Fill(0x12, 1)), Some((Refusal::X18, 4))); // e0 03 01 aa becomes 12 03 01 aa: orr x18, x24, x1
@@ -836,7 +954,7 @@ mod tests {
     }
 
     fn image(bytes: &[u8]) -> Image<'_> {
-        Image { bytes, text_end: 0x40, ro_off: 0, changed: &[[0x20, 8]], changed_ok: true }
+        Image { bytes, text_end: 0x40, ro_off: 0, changed: &[[0x20, 8]], changed_ok: true, k18_off: 0 }
     }
 
     #[test]
@@ -876,7 +994,7 @@ mod tests {
     fn a_word_the_patch_leaves_as_it_was_passes() {
         let mut bytes = MOV.repeat(4);
         bytes[4..8].copy_from_slice(&X18);
-        let img = Image { bytes: &bytes, text_end: 16, ro_off: 0, changed: &[], changed_ok: true };
+        let img = Image { bytes: &bytes, text_end: 16, ro_off: 0, changed: &[], changed_ok: true, k18_off: 0 };
         assert_eq!(img.refusal(0x104, &X18), None); // the same x18 word that is there
         assert_eq!(img.refusal(0x102, &[0x01, 0xAA, 0xF2, 0x03]), None); // across two words, changing neither
         assert_eq!(img.refusal(0x106, &[0x00]), None); // the byte already there
@@ -886,7 +1004,7 @@ mod tests {
     #[test]
     fn an_image_that_ends_inside_a_word() {
         let bytes = [MOV.as_slice(), &[0xE0, 0x03]].concat();
-        let img = Image { bytes: &bytes, text_end: 8, ro_off: 0, changed: &[], changed_ok: true };
+        let img = Image { bytes: &bytes, text_end: 8, ro_off: 0, changed: &[], changed_ok: true, k18_off: 0 };
         assert_eq!(img.refusal(0x104, &[0xFF]), Some((Refusal::Outside, 4)));
         assert_eq!(img.refusal(0x100, &NOP), None);
     }
@@ -894,7 +1012,7 @@ mod tests {
     #[test]
     fn changed_runs() {
         let runs: Vec<[u32; 2]> = (0..10).map(|k| [k * 0x100 + 0x80, 8]).collect();
-        let img = Image { bytes: &[], text_end: 0, ro_off: 0, changed: &runs, changed_ok: true };
+        let img = Image { bytes: &[], text_end: 0, ro_off: 0, changed: &runs, changed_ok: true, k18_off: 0 };
         for k in 0..10u64 {
             let at = k * 0x100 + 0x80;
             assert!(img.changed_hit(at, 1) && img.changed_hit(at + 7, 1) && img.changed_hit(at - 1, 2));
@@ -928,5 +1046,70 @@ mod tests {
         assert!(!bid_matches(b"1123456789abcdef0123456789abcdef", build));
         assert!(bid_matches(b"00000000", &[b'0'; 32]) && !bid_matches(b"0000000", &[b'0'; 32]));
         assert!(!bid_matches(b"00000000", &[b'0'; 31]) && !bid_matches(b"00000000", &[b'0'; 33]));
+    }
+
+    #[test]
+    fn x18_save_restore_trampolines() {
+        let stp_x18_x30 = 0xA908_7BF2u32; // stp x18, x30, [sp, #0x80]
+        let ldp_x18_x30 = 0xA948_7BF2u32; // ldp x18, x30, [sp, #0x80]
+        let stp_x30_x18 = 0xA908_4BFEu32; // stp x30, x18, [sp, #0x80]
+        let ldp_x30_x18 = 0xA948_4BFEu32; // ldp x30, x18, [sp, #0x80]
+        let str_x18 = 0xF900_0BF2u32; // str x18, [sp, #0x10]
+        let ldr_x18 = 0xF940_0BF2u32; // ldr x18, [sp, #0x10]
+        let k18 = 265 * 8;
+        // Accepted forms encode exact branch + 7-word trampoline with free scratch registers
+        let (b_to, code) = x18_trampoline(stp_x18_x30, 0x40, 0x100, 0x200, k18).unwrap();
+        assert_eq!(b_to, 0x1400_0030); // b +0xc0 (0x40 -> 0x100)
+        assert_eq!(
+            code,
+            [
+                0xA93F_07E0, // stp x0, x1, [sp, #-16]
+                0xD53B_D061, // mrs x1, tpidrro_el0
+                0x927D_F021, // and x1, x1, #~7
+                0xF944_2420, // ldr x0, [x1, #2120]
+                0xA908_7BE0, // stp x0, x30, [sp, #0x80]
+                0xA97F_07E0, // ldp x0, x1, [sp, #-16]
+                0x17FF_FFCB, // b -0xd4 (0x118 -> 0x44)
+            ]
+        );
+        let (_, ldp_code) = x18_trampoline(ldp_x18_x30, 0x44, 0x11C, 0x200, k18).unwrap();
+        assert_eq!(ldp_code[3], 0xA948_7BE0); // ldp x0, x30, [sp, #0x80]
+        assert_eq!(ldp_code[4], 0xF904_2420); // str x0, [x1, #2120]
+        // Other register positions and single load/store
+        for w in [stp_x30_x18, ldp_x30_x18, str_x18, ldr_x18, 0xA900_4812] {
+            assert!(x18_trampoline(w, 0x40, 0x100, 0x200, k18).is_some(), "{w:#x}");
+        }
+        // Scratch registers avoid rn and the paired register (ldp x18, x0, [x1, #0x10] -> S=2, T=3)
+        let (_, avoid) = x18_trampoline(0xA941_0032, 0x40, 0x100, 0x200, k18).unwrap();
+        assert_eq!(avoid[0] & 31, 2);
+        assert_eq!((avoid[0] >> 10) & 31, 3);
+        assert_eq!(avoid[3], 0xA941_0022); // ldp x2, x0, [x1, #0x10]
+        // Refused forms: mov x18, rn==18, negative [sp], ldp x18 x18, pre/post index, bad k18, short space, out of branch reach
+        for w in [0xAA00_03F2, 0xA900_7E50, 0xA93F_7BF2, 0xA940_4812, 0xA9BF_7BF2, 0xF900_0240] {
+            assert!(x18_trampoline(w, 0x40, 0x100, 0x200, k18).is_none(), "{w:#x}");
+        }
+        assert!(x18_trampoline(stp_x18_x30, 0x40, 0x100, 0x200, 0).is_none());
+        assert!(x18_trampoline(stp_x18_x30, 0x40, 0x100, 0x200, 4096 * 8).is_none());
+        assert!(x18_trampoline(stp_x18_x30, 0x40, 0x100, 0x11B, k18).is_none());
+        assert!(x18_trampoline(stp_x18_x30, 0x40, 0x0800_0040, 0x0800_0100, k18).is_none());
+
+        // End-to-end check + apply + rewrite_x18 on a code cave stub
+        let mut full = vec![0u8; 0x200];
+        let stub = [stp_x18_x30.to_le_bytes(), NOP, ldp_x18_x30.to_le_bytes()].concat();
+        let img = Image { bytes: &full[..0x80], text_end: 0x40, ro_off: 0x80, changed: &[], changed_ok: true, k18_off: k18 };
+        // Without enough trampoline room for both, the second is refused
+        let mut sim = 0x100u64;
+        assert_eq!(img.refusal_with_tramp(0x140, &stub, Some((&mut sim, 0x120))), Some((Refusal::X18, 0x48)));
+        // With room for both, refusal passes and advances sim by 2 * 28 = 56
+        let mut sim = 0x100u64;
+        assert_eq!(img.refusal_with_tramp(0x140, &stub, Some((&mut sim, 0x200))), None);
+        assert_eq!(sim, 0x100 + 2 * X18_TRAMP_BYTES);
+        assert!(apply(&mut full[..0x80], 0x140, &stub));
+        let mut cur = 0x100u64;
+        assert_eq!(rewrite_x18(&mut full, 0x80, 0x140, stub.len() as u64, k18, &mut cur, 0x200), Some(2));
+        assert_eq!(cur, 0x100 + 2 * X18_TRAMP_BYTES);
+        assert_eq!(u32::from_le_bytes(full[0x40..0x44].try_into().unwrap()), 0x1400_0030);
+        assert_eq!(full[0x44..0x48], NOP);
+        assert_eq!(u32::from_le_bytes(full[0x48..0x4C].try_into().unwrap()), 0x1400_0035); // 0x48 -> 0x11c
     }
 }
