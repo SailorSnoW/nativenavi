@@ -46,7 +46,7 @@ static void clear_tex(const p_clear_tex *c) {
                  (unsigned long)w, (unsigned long)h, c->mask, !!(t.usage & MTLTextureUsageRenderTarget), c->tex->d.format, c->tex->d.flags);
         return;
     }
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     for (int z = 0; z < nz; z++) {
         MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
         MTLRenderPassAttachmentDescriptor *a = depth ? rp.depthAttachment : stencil ? rp.stencilAttachment : rp.colorAttachments[0];
@@ -126,7 +126,7 @@ static void sub_cut(void) {
         g_cut_draw0 = g_stat_draw;
         return;
     }
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     if (ts_on()) ts_boundary();
     if (g_cut_copy) g_copy_cuts++;
     g_cut_copy = 0;
@@ -299,7 +299,7 @@ static void clear_tex_tri(id<MTLTexture> t, unsigned lv, unsigned l0, const p_cl
     id<MTLRenderPipelineState> ps = clr_pso(&k); id<MTLDepthStencilState> ds = clr_dss(0, 0); if (!ps || !ds) return;
     uint32_t v[4];
     for (int i = 0; i < 4; i++) v[i] = c->is_uint && kind ? c->c.u[i] : clr_word(c->is_uint ? (float)c->c.u[i] : c->c.f[i], kind);
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     for (int z = 0, nz = c->r.depth ? c->r.depth : 1; z < nz; z++) {
         MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
         rp.colorAttachments[0].texture = t; rp.colorAttachments[0].level = lv;
@@ -388,7 +388,7 @@ static void b2b_flush(int cut) {
     if (cut) {
         uint64_t gen = g_cbgen;
         if (!g_enc) {
-            if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+            blit_close();
             g_cut_copy = 1; sub_cut();
         }
         if (g_cbgen != gen) g_b2b_cuts++; else g_b2b_nocut++;
@@ -504,7 +504,6 @@ void mtl_exec(const uint8_t *p) {
                     int sl;
                     if (sm_rt_slice(&R.rt, r, &sl) && sl >= g_sm_lo && sl <= g_sm_hi) {
                         R.rt = *r; g_sm_cur = sl; g_sm_ncont++;
-                        void td_note_layer(id<MTLTexture>, uint64_t, NSUInteger, NSUInteger);
                         td_note_layer(tex_mtl_replay(r->color[0]), r->color[0]->serial, r->cview[0].set_levels ? r->cview[0].base_level : 0, (NSUInteger)sl);
                         PD("M %llu slice-merged pass goes on in layer %d", g_stat_pass, sl); break;
                     }

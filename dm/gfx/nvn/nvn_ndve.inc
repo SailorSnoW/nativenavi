@@ -154,7 +154,7 @@ static id<MTLTexture> ndve_tex_id(NvShader *cs, int kind, int reg, int *id_out) 
 }
 static id<MTLTexture> ndve_tex(NvShader *cs, int kind, int reg) { return ndve_tex_id(cs, kind, reg, NULL); }
 static void ndve_encode(id<MTLTexture> rgba, id<MTLTexture> out, uint64_t wgpu) {
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     id<MTL4ComputeCommandEncoder> ce = (id<MTL4ComputeCommandEncoder>)enc_c_begin(NULL);
     [ce setArgumentTable:g_nd.at];
     id<MTL4ArgumentTable> at = g_nd.at;
@@ -198,7 +198,7 @@ static int ndve_resample(NvShader *cs, id<MTLTexture> into) {
     __strong id<MTLBuffer> cb = nil;
     size_t co = arena_alloc(256, &cb);
     memcpy((uint8_t *)cb.contents + co, S.push[1], 96);
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     id<MTL4ComputeCommandEncoder> ce = (id<MTL4ComputeCommandEncoder>)enc_c_begin(NULL);
     id<MTL4ArgumentTable> at = g_nd.at;
     [ce setArgumentTable:at];
@@ -234,7 +234,7 @@ static void ndve_compare(id<MTLTexture> a, id<MTLTexture> b, int slot) {
         memset(g_nd.cnt.contents, 0, 16);
         res_add(g_nd.cnt);
     }
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     id<MTL4ComputeCommandEncoder> ce = (id<MTL4ComputeCommandEncoder>)enc_c_begin(NULL);
     id<MTL4ArgumentTable> at = g_nd.at;
     [ce setArgumentTable:at];

@@ -1217,6 +1217,8 @@ static void top_of(const uint64_t v[64], int *top, int n) {
 }
 // The system kills a process for memory with no notice: only readouts left beforehand show which number kept climbing. Integers only: the frame hook runs on a small guest stack.
 static _Atomic uint64_t g_gptr_bindings, g_gptr_reads, g_gptr_added, g_gptr_bytes;
+static void mtl_vc_stats(unsigned *n, uint64_t *hit, uint64_t *made), mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *copy, uint64_t *copy_bytes);
+static uint64_t mtl_tex_mis_count(void);
 void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
     static unsigned long long last_rss, last_gpu, last_frame, last_wired;
     static int lines;
@@ -1267,8 +1269,6 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
              (unsigned long long)(g_res ? g_res.allocatedSize >> 20 : 0), pl);
     }
     {
-        void mtl_vc_stats(unsigned *, uint64_t *, uint64_t *), mtl_tb2_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
-        uint64_t mtl_tex_mis_count(void);
         unsigned vn;
         uint64_t vh, vm, tb, tm, tf, tc, tcb;
         mtl_vc_stats(&vn, &vh, &vm); mtl_tb2_stats(&tb, &tm, &tf, &tc, &tcb);

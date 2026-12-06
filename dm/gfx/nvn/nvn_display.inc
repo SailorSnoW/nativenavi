@@ -770,7 +770,7 @@ static void present_start(void) {
     pthread_detach(th);
 }
 static _Atomic int g_present_discard;
-void mtl_link_pause(int on);
+static void mtl_link_pause(int on);
 // Presents are dropped while the front end goes to the background and waits for the save; queued frames too, or the game waits for its previous present
 // in nvnWindowAcquireTexture and the save is not written.
 void mtl_present_discard(int on) {
@@ -1124,7 +1124,7 @@ uint64_t mtl_udc_saved_bytes(void) { return g_udc_saved_bytes; }
 int mtl_has_window(void) { return front_metal_layer() != NULL; }
 int mtl_link_active(void) { return link_on(); }
 int mtl_link_stalled(void) { return __atomic_load_n(&g_stall_t0, __ATOMIC_RELAXED) != 0; }
-void mtl_link_pause(int on) { CAMetalDisplayLink *l = g_link; if (l) l.paused = on != 0; }
+static void mtl_link_pause(int on) { CAMetalDisplayLink *l = g_link; if (l) l.paused = on != 0; }
 int mtl_link_wait_tick(int vsyncs, uint64_t timeout_ns) {
     if (!mtl_link_active()) return 0;
     // A frame already a tick behind starts at once, or a frame slightly over a period would wait a whole one more. A frame presented with interval N blocks the game

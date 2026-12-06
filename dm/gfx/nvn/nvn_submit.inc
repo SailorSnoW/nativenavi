@@ -479,6 +479,7 @@ static inline id enc_b_begin(id cb) {
     return e;
 }
 static inline void enc_b_end(id e) { m4_end(e); }
+static void blit_close(void) { if (g_blit) { enc_b_end(g_blit); g_blit = nil; } }
 static inline void enc_b_copy_buffer(id e, id<MTLBuffer> s, NSUInteger so, id<MTLBuffer> d, NSUInteger doff, NSUInteger n) { [e copyFromBuffer:s sourceOffset:so toBuffer:d destinationOffset:doff size:n]; }
 static inline void enc_b_copy_buffer_texture(id e, id<MTLBuffer> s, NSUInteger so, NSUInteger row, NSUInteger img, MTLSize z, id<MTLTexture> d, NSUInteger sl, NSUInteger lv, MTLOrigin o) { [e copyFromBuffer:s sourceOffset:so sourceBytesPerRow:row sourceBytesPerImage:img sourceSize:z toTexture:d destinationSlice:sl destinationLevel:lv destinationOrigin:o]; }
 static inline void enc_b_copy_texture_buffer(id e, id<MTLTexture> s, NSUInteger sl, NSUInteger lv, MTLOrigin o, MTLSize z, id<MTLBuffer> d, NSUInteger doff, NSUInteger row, NSUInteger img) { [e copyFromTexture:s sourceSlice:sl sourceLevel:lv sourceOrigin:o sourceSize:z toBuffer:d destinationOffset:doff destinationBytesPerRow:row destinationBytesPerImage:img]; }
@@ -531,7 +532,7 @@ static void ubd_land(void) {
 static void ubd_land_compute(void) {   // no other encoder may be open then
     if (g_nubd && !g_ubd_landing) {
         ubd_land();
-        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        blit_close();
     }
 }
 static void blit_barrier(void) {

@@ -826,7 +826,7 @@ static void ms_poll(void) {
         s->busy = 0; s->n = 0; s->used = 0; s->full = 0;
     }
 }
-void ms_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
+static void ms_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
     g_ms_na = 0;
     if (!ms_on()) return;
     uint64_t f = atomic_load(&g_cur_frame);
@@ -855,7 +855,7 @@ void ms_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
         g_ms_aser[g_ms_na] = R.rt.color[i] ? R.rt.color[i]->serial : 0; g_ms_na++;
     }
 }
-void ms_after(void) {
+static void ms_after(void) {
     if (!g_ms_na) return;
     int na = g_ms_na; g_ms_na = 0;
     if (g_ms_cur < 0 || g_stat_pass != g_ms_apass) { for (int i = 0; i < na; i++) g_ms_att[i] = nil; return; }
@@ -889,7 +889,7 @@ void ms_after(void) {
         ms_ent *e = &s->e[s->n++];
         e->pass_idx = g_stat_pass - g_ms_first; e->ser = g_ms_aser[i]; e->att = i; e->pdist = pdist; e->fmt = (int)pf; e->w = w; e->h = h; e->off = s->used;
         s->used += need;
-        if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        blit_close();
         id<MTL4ComputeCommandEncoder> ce = (id<MTL4ComputeCommandEncoder>)enc_c_begin(NULL);
         [ce setArgumentTable:at];
         [at setTexture:v.gpuResourceID atIndex:0]; at_addr(at, s->b.gpuAddress + e->off, 0, "magenta scan table slot", 0);

@@ -455,10 +455,10 @@ static void posts(void) {
 }
 int main(int argc, char **argv) { @autoreleasepool {
     if(argc==2 && !strcmp(argv[1],"--cpu")) {
-        alarm(10); setbuf(stdout,NULL); wait_budgets(); posts();
+        alarm(10); setvbuf(stdout, NULL, _IONBF, 0); wait_budgets(); posts();
         printf("CPU completion: %d checks, %d failed\n",checks,failed); return failed!=0;
     }
-    alarm(30); setbuf(stdout,NULL); mtl_init();
+    alarm(30); setvbuf(stdout, NULL, _IONBF, 0); mtl_init();
     NSError *error=nil;
     id<MTLLibrary> lib=[g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "vertex float4 v(uint i [[vertex_id]]) { float2 p[3]={float2(-1,-1),float2(3,-1),float2(-1,3)}; return float4(p[i],0,1); }\n"

@@ -74,7 +74,7 @@ static int bad_pixels(id<MTLTexture> t, uint8_t left, uint8_t right) {
     return bad;
 }
 int main(void) { @autoreleasepool {
-    alarm(30); setbuf(stdout, NULL);
+    alarm(30); setvbuf(stdout, NULL, _IONBF, 0);
     setenv("DM_PRESENT_HZ", "0", 1);
     mtl_init();
     g_test_layer = offscreen_layer(); g_layers = [NSMutableArray new];

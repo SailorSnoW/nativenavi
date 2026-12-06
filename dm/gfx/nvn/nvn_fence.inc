@@ -399,7 +399,7 @@ static void vc_commit(void);
 // Every commit of the submission's command buffer goes through cb_commit. Sealed first: the blit encoder, the upload batch (committed before this one),
 // the argument blocks' pool table words, then the residency set.
 static void cb_seal(void) {
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     up_flush();
     gmem_commit_patch();
 }

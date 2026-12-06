@@ -17,6 +17,7 @@ uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
 void dm_prof_add(int id, uint64_t ns, uint64_t b) { (void)id; (void)ns; (void)b; }
 void dm_guest_write_prepare(void *a, size_t n) { (void)a; (void)n; }
 extern int g_nfail;
+static uint64_t commits(void) { return atomic_load(&g_save_commits); }
 static int fail_write, write_calls;
 static pthread_mutex_t io_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t io_cond = PTHREAD_COND_INITIALIZER;
@@ -123,42 +124,42 @@ int main(void) {
         h_fs_CloseFile(first[i].h);
     }
     CHECK(same(path, "old"), "writes remain uncommitted");
-    uint64_t n = dm_fs_commit_count();
+    uint64_t n = commits();
     CHECK(h_fs_Commit("save") == RES_OK && same(path, "new"), "Commit publishes the file's bytes");
-    CHECK(dm_fs_commit_count() == n + 1, "one transaction");
+    CHECK(commits() == n + 1, "one transaction");
     g_nmnt = 0; // Simulate a fresh mount after process restart.
     CHECK(h_fs_MountSave("save", k_user1) == RES_OK, "remount committed data");
     char got[64]; CHECK(read_save("save:/a", got, sizeof got) && !strcmp(got, "new"), "committed bytes survive remount");
     fail_write = 1; write_calls = 0;
     CHECK(write_save("save:/a", "bad") == RES_FAIL, "inject a failed write"); fail_write = 0;
-    n = dm_fs_commit_count(); int nf = g_nfail;
+    n = commits(); int nf = g_nfail;
     CHECK(h_fs_Commit("save") != RES_OK && same(path, "new"), "a poisoned commit fails without publishing bad bytes");
-    CHECK(dm_fs_commit_count() == n && g_nfail == nf + 1, "refused transaction not counted; front end notified");
+    CHECK(commits() == n && g_nfail == nf + 1, "refused transaction not counted; front end notified");
     CHECK(write_save("save:/a", "good") == RES_OK && h_fs_Commit("save") == RES_OK && same(path, "good"), "next clean transaction succeeds");
     CHECK(write_save("save:/a", "pending0") == RES_OK, "stage a write before the alias is mounted");
     CHECK(h_fs_MountSave("alias", k_user1) == RES_OK, "mount an alias of the same host transaction");
     CHECK(read_save("alias:/a", got, sizeof got) && !strcmp(got, "pending0") && same(path, "good"), "the alias shares the pending write instead of recloning over it");
-    CHECK(write_save("alias:/a", "alias-new") == RES_OK, "write through alias"); n = dm_fs_commit_count();
+    CHECK(write_save("alias:/a", "alias-new") == RES_OK, "write through alias"); n = commits();
     CHECK(h_fs_Commit("alias") == RES_OK && same(path, "alias-new"), "a commit through the alias publishes the shared transaction");
-    CHECK(dm_fs_commit_count() == n + 1, "one transaction");
+    CHECK(commits() == n + 1, "one transaction");
     fail_write = 1; write_calls = 0;
     CHECK(write_save("alias:/a", "alias-bad") == RES_FAIL, "failed write through an alias poisons its backing transaction");
     fail_write = 0;
     CHECK(h_fs_Commit("save") != RES_OK && same(path, "alias-new"), "committing through the primary name observes the alias failure");
     CHECK(write_save("save:/a", "post-alias") == RES_OK && h_fs_Commit("alias") == RES_OK && same(path, "post-alias"), "the clean transaction after alias recovery commits normally");
-    CHECK(write_save("save:/a", "pending") == RES_OK, "stage bytes"); n = dm_fs_commit_count();
-    CHECK(h_fs_Commit("absent") == RES_OK && same(path, "post-alias") && dm_fs_commit_count() == n, "a name the host does not hold commits nothing");
+    CHECK(write_save("save:/a", "pending") == RES_OK, "stage bytes"); n = commits();
+    CHECK(h_fs_Commit("absent") == RES_OK && same(path, "post-alias") && commits() == n, "a name the host does not hold commits nothing");
     if (geteuid() != 0) {
         CHECK(chmod(root, 0500) == 0, "refuse creation of commit snapshot");
         Result denied = h_fs_Commit("save"); chmod(root, 0700);
-        CHECK(denied != RES_OK && same(path, "post-alias") && dm_fs_commit_count() == n, "clone failure propagates; committed data unchanged");
+        CHECK(denied != RES_OK && same(path, "post-alias") && commits() == n, "clone failure propagates; committed data unchanged");
         CHECK(h_fs_Commit("save") == RES_OK && same(path, "pending"), "retry after snapshot failure commits the same staged bytes");
     } else puts("SKIP permission failure injection when running as root");
     snprintf(bpath, sizeof bpath, "%s/temp", root); setenv("DM_TEMP", bpath, 1);
     CHECK(h_fs_MountTemp("temp") == RES_OK, "mount temporary storage (writable, no host transaction)");
-    CHECK(write_save("save:/a", "with-temp") == RES_OK, "stage bytes beside temporary storage"); n = dm_fs_commit_count();
-    CHECK(h_fs_Commit("temp") == RES_OK && same(path, "pending") && dm_fs_commit_count() == n, "a Commit of temporary storage is a no-op: it publishes no save");
-    CHECK(h_fs_Commit("save") == RES_OK && same(path, "with-temp") && dm_fs_commit_count() == n + 1, "the save beside it commits once");
+    CHECK(write_save("save:/a", "with-temp") == RES_OK, "stage bytes beside temporary storage"); n = commits();
+    CHECK(h_fs_Commit("temp") == RES_OK && same(path, "pending") && commits() == n, "a Commit of temporary storage is a no-op: it publishes no save");
+    CHECK(h_fs_Commit("save") == RES_OK && same(path, "with-temp") && commits() == n + 1, "the save beside it commits once");
     snprintf(other, sizeof other, "%s/other", root); mkdir(other, 0755);
     snprintf(bpath, sizeof bpath, "%s/a", other); put(bpath, "old-B"); setenv("DM_SAVE", other, 1);
     CHECK(h_fs_MountSave("other", k_user1) == RES_OK, "mount independent transaction");
@@ -169,30 +170,30 @@ int main(void) {
     CHECK(write_save("save:/a", "bad") == RES_FAIL, "inject a failed write after truncating save A");
     fail_write = 0;
     CHECK(write_save("other:/a", "clean-B") == RES_OK, "write save B cleanly after A fails");
-    n = dm_fs_commit_count(); nf = g_nfail;
+    n = commits(); nf = g_nfail;
     CHECK(h_fs_Commit("other") == RES_OK && same(bpath, "clean-B") && same(path, "with-temp"), "B commits independently while A is poisoned");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf, "B commit is counted without reporting A's failure");
+    CHECK(commits() == n + 1 && g_nfail == nf, "B commit is counted without reporting A's failure");
     CHECK(h_fs_Commit("save") != RES_OK && same(path, "with-temp") && same(bpath, "clean-B"), "A commit is refused and its old committed bytes survive");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 1, "only A's failed commit is refused and reported");
+    CHECK(commits() == n + 1 && g_nfail == nf + 1, "only A's failed commit is refused and reported");
 
     fail_write = 1; write_calls = 0;
     CHECK(write_save("other:/a", "bad") == RES_FAIL, "inject a failed write after truncating save B");
     fail_write = 0;
     CHECK(write_save("save:/a", "clean-A") == RES_OK, "write save A cleanly after B fails");
-    n = dm_fs_commit_count(); nf = g_nfail;
+    n = commits(); nf = g_nfail;
     CHECK(h_fs_Commit("save") == RES_OK && same(path, "clean-A") && same(bpath, "clean-B"), "A commits independently while B is poisoned");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf, "A commit does not consume B's failure state");
+    CHECK(commits() == n + 1 && g_nfail == nf, "A commit does not consume B's failure state");
     CHECK(h_fs_Commit("other") != RES_OK && same(path, "clean-A") && same(bpath, "clean-B"), "B commit is refused and preserves its old committed bytes");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 1, "only B's failed commit is refused and reported");
+    CHECK(commits() == n + 1 && g_nfail == nf + 1, "only B's failed commit is refused and reported");
 
     CHECK(h_fs_CreateFile("other:/rename-source", 0) == RES_OK, "create a file for save-B rename failure coverage");
     setenv("DM_TEST_FS_FAILAT", "guestname:1,renameback:1", 1);
     CHECK(h_fs_RenameFile("other:/rename-source", "other:/rename-target") != RES_OK, "inject metadata and rollback failures while renaming in save B");
     unsetenv("DM_TEST_FS_FAILAT");
-    n = dm_fs_commit_count(); nf = g_nfail;
+    n = commits(); nf = g_nfail;
     CHECK(h_fs_Commit("save") == RES_OK && same(path, "clean-A"), "rename failure in B does not poison save A");
     CHECK(h_fs_Commit("other") != RES_OK && same(bpath, "clean-B"), "rename failure poisons the affected save B");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 1, "only B's rename-damaged transaction is refused");
+    CHECK(commits() == n + 1 && g_nfail == nf + 1, "only B's rename-damaged transaction is refused");
 
     // No synchronization between mounting and failed fd I/O: the TSan target
     // must catch any access to the mutable mount count from the failure path.
@@ -208,10 +209,10 @@ int main(void) {
     h_fs_CloseFile(io.h);
     CHECK(io.write_result == RES_FAIL && io.size_result == RES_FAIL, "both fd failure paths ran");
     CHECK(write_save("save:/a", "after-race") == RES_OK, "stage a clean independent save");
-    n = dm_fs_commit_count(); nf = g_nfail;
+    n = commits(); nf = g_nfail;
     CHECK(h_fs_Commit("save") == RES_OK && same(path, "after-race"), "concurrent mount and B failure leave A committable");
     CHECK(h_fs_Commit("other-alias") != RES_OK && same(bpath, "clean-B"), "new alias refuses B's damaged data");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 1, "only B's failure is reported");
+    CHECK(commits() == n + 1 && g_nfail == nf + 1, "only B's failure is reported");
     CHECK(write_save("other:/a", "recovered") == RES_OK && h_fs_Commit("other") == RES_OK && same(bpath, "recovered"), "B can save after recovery");
 
     // A failed recovery clone must keep A tainted without preventing B's save.
@@ -219,12 +220,12 @@ int main(void) {
     CHECK(write_save("save:/a", "bad") == RES_FAIL, "damage A before recovery failure");
     fail_write = 0;
     setenv("DM_TEST_FS_FAILAT", "reclone:1", 1);
-    n = dm_fs_commit_count(); nf = g_nfail;
+    n = commits(); nf = g_nfail;
     CHECK(h_fs_Commit("alias") != RES_OK && same(path, "after-race"), "failed recovery leaves A's committed data intact");
     unsetenv("DM_TEST_FS_FAILAT");
     CHECK(write_save("other:/a", "after-reclone") == RES_OK && h_fs_Commit("other") == RES_OK && same(bpath, "after-reclone"), "B commits while A still needs recovery");
     CHECK(h_fs_Commit("save") != RES_OK && same(path, "after-race"), "A stays tainted until recovery succeeds");
-    CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 2, "only A's two refused commits report failures");
+    CHECK(commits() == n + 1 && g_nfail == nf + 2, "only A's two refused commits report failures");
     CHECK(write_save("save:/a", "restored-A") == RES_OK && h_fs_Commit("save") == RES_OK && same(path, "restored-A"), "A saves normally after the recovery retry");
 
     // Hold an alias's fd I/O inside the host syscall. B can still commit, but
@@ -241,7 +242,7 @@ int main(void) {
         pthread_mutex_lock(&io_lock);
         while (!block_entered) pthread_cond_wait(&io_cond, &io_lock);
         pthread_mutex_unlock(&io_lock);
-        n = dm_fs_commit_count(); nf = g_nfail;
+        n = commits(); nf = g_nfail;
         CHECK(write_save("other:/a", "during-io") == RES_OK && h_fs_Commit("other") == RES_OK && same(bpath, "during-io"), "B commits while A's fd I/O is in flight");
         if (pthread_create(&committer, NULL, commit_during_io, &committing)) return 2;
         pthread_mutex_lock(&io_lock);
@@ -258,7 +259,7 @@ int main(void) {
         h_fs_CloseFile(io.h);
         pthread_mutex_lock(&io_lock); block_fd = -1; pthread_mutex_unlock(&io_lock);
         CHECK(io.result == RES_FAIL && committing.result == RES_FAIL && same(path, "restored-A"), "A refuses the overlapping failed I/O and preserves its committed bytes");
-        CHECK(dm_fs_commit_count() == n + 1 && g_nfail == nf + 1, "only B publishes and only A reports a failure");
+        CHECK(commits() == n + 1 && g_nfail == nf + 1, "only B publishes and only A reports a failure");
     }
     rm_tree(root);
     printf("fs commit: %d checks, %d failed\n", checks, fails);

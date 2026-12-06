@@ -131,7 +131,7 @@ static void dlss_eval(const p_dlss *c) {
         bias = nil;
     }
     rp_end();
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     static int bilinear = -1;   // diagnostic
     if (bilinear < 0) {
         const char *be = getenv("DM_NVN_DLSS_BILINEAR");
@@ -169,7 +169,7 @@ static void dlss_eval(const p_dlss *c) {
         if ((bias.usage & u) != u) bias = tex_upgrade(c->tex[DLSS_BIAS], bias, u, bias.pixelFormat);
     }
     id<MTLTexture> expo = c->tex[DLSS_EXPOSURE] ? tex_mtl_replay(c->tex[DLSS_EXPOSURE]) : nil;
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // a usage upgrade copies through it
+    blit_close();   // a usage upgrade copies through it
     ubd_land_compute();
     mfx_order(g_cb, nil, MTLOriginMake(0, 0, 0), MTLSizeMake(0, 0, 0), nil);
     if (@available(macOS 27.0, *)) {

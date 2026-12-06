@@ -219,7 +219,7 @@ static void vc_commit(void) {
     for (unsigned i = 0; i < nd; i++) vc_set_free(drop[i]);
     os_unfair_lock_unlock(&g_rmu);
 }
-void mtl_vc_stats(unsigned *n, uint64_t *hit, uint64_t *made) { os_unfair_lock_lock(&g_rmu); *n = g_vc.n; *hit = g_vc_hit; *made = g_vc_new; os_unfair_lock_unlock(&g_rmu); }
+static void mtl_vc_stats(unsigned *n, uint64_t *hit, uint64_t *made) { os_unfair_lock_lock(&g_rmu); *n = g_vc.n; *hit = g_vc_hit; *made = g_vc_new; os_unfair_lock_unlock(&g_rmu); }
 static void tb2_gone_clear(void);
 static void vc_drop_pool(const void *pool) {
     tb2_gone_clear();
@@ -325,7 +325,7 @@ static id<MTLTexture> tbuf_rows_binding(int tid, id<MTLTexture> t, const nvn_rbi
     if (bias) bias[b->n ? b->n : 1] = (uint32_t)(t.width - tbuf_lead(tid, t));
     return tbuf_as_2d(tid, t, b->dpf, rid, bias);
 }
-void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *copy, uint64_t *copy_bytes) { *binds = g_tb2_binds; *made = g_tb2_made; *fail = g_tb2_fail; *copy = g_tb2_copy; *copy_bytes = g_tb2_copy_bytes; }
+static void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *copy, uint64_t *copy_bytes) { *binds = g_tb2_binds; *made = g_tb2_made; *fail = g_tb2_fail; *copy = g_tb2_copy; *copy_bytes = g_tb2_copy_bytes; }
 // The ID stays registered but its storage is gone: nothing may make its texture until it is registered again. Set under g_rmu, held across nvnMemoryPoolFinalize's owner
 // teardown, so a reader holding g_rmu finds an unmarked ID's textures all there. Every cached view goes behind the open submission's fence.
 static void treg_gone(treg_t *r) {
@@ -709,7 +709,7 @@ static void pool_type_note(int id_, int have, int want) {
 }
 // reported once per shader and slot; for a buffer texture, its element count and offset misalignment. Caller holds g_rmu.
 static uint64_t g_tex_mis_n, g_tex_mis_shown;
-uint64_t mtl_tex_mis_count(void) { return g_tex_mis_n; }
+static uint64_t mtl_tex_mis_count(void) { return g_tex_mis_n; }
 static void tex_mis_note(NvShader *sh, int stage, int slot, int tid, id<MTLTexture> t, MTLTextureType want, const char *outcome) {
     g_tex_mis_n++;
     if (slot < 0 || slot >= 256 || (sh->mis[slot >> 6] >> (slot & 63) & 1)) return;

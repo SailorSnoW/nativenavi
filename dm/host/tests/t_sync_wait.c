@@ -10,6 +10,14 @@ int g_nmod;
 void *module_sym(module_t *m, const char *name) { (void)m; (void)name; return NULL; }
 void crash_watch_frame(void) {}
 
+static void thr_counts(int *handles, int *live, int *objs) {
+    int nh = 0, nl = 0, no = 0;
+    g_lock();
+    for (int i = 1; i < MAX_H; i++) nh += g_h[i].type != O_FREE;
+    for (thr_t *t = g_all; t; t = t->all) { no++; nl += t->started && !t->exited; }
+    g_unlock();
+    *handles = nh; *live = nl; *objs = no;
+}
 typedef struct { uint32_t write, read; } ends_t;
 typedef struct {
     thr_t *thread;

@@ -17,11 +17,6 @@ static size_t g_reserve;
 static uint8_t *g_heap;
 static _Atomic size_t g_heap_cur;
 static size_t g_heap_cap;
-int dm_guest_heap_readable(uint64_t a, size_t n) {
-    uint64_t b = (uint64_t)(uintptr_t)g_heap;
-    size_t cur = g_heap_cur;
-    return g_heap && a >= b && n <= cur && a - b <= cur - n;
-}
 // No lock: callers re-check on each access, so a concurrent resize gives at worst a stale span.
 void dm_guest_heap_range(uint64_t *base, size_t *open_len) {
     if (base) *base = (uint64_t)(uintptr_t)g_heap;

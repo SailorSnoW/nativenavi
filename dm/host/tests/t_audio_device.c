@@ -101,7 +101,7 @@ static OSStatus mock_set(AudioUnit au, AudioUnitPropertyID id, AudioUnitScope sc
         assert(unit.device && scope == kAudioUnitScope_Global && size == sizeof unit.frames);
         UInt32 frames; memcpy(&frames, data, size);
         assert(frames >= unit.range.mMinimum && frames <= unit.range.mMaximum);
-        unit.frames = frames; assert(++unit.writes < 100);
+        unit.frames = frames; unit.writes++; assert(unit.writes < 100);
         changed(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0); // must not recursively set the same buffer
     } else if (id == kAudioUnitProperty_StreamFormat) {
         const AudioStreamBasicDescription *f = data;

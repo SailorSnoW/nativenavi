@@ -39,7 +39,7 @@ static int rt_view_into(int nvn_format, MTLPixelFormat want_base, uint64_t seria
     uint64_t upgrades = g_pfv_upgrades;
     mtl_sub_begin();
     attach(rp.colorAttachments[0], &e, &v, 1, 1);
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     id<MTLTexture> base = serial_get(e.serial), att = rp.colorAttachments[0].texture;
     failed += g_pfv_upgrades - upgrades != (uint64_t)!made_with_pfv;   // upgraded only when made without the usage
     failed += att.pixelFormat != MTLPixelFormatR32Uint;
@@ -96,10 +96,10 @@ static int rt_view_slots_share(void) {
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     mtl_sub_begin();
     rt_view_upgrade_all(0);
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     attach(pd.colorAttachments[0], &a, NULL, 0, 1);
     attach(pd.colorAttachments[1], &b, &v, 1, 1);
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     id<MTLTexture> nw = serial_get(a.serial);
     failed += nw == old || serial_get(b.serial) != nw;            // both serials moved to the upgraded texture
     failed += pd.colorAttachments[0].texture != nw;                // slot 0 attached after the upgrade: not the retired texture
@@ -127,7 +127,7 @@ static int rt_view_refusals(void) {
     attach(pd.colorAttachments[1], &b, &v, 1, 1);
     failed += pd.colorAttachments[1].texture.pixelFormat != MTLPixelFormatRG16Float;
     failed += g_pfv_upgrades != upgrades;
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     mtl_sub_commit(); mtl_drain();
     g_rtv_bad_nser = 0;
     printf("refused render target view upgrades are not retried: failed=%d\n", failed);
@@ -145,7 +145,7 @@ static int rt_view_class_change(void) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     mtl_sub_begin();
     attach(rp.colorAttachments[0], &h, &v, 1, 1);
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     failed += rp.colorAttachments[0].texture.pixelFormat != MTLPixelFormatRGBA16Float || (((id<MTLTexture>)serial_get(h.serial)).usage & MTLTextureUsagePixelFormatView);
     failed += rt_view_fmt_predict(&h, serial_get(h.serial), &v, 1) != MTLPixelFormatRGBA16Float;   // the prediction keeps the base format where no upgrade happens
     mtl_sub_commit(); mtl_drain();
@@ -179,7 +179,7 @@ int main(void) {
     failed += upgraded.pixelFormat != MTLPixelFormatRGBA8Unorm;   // the upgrade keeps the original format
     failed += !(upgraded.usage & MTLTextureUsagePixelFormatView);
     failed += serial_get(t.serial) != upgraded;   // the registration has been replaced
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     id<MTLTexture> view = [upgraded newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
     id<MTLBuffer> dst = [g_dev newBufferWithLength:sizeof bytes options:MTLResourceStorageModeShared];
     if (!dst) abort();

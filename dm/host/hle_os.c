@@ -185,6 +185,7 @@ static void game_env_init(void) {
     for (const char *p = e; *p; p++) n += *p == '=';
     if (!(g_env_kv = calloc((size_t)n + 1, sizeof *g_env_kv))) die("game_env allocation failed");
     char *s = strdup(e);
+    if (!s) die("game_env allocation failed");
     int k = 0;
     for (char *t = strtok(s, " "); t && k < n; t = strtok(NULL, " "))
         if (strchr(t, '=')) g_env_kv[k++] = t;

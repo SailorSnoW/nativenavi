@@ -28,7 +28,7 @@ static int pass_draw(id<MTLRenderPipelineState> ps, id<MTL4ArgumentTable> at, id
     if (!ps || !at || !(dst.usage & MTLTextureUsageRenderTarget)) return 0;
     if (!keep) keep = [NSMutableArray new];
     [keep addObject:at];
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
     rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTL4RenderCommandEncoder> e = enc_r_begin_pass(rp);

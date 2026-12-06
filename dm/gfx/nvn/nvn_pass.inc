@@ -120,8 +120,9 @@ static void pass_dims(MTL4RenderPassDescriptor *pd, NSUInteger nc, NSUInteger *w
     if (!*w) { *w = MAX(pd.renderTargetWidth, 1); *h = MAX(pd.renderTargetHeight, 1); }
 }
 
-void ts_after(void);
-void ms_after(void);
+static void td_note(MTL4RenderPassDescriptor *pd, NSUInteger nc), ts_note(MTL4RenderPassDescriptor *pd, NSUInteger nc), ms_note(MTL4RenderPassDescriptor *pd, NSUInteger nc);
+static void td_note_layer(id<MTLTexture> t, uint64_t ser, NSUInteger lv, NSUInteger sl);
+static void ts_after(void), ms_after(void);
 // On TBDR every attachment is written back in full when the pass ends, unlike Maxwell: an attachment this pass did not change is not written back.
 typedef struct { uint64_t ser, bytes; uint32_t lv, sl; int idx; uint8_t depth, state, ridx, drawn, why, load, wrote, wwhy, img, rast; const char *wkey; int wslot; } sd_att;   // depth: 0 colour 1 depth 2 stencil; state 0 undecided 1 needed 2 redundant; idx: colour attachment index, -1 for depth
 // depth and stencil have independent store decisions
@@ -388,7 +389,7 @@ static void rt_mirror_flush(void) {
         id<MTLTexture> mt = CFBridgingRelease(g_rtm[i].tex);
         gsb_store(&g_rtm[i].t, mt, g_rtm[i].level, g_rtm[i].slice, g_rtm[i].n, NULL);
     }
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
 }
 static int g_nbcp;
 static void bcp_flush(void);
@@ -416,7 +417,7 @@ static void rp_end_at(const char *fn, int line) { if (g_enc) { AP_B; PD("E %llu 
     if (g_nubd && g_nubd >= ubd_lazy()) ubd_flush();   // across passes deferred updates wait for the next copy or dispatch
     if (g_nbcrt) bcrt_flush();
     if (g_nrtm) rt_mirror_flush();
-    if (g_nbcp) { bcp_flush(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; } }   // after the shadows' blocks; the copy encoder is closed again, as rt_mirror_flush does
+    if (g_nbcp) { bcp_flush(); blit_close(); }   // after the shadows' blocks; the copy encoder is closed again, as rt_mirror_flush does
     AP_E(0);
 }
     if (g_unb) { g_unb = 0; R.rt = g_unb_rt; }   // finalize the old attachments and queued mesh draws before applying the unbind
@@ -630,7 +631,7 @@ static void *rp_begin_ex_(int clear_only) {
     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return NULL; }
     if (g_imfit_npend) img_fit_upgrade();   // no pass is open here: the upgrade's copy may run
     rt_view_upgrade_all(clear_only);   // before any slot is attached
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
     int any = 0;
     for (int i = 0; i < R.rt.n; i++) {
@@ -834,10 +835,8 @@ static void *rp_begin_ex_(int clear_only) {
     if (g_nrtm) rt_mirror_layers(pd);
     g_fsm_na = 0;
     if (g_fsm_np) { if (g_fsp_pass) fsm_attach(pd); g_fsm_np = 0; }
-    { void td_note(id pd, NSUInteger nc); td_note(pd, (NSUInteger)R.rt.n);
-      void ts_note(id pd, NSUInteger nc); ts_note(pd, (NSUInteger)R.rt.n);
-      void ms_note(id pd, NSUInteger nc); ms_note(pd, (NSUInteger)R.rt.n); }
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    td_note(pd, (NSUInteger)R.rt.n); ts_note(pd, (NSUInteger)R.rt.n); ms_note(pd, (NSUInteger)R.rt.n);
+    blit_close();
     tile_small(pd, (NSUInteger)R.rt.n);
     g_stat_pass++;
     g_enc = enc_r_begin_pass(pd);

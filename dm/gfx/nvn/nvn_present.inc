@@ -212,7 +212,7 @@ static void td_layer_count(id<MTLTexture> t, NSUInteger lv) {
 static void td_dump(void);
 // DM_NVN_TEXDUMP=size=WxH:path: the first frame with a pass whose first colour attachment level is WxH
 static unsigned g_td_w, g_td_h;
-void td_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
+static void td_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
     if (g_td_frame == -2) {
         const char *e = getenv("DM_NVN_TEXDUMP"), *c = e ? strchr(e, ':') : NULL;
         g_td_frame = c ? atol(e) : -1;
@@ -257,7 +257,7 @@ void td_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
         if (!seen) [g_td_list addObject:@[t, @(ser), @(lv), @(sl)]];
     }
 }
-void td_note_layer(id<MTLTexture> t, uint64_t ser, NSUInteger lv, NSUInteger sl) {
+static void td_note_layer(id<MTLTexture> t, uint64_t ser, NSUInteger lv, NSUInteger sl) {
     if (g_td_frame < 0 || g_td_done || g_td_frame == LONG_MAX || (long)atomic_load(&g_cur_frame) != g_td_frame || !t) return;
     if (g_td_layers) td_layer_count(t, lv);
     if (t.textureType != MTLTextureType2DArray) sl = 0;
@@ -352,7 +352,7 @@ void dm_gfx_texdump_next(const char *path) {
 }
 static void td_dump(void) {
     g_td_done = 1;
-    rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    rp_end(); blit_close();
     mtl_finish_gpu();
     static id<MTLRenderPipelineState> ps;
     static id<MTLSamplerState> sp;
@@ -472,7 +472,7 @@ static __strong id<MTLTexture> g_ts_att[8];
 static uint64_t g_ts_ser[8];
 static NSUInteger g_ts_lv[8];
 static int g_ts_na;
-void ts_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
+static void ts_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
     if (g_ts_n < 0) {
         g_ts_n = 0;
         const char *e = getenv("DM_NVN_TEXSNAP");
@@ -494,7 +494,7 @@ void ts_note(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
         g_ts_na++;
     }
 }
-void ts_after(void) {
+static void ts_after(void) {
     if (!g_ts_on) return;
     // The copy goes into the replay stream: a classic-queue command buffer committed here would run before the Metal 4 one that holds the pass.
     for (int i = 0; i < g_ts_na; i++) {

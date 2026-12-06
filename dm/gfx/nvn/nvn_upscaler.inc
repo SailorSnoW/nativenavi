@@ -217,7 +217,7 @@ static int up_mfx_run(id<MTLTexture> in, id<MTLTexture> out, NVNcopyRegion ir, N
     id<MTLTexture> result = sout ? out : e->out;
     if (!color || !drawn) return 0;
     rp_end();
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     ubd_land_compute();
     NVNcopyRegion at0 = {0, 0, 0, ir.width, ir.height, 1}, at0o = {0, 0, 0, orr.width, orr.height, 1};
     if (!sin && !copy_t2t_draw(in, color, 0, 0, 0, 0, &ir, &at0, 0, root ? COPY_T2T_SQUARE : 0)) return 0;

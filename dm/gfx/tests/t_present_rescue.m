@@ -483,7 +483,7 @@ static void metal_lifecycle(void) {
     [drawable present]; g_link_started = 0;
 }
 int main(int argc, char **argv) { @autoreleasepool {
-    alarm(10); setbuf(stdout, NULL);
+    alarm(10); setvbuf(stdout, NULL, _IONBF, 0);
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "--metal"))) return 2;
     thresholds(); backoff(); settings(); startup_rescue(); lifecycle(); covered(); latency(); thirty(); vrr120(); vrr_agree(); settling(); probation();
     if (argc == 2) metal_lifecycle();

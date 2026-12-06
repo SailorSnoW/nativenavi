@@ -765,15 +765,6 @@ static const char *thr_name(thr_t *t, char *nb, size_t n) {   // SDK ThreadType+
         vm_read_overwrite(mach_task_self(), np, n - 1, (vm_address_t)nb, &got)) return "?";
     nb[got] = 0; return nb;
 }
-// the unit tests check that waits leak none
-void thr_counts(int *handles, int *live, int *objs) {
-    int nh = 0, nl = 0, no = 0;
-    g_lock();
-    for (int i = 1; i < MAX_H; i++) nh += g_h[i].type != O_FREE;
-    for (thr_t *t = g_all; t; t = t->all) { no++; nl += t->started && !t->exited; }
-    g_unlock();
-    *handles = nh; *live = nl; *objs = no;
-}
 // as Horizon counts the thread resource limit: created and not exited; the host's own threads are not the game's
 int thr_limit_used(void) {
     int n = 0;

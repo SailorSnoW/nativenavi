@@ -40,7 +40,6 @@ void mtl_sub_ready(uint64_t guest_ns);   // guest ns the submission was ready to
 void mtl_queue_activate(uint64_t serial);              // submit lock held
 void mtl_queue_forget(uint64_t serial);
 void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n);
-void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v);   // mode: 0 write, 1 add
 void mtl_sub_counter(uint64_t addr, uint32_t type);
 uint64_t mtl_sub_commit(void);
 

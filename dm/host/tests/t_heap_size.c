@@ -63,6 +63,11 @@ static void *heap_mmap(void *addr, size_t size, int prot, int flags, int fd, off
     }
     return mmap(addr, size, prot, flags, fd, offset);
 }
+static int heap_readable(uint64_t a, size_t n) {
+    uint64_t b = (uint64_t)(uintptr_t)g_heap;
+    size_t cur = g_heap_cur;
+    return g_heap && a >= b && n <= cur && a - b <= cur - n;
+}
 static int correct_call(void) {
     int grow = requested > old_size;
     return calls == (grow || injected_map_error ? 1 : 0) && map_calls == (grow ? 0 : 1) &&
@@ -75,8 +80,8 @@ static _Noreturn void heap_abort(void) {
     // Observe the exact state at die(), before letting the real abort run.
     if (!injected_error || errno != injected_error || !correct_call() ||
         g_heap_cur != old_size || regs[0] != sentinel || regs[1] != requested ||
-        !dm_guest_heap_readable((uint64_t)g_heap, old_size) ||
-        dm_guest_heap_readable((uint64_t)g_heap, old_size + 1)) _exit(78);
+        !heap_readable((uint64_t)g_heap, old_size) ||
+        heap_readable((uint64_t)g_heap, old_size + 1)) _exit(78);
     abort_validated = 1;   // An unrelated assertion abort must not pass the failure test.
     abort();
 }
@@ -90,8 +95,8 @@ static void success(size_t size) {
     request(size);
     assert(g_heap_cur == size && regs[0] == 0 && regs[1] == (uint64_t)g_heap);
     assert(size == old_size ? calls == 0 && map_calls == 0 : correct_call());
-    assert(dm_guest_heap_readable((uint64_t)g_heap, size));
-    assert(!dm_guest_heap_readable((uint64_t)g_heap, size + 1));
+    assert(heap_readable((uint64_t)g_heap, size));
+    assert(!heap_readable((uint64_t)g_heap, size + 1));
     if (size) { g_heap[0] = 0x5a; g_heap[size - 1] = 0xa5; }
 }
 static void failure(size_t size, int error) {

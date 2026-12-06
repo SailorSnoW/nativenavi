@@ -297,7 +297,7 @@ static void screen_snap_case(void) {
     pthread_mutex_lock(&g_pq_mu); g_pq_in = base; pthread_mutex_unlock(&g_pq_mu);
 }
 int main(int argc, char **argv) { @autoreleasepool {
-    alarm(15); setbuf(stdout, NULL);
+    alarm(15); setvbuf(stdout, NULL, _IONBF, 0);
     if (argc != 2) return 2;
     setenv("DM_PRESENT_SNAP", strcmp(argv[1], "screen") ? "1" : "0", 1); setenv("DM_PRESENT_HZ", "0", 1);   // the screen wait is off with snapshots (screen_snap)
     mtl_init();

@@ -69,7 +69,7 @@ static void sparse_copies(void) {
         else if (op == 1) mtl_sub_update(io, dst, n);
         else mtl_sub_fill(dst, n, value);
         if (split) ubd_land_compute();
-        if (split && g_blit) { enc_b_end(g_blit); g_blit = nil; }
+        if (split) blit_close();
         uint64_t before = mtl_blit_barriers();
         mtl_sub_copy(src, (uint64_t)io + 512, n);
         if (!split) CHECK(mtl_blit_barriers() > before, "sparse alias dependency inserts an intra-encoder barrier");

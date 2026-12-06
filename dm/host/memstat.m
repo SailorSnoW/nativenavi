@@ -32,7 +32,7 @@ static int classify(vm_address_t a, const vm_region_submap_info_data_64_t *in) {
 }
 
 // [first, last) of the dyld shared cache's top-level submaps. The walks stay at depth 0: a depth left above it went into the next submap without
-// is_submap, which put ~55 GB of the shared cache under file and other (nxnative, on an iPhone). Only mach calls (signal handler)
+// is_submap, which put ~55 GB of the shared cache under file and other. Only mach calls (signal handler)
 static void shared_pmap_span(uint64_t *lo_out, uint64_t *hi_out) {
     uint64_t lo = UINT64_MAX, hi = 0;
     vm_address_t a = 0;

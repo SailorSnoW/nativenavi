@@ -753,7 +753,6 @@ HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; each regis
     return mount_ex(name, dd, 0, 1);
 }
 static _Atomic uint64_t g_save_commits;
-uint64_t dm_fs_commit_count(void) { return atomic_load(&g_save_commits); }   // for the unit tests
 // Path and mount locks held; the front end is told after unlocking.
 static Result commit_mount_locked(int i, int *notify_error) {
     int txn = g_mnt[i].txn_root;

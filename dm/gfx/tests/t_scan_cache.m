@@ -208,7 +208,7 @@ static void test_ubd_caches(void) {
     mtl_sub_update(payload, tbuf2_lo, sizeof payload);
     CHECK(ubd_conflict_textures(fs_tex, 1) == 1, "subsequent update over uncached buffer texture conflicts");
     ubd_flush();
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     mtl_sub_update(payload, upd_lo, sizeof payload);
     CHECK(g_nubd > 0, "re-queued deferred inline update after flush");
     mtl_reg_tex(tid_t, &t2d, NULL);
@@ -284,7 +284,7 @@ static void test_ubd_caches(void) {
     // ubd_flush bumps g_ubd_ver, invalidating g_vbuf_ubd_ver and ubsc_ver.
     uint64_t ver0 = g_ubd_ver;
     ubd_flush();
-    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
+    blit_close();
     CHECK(g_ubd_ver > ver0 && g_vbuf_ubd_ver != g_ubd_ver && vs->ubsc_ver != g_ubd_ver, "ubd_flush invalidates ubd version caches");
 
     mtl_pool_del(mem);

@@ -133,7 +133,7 @@ int main(void) { @autoreleasepool {
         int slot_blocks = 0; for (int i = 0; i < 3; i++) slot_blocks += g_up_slot_blk[i] != nil;
         CHECK(slot_blocks >= 1, "an upload slot keeps its staging block");
         mem_pressure_event(1); mtl_sub_begin();
-        CHECK(TARGET_OS_IPHONE || waiting() == w0, "a warn leaves the Mac's waiting heaps alone");
+        CHECK(waiting() == w0, "a warn leaves the waiting heaps alone");
         mtl_sub_commit(); mtl_drain(); mem_pressure_event(2); mtl_sub_begin();
         slot_blocks = 0; for (int i = 0; i < 3; i++) slot_blocks += g_up_slot_blk[i] != nil;
         CHECK(waiting() == 0 && g_rh_trimmed == t0 + w0 && g_rh_bytes == 0, "a critical frees every waiting heap at the next submission's start");
