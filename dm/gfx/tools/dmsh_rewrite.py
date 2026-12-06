@@ -121,6 +121,25 @@ def mul_extended(msl):
                      for t, w in (('uint', 'ulong'), ('int', 'long')))
     return msl[:found[0].end()] + scalar + msl[found[0].end():]
 
+# spvFAdd / spvFSub / spvFMul are optnone, so every NoContraction float op stays an out-of-line call that hurts register allocation and occupancy;
+# always-inline float/float2..4 overloads using precise::fma keep NoContraction and TwoSum exact under fast-math while half keeps the template
+# (docs/reference/shaders.md#no-contraction-float-ops-behind-spirv-crosss-optnone-helpers)
+_NO_CONTRACT = (
+    ('spvFAdd', re.compile(r'template<typename T>\s*\[\[clang::optnone\]\] T spvFAdd\(T l, T r\)\s*\{\s*return fma\(T\(1\), l, r\);\s*\}\n'), 'precise::fma(%(t)s(1.0f), l, r)'),
+    ('spvFSub', re.compile(r'template<typename T>\s*\[\[clang::optnone\]\] T spvFSub\(T l, T r\)\s*\{\s*return fma\(T\(-1\), r, l\);\s*\}\n'), 'precise::fma(%(t)s(-1.0f), r, l)'),
+    ('spvFMul', re.compile(r'template<typename T>\s*\[\[clang::optnone\]\] T spvFMul\(T l, T r\)\s*\{\s*return fma\(l, r, T\(0\)\);\s*\}\n'), 'precise::fma(l, r, %(t)s(-0.0f))'),
+)
+def no_contraction(msl):
+    if 'spvF' not in msl: return msl
+    for name, helper, expr in _NO_CONTRACT:
+        if name not in msl or f'{name}(float l, float r)' in msl: continue
+        found = list(helper.finditer(msl))
+        if len(found) != 1: continue
+        over = ''.join(f'static inline __attribute__((always_inline)) {t} {name}({t} l, {t} r) {{ return {expr % {"t": t}}; }}\n'
+                       for t in ('float', 'float2', 'float3', 'float4'))
+        msl = msl[:found[0].end()] + over + msl[found[0].end():]
+    return msl
+
 # Bounded uniform reads (MetalUniformBounds): spirv-cross writes the translator's load-and-select as cond ? read : 0, a branch to Metal (which an M1's compiler gets
 # wrong); select_guards writes each as select() or raises ValueError (docs/reference/shaders.md#bounded-uniform-reads-written-as-select)
 _GSIZE = r'\(\(\*spvDescriptorSet0\.[a-z]+_c%d\)\._m0\[\d\]\.[xyzw] >> (?:2|4)u\)' % abi.CBSIZE_BANK   # a slot's size in words or vec4 rows
