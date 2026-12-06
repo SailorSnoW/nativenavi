@@ -131,12 +131,30 @@ def info_plist(minos, build_number, version=VERSION):
     }
 
 
-def pack_source(dest, files):
+MACHO_MAGICS = (b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
+
+
+def is_macho(path):
+    if path.is_symlink() or not path.is_file(): return False
+    with open(path, 'rb') as f: return f.read(4) in MACHO_MAGICS
+
+
+def pack_source(dest, files, identity=None):
     def plain(ti):   # no owner names from this Mac in the archive
         ti.uid = ti.gid = 0; ti.uname = ti.gname = ''
         return ti
-    with tarfile.open(dest, 'w:gz', compresslevel=6) as t:
-        for rel in files: t.add(REPO / rel, arcname=rel, recursive=False, filter=plain)
+    with tempfile.TemporaryDirectory() as tmp, tarfile.open(dest, 'w:gz', compresslevel=6) as t:
+        tmp = Path(tmp)
+        for rel in files:
+            src = REPO / rel
+            if identity and is_macho(src):   # Apple's notary service inspects Mach-O binaries inside nested tar.gz archives
+                signed = tmp / Path(rel).name
+                shutil.copy2(src, signed)
+                run(['codesign', '--force', '--sign', identity, '--options', 'runtime', '--timestamp', signed])
+                t.add(signed, arcname=rel, recursive=False, filter=plain)
+                signed.unlink()
+            else:
+                t.add(src, arcname=rel, recursive=False, filter=plain)
 
 
 def make_dmg(app, dmg, identity=None):
@@ -175,7 +193,7 @@ def build(out, identity=None, zip_it=False, dmg_it=False, version=VERSION, say=p
         run(['xcrun', 'actool', GUI / 'AppIcon.icon', '--compile', res, '--platform', 'macosx', '--minimum-deployment-target', minos, '--app-icon', 'AppIcon',
              '--output-partial-info-plist', tmp / 'icon.plist', '--output-format', 'human-readable-text'])
     say(f'packing the sources: {len(files):,} files of {source_commit}')
-    pack_source(res / 'source.tar.gz', files)
+    pack_source(res / 'source.tar.gz', files, identity)
     (res / 'setup.json').write_text(json.dumps(setup(source_commit), indent=2) + '\n')
     count = git('rev-list', '--count', 'HEAD').strip()
     with open(contents / 'Info.plist', 'wb') as f: plistlib.dump(info_plist(minos, count, version), f)

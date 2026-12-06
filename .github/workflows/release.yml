@@ -105,11 +105,26 @@ jobs:
           key_path="$RUNNER_TEMP/notary-key.p8"
           printf '%s' "$APPLE_NOTARY_KEY_P8" | base64 --decode > "$key_path"
           chmod 600 "$key_path"
+          notary_out="$RUNNER_TEMP/notary.json"
           xcrun notarytool submit dist/NativeNavi.dmg \
             --key "$key_path" \
             --key-id "$APPLE_NOTARY_KEY_ID" \
             --issuer "$APPLE_NOTARY_ISSUER_ID" \
-            --wait
+            --wait \
+            --output-format json > "$notary_out"
+          cat "$notary_out"
+          status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$notary_out")"
+          submission_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$notary_out")"
+          if [[ "$status" != "Accepted" ]]; then
+            echo "::error::Notarization failed with status: $status (id: $submission_id)"
+            if [[ -n "$submission_id" ]]; then
+              xcrun notarytool log "$submission_id" \
+                --key "$key_path" \
+                --key-id "$APPLE_NOTARY_KEY_ID" \
+                --issuer "$APPLE_NOTARY_ISSUER_ID" || true
+            fi
+            exit 1
+          fi
           xcrun stapler staple dist/NativeNavi.dmg
           xcrun stapler validate dist/NativeNavi.dmg
           spctl -a -t open --context context:primary-signature -v dist/NativeNavi.dmg
