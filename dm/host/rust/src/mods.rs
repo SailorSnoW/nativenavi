@@ -527,11 +527,8 @@ fn x18_trampoline(w: u32, at: u64, tramp: u64, tramp_end: u64, k18_off: u32) -> 
     let ldr_k18 = 0xF940_0000 | (k18_imm12 << 10) | (t << 5) | s;
     let str_k18 = 0xF900_0000 | (k18_imm12 << 10) | (t << 5) | s;
     let ldp_rest = 0xA940_0000 | (0x7E << 15) | (t << 10) | (31 << 5) | s; // ldp xS, xT, [sp, #-16]
-    let code = if is_load {
-        [stp_save, mrs_tlr, and_align, sub, str_k18, ldp_rest, b_back]
-    } else {
-        [stp_save, mrs_tlr, and_align, ldr_k18, sub, ldp_rest, b_back]
-    };
+    let code =
+        if is_load { [stp_save, mrs_tlr, and_align, sub, str_k18, ldp_rest, b_back] } else { [stp_save, mrs_tlr, and_align, ldr_k18, sub, ldp_rest, b_back] };
     Some((b_to, code))
 }
 
