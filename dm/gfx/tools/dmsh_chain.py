@@ -40,14 +40,13 @@ def mac_min():
 # -fwrapv: signed overflow wraps, as in SPIR-V and on the Switch's GPUs; shaders sign-extend packed 16-bit fields that way (test_dmsh_wrapv.py)
 def mac_metal(): return ['xcrun', '-sdk', 'macosx', 'metal', '-c', '-O1', f'-mmacosx-version-min={mac_min()}', '-fpreserve-invariance', '-fwrapv']
 def __getattr__(name) -> Any:   # PEP 562: read from min_os.mk when used
-    if name == 'MAC_MIN': return mac_min()
     if name == 'MAC_MIN_FLAG': return f'-mmacosx-version-min={mac_min()}'
     if name == 'MAC_METAL': return mac_metal()
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 # 3.2: the first version in which spirv-cross writes OpMemoryBarrier as a fence and always writes OpControlBarrier (below, a BAR.SYNC after a MEMBAR was dropped)
 MSL_VERSION = '30200'
 CROSS_MSL = ['--msl', '--msl-version', MSL_VERSION, '--msl-argument-buffers', '--msl-texture-buffer-native']
-INPUT_TABLES = ['shader_facts.tsv', 'shader_map.tsv', 'shader_map.tsv.conflicts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv', 'bf_want.tsv', 'dual_want.tsv']
+INPUT_TABLES = ['shader_facts.tsv', 'shader_map.tsv', 'shader_map.tsv.conflicts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv']
 LOCK = os.path.join(HERE, 'dmsh_chain.lock')
 HEADER = os.path.join(GFX, 'nvn/dmsh_chain.h')
 STAMP = 'inputs.tsv'
@@ -119,7 +118,7 @@ def xlate_source_sha(gfx=GFX):   # dmsh_xlate --source-sha prints what native_to
     return h.hexdigest()[:16]
 
 def header_text(v):
-    return (f'// Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options), one for every game;\n'
+    return (f'// Generated file (dm/gfx/tools/dmsh_chain.py --header): the B shader library translation chain version this source tree expects (default options);\n'
             f'// the host loads only <library dir>/b-<V>/. Run dmsh_chain.py --header after changing the chain\'s tools and commit this file with the change\n'
             f'#define DMSH_CHAIN "{v}"\n')
 

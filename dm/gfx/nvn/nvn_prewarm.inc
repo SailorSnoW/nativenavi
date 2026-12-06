@@ -279,17 +279,6 @@ static void pso_prebuild_bg(void) {
 static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused);
 static int ms_on(void);
 static id<MTLFunction> ms_fs_override(NvShader *fs);
-static int pf_int_kind(MTLPixelFormat f);
-// A refused pipeline whose integer attachment meets a float-translated output: print the facts row for shader_facts_manual.tsv until fs_uint knows that shape.
-static const char *pso_fout_hint(NvShader *fs, const uint32_t cfmt[8], char *b, size_t n) {
-    if (!fs || fs->u_name || strlen(fs->key) < 16) return "";
-    int o = snprintf(b, n, "; if its outputs are integers, add to shader_facts_manual.tsv: %.16s\t{\"fout\":{", fs->key), any = 0;
-    for (int c = 0; c < 8; c++) { int kind = !fs->rf.color_known || fs->rf.color_mask >> c & 1 ? pf_int_kind((MTLPixelFormat)cfmt[c]) : 0;
-        if (kind && o < (int)n) o += snprintf(b + o, n - o, "%s\"%d\":\"%s\"", any++ ? "," : "", c, kind == 1 ? "uint" : "sint"); }
-    if (!any) return "";
-    if (o < (int)n) snprintf(b + o, n - o, "}}");
-    return b;
-}
 // as prog_get: a plain pointer (the pipeline tables hold every pipeline pso_get_ returns)
 static void *pso_get_ref(NvProg *pr, MTLRenderPassDescriptor *unused) { AP_B; void *r = pso_get_(pr, unused); AP_E(2); return r; }
 #define pso_get(pr, unused) ((__bridge id<MTLRenderPipelineState>)pso_get_ref(pr, unused))
@@ -375,7 +364,7 @@ static void *pso_get_(NvProg *pr, MTLRenderPassDescriptor *unused) {
         if (lg > 0 && w > 20000000) { lg--; MLOG("pipeline wait %.1f ms (%s): vertex %s fragment %s, %u samples", w / 1e6, g_pw_why[why], vs->key, fs ? fs->key : "-", k.samples); }
     }
     g_bp_pso_n++; g_bp_pso_ns += bp_now() - bt;
-    if (!ps) { char hint[200]; MLOG("[RED] failed to create render pipeline (vertex %s fragment %s): %s%s", vs->key, fs ? fs->key : "-", e.localizedDescription.UTF8String, pso_fout_hint(fs, g_pass.cfmt, hint, sizeof hint));
+    if (!ps) { MLOG("[RED] failed to create render pipeline (vertex %s fragment %s): %s", vs->key, fs ? fs->key : "-", e.localizedDescription.UTF8String);
                hm_put_id(&g_pso_fail, &k, NSNull.null); return NULL; }
     if (!ms_fn) { pso_skey sk; char shex[sizeof sk * 2 + 1]; pso_skey_from(&k, vs, fs, g_pso_lmap != NULL, g_pso_lmap ? &g_pso_fz : NULL, &sk); pso_skey_hex(&sk, shex);
         pso_record("R\t%s\n", shex);

@@ -54,6 +54,15 @@ fragment main0_out main0(main0_in in [[stage_in]], float4 gl_FragCoord [[positio
 '''
 INT_BITS = PLAIN.replace('out.m_81 = float4(_731, 0.0, 0.0, in.m_83.z);', 'out.m_81 = as_type<float4>(uint4(7u));')   # an output written from integer bits (fs_uint gives every shader main0_u)
 PARAM = dmsh_rewrite.BLEND_ZERO_PARAM
+TEX = [{'kind': dmsh_abi.KIND_TEX, 'msl_name': 'fp_t_tcb_8', 'reg': 0}]
+
+
+def sampled(src):   # a sample at the varying, so the build makes the readable-tile version main0_f
+    return (src.replace('struct main0_out\n', 'struct spvDescriptorSetBuffer0\n{\n    texture2d<float> fp_t_tcb_8 [[id(0)]];\n    sampler fp_t_tcb_8Smplr [[id(1)]];\n};\n\nstruct main0_out\n', 1)
+            .replace('main0(main0_in in [[stage_in]], ', 'main0(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], ')
+            .replace('    float _633 = in.m_83.y;\n', '    float _633 = in.m_83.y;\n    float2 _309 = float2(_631, _633);\n'
+                     '    float4 _84 = spvDescriptorSet0.fp_t_tcb_8.sample(spvDescriptorSet0.fp_t_tcb_8Smplr, select(_309, float2(0.0), isnan(_309))).xyzw;\n')
+            .replace('out.m_79 = float4(_731, _731, _731, in.m_83.z);', 'out.m_79 = float4(_731, _84.y, _731, in.m_83.z);'))
 CALL = 'dm_blend0(out, dm_blend);'
 
 
@@ -137,12 +146,12 @@ class BlendZero(unittest.TestCase):
             self.assertTrue(dmsh_entry.fs_uint(src))
 
     def test_every_entry_point_carries_the_guard_and_the_word(self):
-        for src in (PLAIN, INT_BITS):
+        for src in (sampled(PLAIN), sampled(INT_BITS)):
             text, n, shared = built(src)
             self.assertTrue(shared)   # every pixel shader of a known shape has main0_u
             u, info = dmsh_side.unit(text)
             self.assertIsNotNone(u, info)
-            f, meta = dmsh_fetch.fold(u, [], om_only_ok=True)
+            f, meta = dmsh_fetch.fold(u, TEX)
             self.assertIsNotNone(f, meta)
             b = dmsh_side.body(u)
             self.assertEqual(u[b[0]:b[2]].count(CALL), 2)   # in the body, once for each return: every entry point calls the body
@@ -155,7 +164,7 @@ class BlendZero(unittest.TestCase):
                 self.assertRegex(t, r'dm_body_main0\w*\([^;]*\bdm_blend\)', name)   # main0_u's own versions call main0_u's body, which calls main0's
                 self.assertNotIn('dm_blend0(', t, name)   # not twice
             t = fn_text(f, 'main0_f')
-            self.assertIn(PARAM, t); self.assertRegex(t, r'dm_body_main0\([^;]*\bdm_blend\)')
+            self.assertIn(PARAM, t); self.assertRegex(t, r'dm_body_main0\([^;]*\bdm_blend\b')
 
     def test_not_applied(self):
         ints = PLAIN.replace('float4 m_79 [[color(0)]];', 'uint4 m_79 [[color(0)]];').replace('float4 m_81 [[color(2)]];', 'uint4 m_81 [[color(2)]];')
@@ -213,7 +222,8 @@ class BlendZero(unittest.TestCase):
             text, n, _ = built(src)
             self.assertGreater(n, 0)
             u, info = dmsh_side.unit(text)
-            f, meta = dmsh_fetch.fold(u, [], om_only_ok=True)
+            f, meta = dmsh_fetch.fold(dmsh_side.unit(built(sampled(src))[0])[0], TEX)
+            self.assertIsNotNone(f, meta)
             texts += [(name, text), (name + '_unit', u), (name + '_fold', f)]   # each text a library is compiled from
         for sdk, flags in (('macosx', (dmsh_chain.MAC_MIN_FLAG,)),):
             for name, out in texts:

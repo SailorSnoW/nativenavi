@@ -13,6 +13,7 @@ Stage memory (memory(), in shared memory), zero when the body starts:
 import re
 import struct
 import dmsh_abi as abi
+from dmsh_side import _params
 
 WORKGROUP, INPUT = 0, 0x10
 BLOCK = 32
@@ -98,19 +99,6 @@ _KERNEL = re.compile(r'kernel\s+void\s+main0\s*\(((?:[^()]|\([^()]*\))*)\)\s*\{[
                      r'[ \t]*threadgroup\s+spvUnsafeArray<uint,\s*(\d+)>\s+(\w+);\n')
 _NAME = re.compile(r'(\w+)\s*(?:\[\[.*\]\])?$')
 _THREAD = re.compile(r'(uint3?)\s+(\w+)\s*\[\[(thread_position_in_threadgroup|threadgroup_position_in_grid)\]\]$')
-
-
-def _params(text):
-    out, depth, cur = [], 0, ''
-    for ch in text:
-        if ch == ',' and not depth:
-            out.append(cur.strip())
-            cur = ''
-            continue
-        depth += ch in '([<'
-        depth -= ch in ')]>'
-        cur += ch
-    return out + [cur.strip()] if cur.strip() else out
 
 
 def _name(param):

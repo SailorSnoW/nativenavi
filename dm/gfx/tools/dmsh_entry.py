@@ -137,16 +137,3 @@ def fs_uint(src):
 def typed_ops(msl):
     return {'alpha': f'dm_at [[function_constant({dmsh_abi.TYPED_ALPHA_FC})]]' in msl, 'logic': f'dm_lo [[function_constant({dmsh_abi.TYPED_LOGIC_FC})]]' in msl}
 
-
-def fs_dual(src):
-    """main0_d: output 1 as [[color(0), index(1)]], the only second source Metal reads (its compiler crashes on a pipeline blending with an absent one), for
-    dual_want.tsv shaders that write exactly colours 0 and 1. → main0_d, or None"""
-    st = re.search(r'struct main0_out\s*\{(.*?)\};', src, re.S)
-    if not st: return None
-    try: e = dmsh_side.entry(src, 'main0')
-    except ValueError: e = None
-    if not e: return None
-    mem = re.findall(r'^\s*(\w+)\s+(\w+)\s*(\[\[[^\]]*\]\])?;', st.group(1), re.M)
-    if sorted(at for _, _, at in mem if 'color(' in at) != ['[[color(0)]]', '[[color(1)]]']: return None
-    struct = 'struct main0_out_d\n{\n' + ''.join(f'    {ty} {nm} {"[[color(0), index(1)]]" if at == "[[color(1)]]" else at};\n' for ty, nm, at in mem) + '};\n\n'
-    return '\n' + struct + dmsh_side.calling(e, 'main0_d', 'main0_out_d', 'return main0_out_d{' + ', '.join(f'out.{nm}' for _, nm, _ in mem) + '};')

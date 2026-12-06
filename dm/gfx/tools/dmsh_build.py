@@ -25,10 +25,6 @@ import shader_lib, romfs
 _g = shader_lib.read_stamp(out).get('game')   # one chain version serves every game: the stamp keeps two games apart
 if _g and _g != GAME.id: sys.exit(f'[RED] {out} holds the shader libraries of game {_g}, not {GAME.id}: give each game its own output directory')
 MAP = str(GAME.table('shader_map.tsv'))
-BF_WANT_FILE = str(GAME.table('bf_want.tsv'))
-BF_WANT = {line.strip() for line in open(BF_WANT_FILE) if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(BF_WANT_FILE) else set()
-DUAL_WANT_FILE = str(GAME.table('dual_want.tsv'))
-DUAL_WANT = {line.split()[0] for line in open(DUAL_WANT_FILE) if line.strip() and not line.lstrip().startswith('#')} if os.path.exists(DUAL_WANT_FILE) else set()
 XC = [*dmsh_chain.CROSS_MSL, '--msl-pad-fragment-output']
 
 _cas = os.environ.get('DMSH_CAS') or cache_root
@@ -87,8 +83,7 @@ def shader_key(key, name, rec):
     map_row = MAP_ROWS.get(key, 'missing'.encode()) + MAP_CONFLICT_ROWS.get(key, b'')
     payload = (b'record\0' + rec + b'\0map\0' + map_row + b'\0pc\0' + pc +
                b'\0tools\0' + TOOL_FP + b'\0code\0' + CODE_FP.encode() +
-               b'\0rule\0' + shader_rule_source(name) + b'\0profile\0' + PROFILE_ROWS + b'\0pairs\0' + ','.join(sorted(PAIRS.get(key, ()))).encode() +
-               b'\0dual\0' + (b'1' if key in DUAL_WANT else b'0'))
+               b'\0rule\0' + shader_rule_source(name) + b'\0profile\0' + PROFILE_ROWS + b'\0pairs\0' + ','.join(sorted(PAIRS.get(key, ()))).encode())
     return hashlib.sha256(payload).hexdigest()
 def pair_keyed(digest, pixel_digests):
     return hashlib.sha256((digest + '\0' + ','.join(pixel_digests)).encode()).hexdigest()
@@ -252,7 +247,7 @@ def pull_finish(key, full, refl):
         try: os.unlink(lib)
         except FileNotFoundError: pass
     v, info = dmsh_pull.variant(full)
-    if not v:
+    if not v or not isinstance(info, dict):
         PULL_STATS['no stage input' if info == 'no stage input' else 'not generated'] += 1
         if info != 'no stage input': print(f'[RED] {key}: no pulling library ({info}): its pipelines are always built for the draw\'s vertex layout', flush=True)
         drop()
@@ -365,7 +360,7 @@ def ps_libraries(key, msl, full, bindings):
     src, info = dmsh_side.unit(full)
     typed = {'main0_u'} if re.search(r'\bfragment\s+main0_out_u\s+main0_u\s*\(', full) else set()
     side = (set(info['alpha'] + info['logic']) if src else set()) | typed
-    folded, fmeta = dmsh_fetch.fold(src or full, bindings, om_only_ok=key in BF_WANT)
+    folded, fmeta = dmsh_fetch.fold(src or full, bindings)
     for unit, fetch in ([(folded, fmeta)] if folded else []) + ([(src or full, None)] if src or typed else []):
         unit = late_discard(key, unit)
         unit = dmsh_varying.pixel(unit, VARYING.get(key))   # last: the fold reads the float4 forms, as a cache hit's stored source keeps them
@@ -488,7 +483,7 @@ def job_for(key, name, rec, w):
 
 RULES = []
 # CODE_FP: the code form (no comments, docstrings, layout) of this file and of the modules that run only on a cache miss; test_dmsh_code_fp.py checks the list.
-CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(open(m.__file__, 'r').read()) for m in (dmsh_chain, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_metalwa, dmsh_varying, abi))
+CODE_FP = hashlib.sha256(source_without_rule_bodies() + b''.join(b'\0' + dmsh_chain.code_form(inspect.getsource(m)) for m in (dmsh_chain, dmsh_atomic, dmsh_wide, dmsh_meshstage, dmsh_rewrite, dmsh_ndsr, dmsh_reflect, dmsh_entry, dmsh_ampere, dmsh_side, dmsh_metalwa, dmsh_varying, abi))
                          + b'\0' + inspect.getsource(dmsh_fetch.screen_varyings).encode()
                          + b'\0abi\0' + repr(sorted(abi.VALUES.items())).encode()).hexdigest()
 TOOL_FP = tool_fingerprint().encode()
@@ -775,16 +770,15 @@ def finish(key, w, j, c1):
         if discard: full += dmsh_entry.vs_discard(single)
         open(msl, 'w').write(full)
     fu = dmsh_entry.fs_uint(src) if j['stage'] == 'ps' else None
-    fd = dmsh_entry.fs_dual(src) if j['stage'] == 'ps' and key in DUAL_WANT else None
     early = j['stage'] == 'ps' and dmsh_reflect.pool_early_variant(src)   # main0 with early tests beside it (docs/reference/shaders.md#texture-read-tracking-delayed-depth-rejection)
-    shared = dmsh_side.shared_body(src) if fu or fd or early else None
+    shared = dmsh_side.shared_body(src) if fu or early else None
     early_src = ''
     if shared and early and (m0 := dmsh_side.entry(src, 'main0')) and not m0['attr']:
         early_src = dmsh_side.calling({**m0, 'attr': '[[early_fragment_tests]] '}, 'main0_early', m0['ret'], 'return out;')
-    if shared and (fu or fd or early_src):
+    if shared and (fu or early_src):
         plain = src
-        open(msl, 'w').write(shared + (fu or '') + (fd or '') + early_src)
-    else: fu = fd = None
+        open(msl, 'w').write(shared + (fu or '') + early_src)
+    else: fu = None
     try: binds = dmsh_reflect.reflect(key, mesh['kind'] if mesh else j['stage'], src, res)   # before the compile: the readable-tile version needs the texture slots
     except ValueError as e: return 'reflection failed', str(e)[:160], None
     if j['stage'] == 'ps':
@@ -798,10 +792,10 @@ def finish(key, w, j, c1):
         return {}, False
     try: side, cut = compile_libraries()
     except subprocess.CalledProcessError as e:
-        if not fu and not fd and not early_src: return 'metal failed', str(e)[:160], None
-        lost = [name for name, extra in (('integer output', fu), ('dual source', fd), ('pool early depth', early_src)) if extra]   # kept in the reflection, as a cache hit compiles nothing
+        if not fu and not early_src: return 'metal failed', str(e)[:160], None
+        lost = [name for name, extra in (('integer output', fu), ('pool early depth', early_src)) if extra]   # kept in the reflection, as a cache hit compiles nothing
         open(msl, 'w').write(plain)   # extras: a library that does not build with them is built without
-        fu = fd = None; early_src = ''
+        fu = None; early_src = ''
         try: side, cut = compile_libraries()
         except subprocess.CalledProcessError as e: return 'metal failed', str(e)[:160], None
     clone(msl, os.path.join(out, key + '_b.metal'))
@@ -814,7 +808,7 @@ def finish(key, w, j, c1):
             **({'mesh_spill': 1} if mesh and mesh.get('spill') else {}),
             'entry': entry.group(2) if entry else 'main0', 'msl_entry_kind': entry.group(1) if entry else None, **({'entry_z': 'main0_z'} if j['stage'] == 'vs' else {}),
             **({'entry_discard': 'main0_discard'} if discard else {}),
-            **({'entry_u': 'main0_u', **{f'entry_u_{k}': True for k, v in dmsh_entry.typed_ops(fu).items() if v}} if fu else {}), **({'entry_d': 'main0_d'} if fd else {}), **({'entry_early': 'main0_early', **({'early_read_only': True} if early == 'read_only' else {})} if early_src else {}),
+            **({'entry_u': 'main0_u', **{f'entry_u_{k}': True for k, v in dmsh_entry.typed_ops(fu).items() if v}} if fu else {}), **({'entry_early': 'main0_early', **({'early_read_only': True} if early == 'read_only' else {})} if early_src else {}),
             **({'blend_zero': True} if blend0 else {}), **({'entries_lost': lost} if lost else {}),
             **({'first_store': [{'reg': next(b['reg'] for b in binds if b['msl_name'] == n), 'word': w, 'value': v} for n, w, v in first]} if first else {}),
             **({'tg_spill': spill} if spill else {}),

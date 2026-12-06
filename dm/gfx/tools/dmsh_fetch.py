@@ -196,7 +196,7 @@ def screen_varyings(msl):
     for e in entries: got &= _entry_screen(e.group(1), locn)
     return sorted(got)
 
-def fold(msl, bindings, om_only_ok=False):
+def fold(msl, bindings):
     """Each rewritable sample in main0's shared body becomes (fx_i == k ? fb_k : the sample); other callers pass -1 and zeros, which the always-inline body folds back,
     so they need no function constants. → (source, {'calls', 'mixed_regs', 'outputs'}), or (None, why)"""
     src = dmsh_side.shared_body(msl)
@@ -233,8 +233,7 @@ def fold(msl, bindings, om_only_ok=False):
         out_parts.append(f'({sel}{m.group(0)})')
         pos = m.end()
         calls.append({'fc': i, 'tex_reg': reg[member], **how})
-    if not calls and not om_only_ok:
-        return None, 'no rewritable sample'
+    if not calls: return None, 'no rewritable sample'
     # Mixed-use slots stay off tile reads: the two kinds of read would not see the same data
     conv = collections.Counter(c['tex_reg'] for c in calls)
     mixed = sorted({reg[mb] for mb in reg if mb in tex and text.count(f'spvDescriptorSet0.{mb}.') > conv[reg[mb]]})
@@ -243,18 +242,16 @@ def fold(msl, bindings, om_only_ok=False):
     outs = [(t, n, int(c)) for t, n, c in re.findall(r'(\w+) (m_\d+) \[\[color\((\d+)\)\]\];', om.group(1))]
     if not outs or len(outs) > 4 or re.sub(r'\w+ m_\d+ \[\[color\(\d+\)\]\];', '', om.group(1)).strip(): return None, 'the output struct is not plain color outputs (or has more than 4)'
     rest = src[end:]
-    if calls:
-        params = [f'int fx{i}' for i in range(len(calls))] + [f'float4 fb{k}' for k in range(NFB)]
-        off = ', '.join(['-1'] * len(calls) + ['float4(0.0)'] * NFB)
-        sig = src[start:head - 1]
-        sig += (', ' if not sig.endswith('(') else '') + ', '.join(params) + ')'
-        parts, at = [], 0
-        for m in re.finditer(r'\bdm_body_main0\(', rest):
-            close = dmsh_side._close(rest, m.end(), '(', ')') - 1
-            parts += [rest[at:close], (', ' if rest[m.end():close].strip() else '') + off]
-            at = close
-        rest = ''.join(parts) + rest[at:]
-    else: sig = src[start:head]
+    params = [f'int fx{i}' for i in range(len(calls))] + [f'float4 fb{k}' for k in range(NFB)]
+    off = ', '.join(['-1'] * len(calls) + ['float4(0.0)'] * NFB)
+    sig = src[start:head - 1]
+    sig += (', ' if not sig.endswith('(') else '') + ', '.join(params) + ')'
+    parts, at = [], 0
+    for m in re.finditer(r'\bdm_body_main0\(', rest):
+        close = dmsh_side._close(rest, m.end(), '(', ')') - 1
+        parts += [rest[at:close], (', ' if rest[m.end():close].strip() else '') + off]
+        at = close
+    rest = ''.join(parts) + rest[at:]
     consts = ''.join(f'constant int FX_{c["fc"]} [[function_constant({c["fc"]})]];\n' for c in calls) + \
              ''.join(f'constant bool FB_{k} [[function_constant({32 + k})]];\n' for k in range(NFB)) + \
              ''.join(f'constant bool OM_{j}_{k} [[function_constant({64 + 8 * j + k})]];\n' for j in range(len(outs)) for k in range(NFB))
@@ -264,8 +261,8 @@ def fold(msl, bindings, om_only_ok=False):
     # a colour the pipeline does not read (FB_k false) is not passed to the body
     members = ''.join(f'    {t} {n}_at{k} [[color({k}), function_constant(OM_{j}_{k})]];\n' for j, (t, n, c) in enumerate(outs) for k in range(NFB))
     fbs = [f'float4 fb{k} [[color({k}), function_constant(FB_{k})]]' for k in range(NFB)]
-    args = ', '.join(([e['args']] if e['args'] else []) + ([f'FX_{i}' for i in range(len(calls))] + [f'_fb{k}' for k in range(NFB)] if calls else []))
-    load = ''.join(f'    float4 _fb{k} = float4(0.0);\n    if (FB_{k}) _fb{k} = fb{k};\n' for k in range(NFB)) if calls else ''
+    args = ', '.join(([e['args']] if e['args'] else []) + [f'FX_{i}' for i in range(len(calls))] + [f'_fb{k}' for k in range(NFB)])
+    load = ''.join(f'    float4 _fb{k} = float4(0.0);\n    if (FB_{k}) _fb{k} = fb{k};\n' for k in range(NFB))
     put = ''.join(f'    if (OM_{j}_{k}) out.{n}_at{k} = r.{n};\n' for j, (t, n, c) in enumerate(outs) for k in range(NFB))
     main0_f = (f'\nstruct main0_out_f\n{{\n{members}}};\n\n{e["attr"]}fragment main0_out_f main0_f({", ".join(e["params"] + fbs)})\n{{\n'
                f'{load}    main0_out r = dm_body_main0({args});\n    main0_out_f out = {{}};\n{put}    return out;\n}}\n')

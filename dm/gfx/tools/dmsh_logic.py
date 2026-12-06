@@ -1,6 +1,6 @@
 # Logic operation entry points (<entry>_l): NVN's logic op combines the written bits with the target's (integer and normalized targets); Metal has none.
 # A float output goes through its target's stored bits; a zero mask (float or sRGB target) passes it through. Each attachment read depends on DMSH_LOGIC_FC + n,
-# as Metal refuses a pipeline reading an attachment the pass lacks. main0_d gets none: a logic operation replaces blending.
+# as Metal refuses a pipeline reading an attachment the pass lacks.
 import re
 import dmsh_abi
 

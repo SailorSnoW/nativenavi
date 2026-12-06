@@ -833,68 +833,6 @@ static void pass_split_queued_case(void) {
     mtl_tex_release(&colour);
 }
 
-// output mapping only: main0 writes magenta to color(0); with OM_0_1 attachment 1 is magenta, attachment 0 the clear colour
-static void om_case(const char *dir) {
-    int before = failed; NSString *d = @(dir);
-    NSData *oj = [NSData dataWithContentsOfFile:[d stringByAppendingPathComponent:@"om.json"]];
-    NSDictionary *facts = oj ? [NSJSONSerialization JSONObjectWithData:oj options:0 error:nil] : nil;
-    NSArray *calls = facts[@"calls"], *outputs = facts[@"outputs"];
-    CHECK(facts && calls.count == 0 && outputs.count == 1, "the om-only fixture has no samples and one colour output");
-    NSError *e = nil;
-    id<MTLLibrary> bfl = lib_from_file([d stringByAppendingPathComponent:@"fedcba9876543212_bf.metallib"], &e);
-    CHECK(bfl && [bfl.functionNames containsObject:@"main0_f"], "the folded om-only library exposes main0_f");
-    if (!bfl) { printf("feedback output-mapping-only: %s\n", before == failed ? "PASS" : "FAIL"); return; }
-    MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
-    bool no = false;
-    for (int k = 0; k < 8; k++) {
-        [cv setConstantValue:&no type:MTLDataTypeBool atIndex:32 + k];
-        bool om = (k == 1);
-        [cv setConstantValue:&om type:MTLDataTypeBool atIndex:64 + k];
-    }
-    id<MTLFunction> ff = [bfl newFunctionWithName:@"main0_f" constantValues:cv error:&e];
-    CHECK(ff != nil, "main0_f specializes with OM_0_1");
-    if (!ff) { fprintf(stderr, "om specialize: %s\n", e.localizedDescription.UTF8String); printf("feedback output-mapping-only: FAIL\n"); return; }
-    id<MTLLibrary> vl = [g_dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
-        "vertex float4 v(uint i[[vertex_id]]) { return float4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0, 1); }\n"
-        options:nil error:&e];
-    CHECK(vl != nil, "the om-only vertex shader compiles");
-    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = [vl newFunctionWithName:@"v"]; pd.fragmentFunction = ff;
-    pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-    pd.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
-    id<MTLRenderPipelineState> ps = vl ? [g_dev newRenderPipelineStateWithDescriptor:pd error:&e] : nil;
-    CHECK(ps != nil, "the om-only remap pipeline compiles");
-    if (!ps) { fprintf(stderr, "om pipeline: %s\n", e.localizedDescription.UTF8String); printf("feedback output-mapping-only: FAIL\n"); return; }
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:4 height:4 mipmapped:NO];
-    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
-    id<MTLTexture> t0 = [g_dev newTextureWithDescriptor:td], t1 = [g_dev newTextureWithDescriptor:td];
-    id<MTLCommandQueue> q = [g_dev newCommandQueue];
-    id<MTLCommandBuffer> cb = [q commandBuffer];
-    MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    rpd.colorAttachments[0].texture = t0; rpd.colorAttachments[0].loadAction = MTLLoadActionClear; rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 1, 0, 1);
-    rpd.colorAttachments[1].texture = t1; rpd.colorAttachments[1].loadAction = MTLLoadActionClear; rpd.colorAttachments[1].storeAction = MTLStoreActionStore;
-    rpd.colorAttachments[1].clearColor = MTLClearColorMake(0, 1, 0, 1);
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
-    [enc setRenderPipelineState:ps];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-    [cb commit]; [cb waitUntilCompleted];
-    CHECK(cb.error == nil, "om-only GPU submission has no error");
-    uint8_t px0[64], px1[64];
-    [t0 getBytes:px0 bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0];
-    [t1 getBytes:px1 bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0];
-    int att0 = 1, att1 = 1;
-    for (int i = 0; i < 16; i++) {
-        const uint8_t *a = px0 + i * 4, *b = px1 + i * 4;
-        att0 &= a[0] == 0 && a[1] == 255 && a[2] == 0 && a[3] == 255;
-        att1 &= b[0] == 255 && b[1] == 0 && b[2] == 255 && b[3] == 255;
-    }
-    CHECK(att0, "attachment 0 stays the clear green; output 0 did not write there");
-    CHECK(att1, "attachment 1 is magenta: OM_0_1 moved colour 0");
-    printf("feedback output-mapping-only: %s\n", before == failed ? "PASS" : "FAIL");
-}
 // a draw writing depth and sampling its own depth attachment reads a copy taken after its pass ends (fb_depth_snap); the stand-in is RGBA8: only serials matter
 static void depth_snap_case(NvProg *pr) {
     int before = failed; NvShader *fs = pr->sh[1]; fs->rf.b[0].reg = 0;
@@ -1121,7 +1059,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (pipeline) slot_case(pr, pipeline, 3, 3);
     image_view_case(pr);
     swizzle_case();
-    if (argc == 2) { tile_case(argv[1]); fpos_case(argv[1]); om_case(argv[1]); }
+    if (argc == 2) { tile_case(argv[1]); fpos_case(argv[1]); }
     pool_depth_case();
     reuse_tables_case();
     cut_boundary_case();

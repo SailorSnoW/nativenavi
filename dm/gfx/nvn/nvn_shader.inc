@@ -120,7 +120,7 @@ static void shmap_read(void) {
 
 // A *_state is 0 untried, 1 loaded, 2 failed
 @interface NvShader : NSObject { @public
-    id<MTLFunction> fn, discard_fn, fn_d, early_fn;   // fn_d: the dual-source entry point; early_fn: main0 with early tests (dmsh_reflect.py pool_early_variant)
+    id<MTLFunction> fn, discard_fn, early_fn;   // early_fn: main0 with early tests (dmsh_reflect.py pool_early_variant)
     int early_read_only;   // early_fn only while depth is read-only: the shader discards
     // u_name: the typed-output entry point, in <key>_bx when u_side; ufn: it specialized per pipeline (typed_fn)
     NSString *u_name; id<MTLLibrary> ulib; NSMutableDictionary *ufn; int u_side, ulib_state, u_alpha, u_logic;
@@ -157,7 +157,7 @@ static void shmap_read(void) {
     NSString *ventry; id<MTLFunction> vfn; int vfn_state;   // ventry: the entry point loaded (by the depth mode)
     NSString *pentry, *wlentry, *vinentry;   // nil: ventry's name
     id<MTLFunction> pfn, wlfn; int pfn_state, has_pull;
-    id<MTLLibrary> alib; id<MTLFunction> afn[2]; int afn_state, has_alpha, has_bz;
+    id<MTLLibrary> alib; id<MTLFunction> afn; int afn_state, has_alpha, has_bz;
     id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic;
 } @end
 @implementation NvShader
@@ -605,10 +605,6 @@ static NvShader *shader_load(NSString *pc, int stage) {
                 o->u_name = nil;
             }
         }
-    }
-    if (stage == 1 && j[@"entry_d"]) {
-        o->fn_d = fn_load(lib, j[@"entry_d"], NULL);
-        if (!o->fn_d) MLOG("[RED] shader %s: no dual-source entry point %s in its library", pc.UTF8String, [j[@"entry_d"] UTF8String]);
     }
     if (o->rf.nb) {
         o->ae = [o->fn newArgumentEncoderWithBufferIndex:o->rf.abi];

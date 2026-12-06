@@ -67,7 +67,6 @@ static const char g_amp_mark, g_discard_mark;
 static const char g_fsp_mark;
 #define FSP_MARK ((const void *)&g_fsp_mark)
 static int pf_int_kind(MTLPixelFormat f);
-static const char *pso_fout_hint(NvShader *fs, const uint32_t cfmt[8], char *b, size_t n);
 // The class of each colour target (bit n: unsigned, bit 8 + n: signed): the hardware writes an output's bits whatever the shader computed, so the targets say what the outputs are
 // (docs/reference/shaders.md#integer-outputs-told-by-the-pipelines-targets). Not for a merged pass.
 static int pso_cls(const pso_key *k, NvShader *fs, uint32_t *cls) {
@@ -152,22 +151,19 @@ static uint32_t atest_key(NvShader *fs, const uint32_t cfmt[8], const uint8_t *l
     return 1;
 }
 static os_unfair_lock g_at_lock = OS_UNFAIR_LOCK_INIT;
-// fn's or fn_d's; a library failure is final for the shader
+// fn's; a library failure is final for the shader
 static id<MTLFunction> at_fn(NvShader *fs, id<MTLFunction> base) {
-    int w = !base ? -1 : base == fs->fn ? 0 : base == fs->fn_d ? 1 : -1;
-    if (w < 0 || !fs->has_alpha) return nil;
+    if (!base || base != fs->fn || !fs->has_alpha) return nil;
     os_unfair_lock_lock(&g_at_lock);
     NSError *e = nil;
     if (!fs->afn_state) {
         fs->afn_state = 2;
         id<MTLLibrary> lib = bx_lib(fs, &e); const char *why = lib ? NULL : "no library";
-        id<MTLFunction> own[2] = {fs->fn, fs->fn_d};
-        for (int i = 0; i < 2 && !why; i++) {
-            if (!own[i]) continue;
-            NSString *name = [own[i].name stringByAppendingString:@"_a"]; id<MTLFunction> f = fn_load(lib, name, &e);
+        if (!why) {
+            NSString *name = [fs->fn.name stringByAppendingString:@"_a"]; id<MTLFunction> f = fn_load(lib, name, &e);
             if (!f) why = "no entry point";
             else if (!fn_args_match(fs, f)) why = "its argument buffer differs from the base library's";
-            else fs->afn[i] = f;
+            else fs->afn = f;
         }
         if (!why) {
             fs->afn_state = 1; fs->alib = lib;
@@ -176,7 +172,7 @@ static id<MTLFunction> at_fn(NvShader *fs, id<MTLFunction> base) {
         }
         else { static int n; if (n++ < 8) MLOG("[RED] alpha test entry points of %s not usable (%s%s%s): its alpha-tested draws go without the test", fs->key, why, e ? ": " : "", e ? e.localizedDescription.UTF8String : ""); }
     }
-    id f = fs->afn_state == 1 ? fs->afn[w] : nil;
+    id f = fs->afn_state == 1 ? fs->afn : nil;
     os_unfair_lock_unlock(&g_at_lock);
     return f;
 }
@@ -306,7 +302,7 @@ static uint32_t lop_key(const pso_key *k, NvShader *fs, int merged) {
     return 1;
 }
 static os_unfair_lock g_lo_lock = OS_UNFAIR_LOCK_INIT;
-// targets: bit n = colour target n attached. The dual-source entry point has none (a logic operation replaces blending).
+// targets: bit n = colour target n attached
 static id<MTLFunction> lo_fn(NvShader *fs, id<MTLFunction> base, uint32_t targets) {
     NSString *name = base && base == fs->fn ? [fs->fn.name stringByAppendingString:@"_l"] : nil;
     if (!name || !fs->has_logic) return nil;
@@ -388,16 +384,13 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         else if (!need) {}
         else if (fs->u_name) RED_ONCE(152, "shader %s: a colour target of this pipeline (classes 0x%x) is not of the class main0 declares, and its typed-output entry point did not specialize "
                                       "for it (the line above): the target takes undefined values", fs->key, cls);
-        else { char hint[200]; RED_ONCE(152, "shader %s: a colour target of this pipeline (classes 0x%x) is not of the class main0 declares, and it has no typed-output entry point (dmsh_entry.py "
-                                        "fs_uint: main0 of a shape it does not know): the target takes undefined values%s", fs->key, cls, pso_fout_hint(fs, k->cfmt, hint, sizeof hint)); }
+        else RED_ONCE(152, "shader %s: a colour target of this pipeline (classes 0x%x) is not of the class main0 declares, and it has no typed-output entry point (dmsh_entry.py "
+                           "fs_uint: main0 of a shape it does not know): the target takes undefined values", fs->key, cls);
     }
-    // Dual-source: output 1 is then no colour output (Maxwell leaves its attachment as it was). Without the dual entry point the second source is zero: passing the state as it is
-    // crashes Metal 4's blend compiler (MTLCompilerService in buildBlendFactor).
-    int dual = !k->logic && fs && !fsfn && fs->rf.color_known && (fs->rf.color_mask & 2) && d.fragmentFunction == fs->fn && pso_reads_src1(k, merged), dual_fn = 0;
-    if (dual && fs->fn_d) { d.fragmentFunction = fs->fn_d; dual_fn = 1; }
-    else if (dual) { want_note(&g_dual_want, fs->key);
-        RED_ONCE(26, "shader %s writes output 1 and a pipeline blends with it as the second source, but it has no dual-source entry point: the second source counts as zero "
-                 "(add its key to the profile's dual_want.tsv; DM_NVN_DUAL_WANT=<file> lists every such shader)", fs->key); }
+    // Dual-source blending: the chain makes no dual-source entry point, so the second source counts as zero. Passing the state as it is crashes Metal 4's blend compiler
+    // (MTLCompilerService in buildBlendFactor).
+    int dual = !k->logic && fs && !fsfn && fs->rf.color_known && (fs->rf.color_mask & 2) && d.fragmentFunction == fs->fn && pso_reads_src1(k, merged);
+    if (dual) RED_ONCE(26, "shader %s writes output 1 and a pipeline blends with it as the second source, but it has no dual-source entry point: the second source counts as zero", fs->key);
     if (k->atest && fs && !typed_at) {
         id<MTLFunction> af = fsfn ? nil : at_fn(fs, d.fragmentFunction);
         if (af) d.fragmentFunction = af;
@@ -424,7 +417,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         uint32_t m = l == 0xff ? 0 : (k->chmask >> (4 * l)) & 0xf;
         // Outputs the shader does not write: zero write mask, no blending. Maxwell leaves those targets untouched, Metal leaves them undefined
         // (docs/reference/rendering.md#no-writes-to-colour-outputs-the-shader-does-not-write).
-        int unwritten = fs && fs->rf.color_known && !fsfn && l != 0xff && (!(fs->rf.color_mask >> l & 1) || (dual_fn && l == 1));
+        int unwritten = fs && fs->rf.color_known && !fsfn && l != 0xff && !(fs->rf.color_mask >> l & 1);
         if (unwritten) m = 0;
         // components outside the shader's output map (SPH word 18): the GPU leaves them, Metal writes them undefined
         else if (fs && fs->rf.omap_known && !fsfn && l != 0xff) m &= fs->rf.omap >> (4 * l) & 0xf;
@@ -432,7 +425,7 @@ static MTLRenderPipelineDescriptor *pso_desc(const pso_key *k, NvShader *vs, NvS
         // integer targets: Maxwell ignores their blend enable; Metal refuses the pipeline
         if (!k->logic && l != 0xff && k->blend_en >> l & 1 && !unwritten && !pf_int_kind(c.pixelFormat)) {
             blend_st bl = adv_blend(k->blend[l]);
-            if (fs && fs->rf.color_known && (!(fs->rf.color_mask & 2) || (dual && !dual_fn)) && !fsfn) {
+            if (fs && fs->rf.color_known && (!(fs->rf.color_mask & 2) || dual) && !fsfn) {
                 bl.src_rgb = blend_zero_src1(bl.src_rgb); bl.dst_rgb = blend_zero_src1(bl.dst_rgb);
                 bl.src_a = blend_zero_src1(bl.src_a); bl.dst_a = blend_zero_src1(bl.dst_a);
             }

@@ -66,7 +66,7 @@ class LogicVariant(unittest.TestCase):
         self.assertIn('float4 dm_fb0 [[color(0), function_constant(dm_lfb0)]], float4 dm_fb1 [[color(1), function_constant(dm_lfb1)]], ' + STATE + ')', v)
         self.assertEqual(v.count('if (dm_lfb0) dm_r.m_0 = float4(dm_logic_norm(float4(dm_r.m_0), dm_fb0, dm_lop, 0u));'), 1)
 
-    def test_only_the_entry_points_the_host_takes(self):   # the dual-source entry point stays out: a logic operation takes the place of blending
+    def test_only_the_entry_points_the_host_takes(self):   # only main0's: another fragment entry point stays out
         dual = BASE + '\nstruct main0_out_d\n{\n    float4 m_0 [[color(0), index(0)]];\n    float4 m_1 [[color(0), index(1)]];\n};\n\nfragment main0_out_d main0_d(float4 gl_FragCoord [[position]])\n{\n    return main0_out_d{float4(0.0), float4(1.0)};\n}\n'
         v, entries = variant(dual)
         self.assertEqual(entries, []); self.assertNotIn('main0_d_l', v)
@@ -146,7 +146,7 @@ def fixture(out, mtl=None):   # Actual build reflection and libraries, starting 
     ns = {}
     exec(compile(build_imports(tree), 'dmsh_build.py', 'exec'), ns)
     ns.update(loc={key: ('synthetic', 0)}, pc_of={key: []}, out=str(out), w=str(work), CHAIN=dmsh_chain.version(),
-              BF_WANT=set(), DUAL_WANT=set(), VARYING={}, SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
+              VARYING={}, SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
               SPIRV_CROSS='synthetic-msl', XC=[], clone=shutil.copyfile,
               dmsh_pch=types.SimpleNamespace(spawn_run=lambda *a, **kw: subprocess.CompletedProcess(a, 0)),
               MTL=mtl)

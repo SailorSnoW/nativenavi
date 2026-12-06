@@ -27,7 +27,6 @@ def load(path=HEADER):
 
 
 VALUES = load()
-KINDS = {v for k, v in VALUES.items() if k.startswith('KIND_')}
 if set(VALUES) & set(globals()): raise ValueError(f'{HEADER}: names this module uses itself: {sorted(set(VALUES) & set(globals()))}')
 
 

@@ -2,13 +2,13 @@
 spellings (a product with 1.0 / w either way round, a quotient) and not when a name is assigned twice or the components come from different outputs; screen_varyings finds the
 clip → screen varying ((x + w) / 2, (w − y) / 2, ·, w) of gl_Position in every vertex entry point, after branches, and not with a flipped y, another w, an assignment in a branch,
 an early return or a uniform coefficient; a sample at gl_FragCoord.xy [/ render scale] times a uniform is marked 'frag_pos' with its uniform references, and not at another
-position, scale or uniform; the readable-tile version main0_f compiles for the Mac, beside the other entry points calling main0's body (main0_d, a compile unit's), with
+position, scale or uniform; the readable-tile version main0_f compiles for the Mac, beside the other entry points calling main0's body (main0_u, a compile unit's), with
 only the body rewritten and main0 without function constants. With --fixture <dir>, writes t_feedback.m's tile-read shaders: fb_vs.metal, fb_fs.metal, the readable-tile library
 fedcba9876543210_bf.metallib (main0_f, cut from the shader's compile as the build cuts it) and facts.json (the vertex shader's screen varyings and the fragment shader's calls), the
-pixel-position shader fb_pos.metal with fedcba9876543211_bf.metallib and pos.json, and the output-mapping-only fedcba9876543212_bf.metallib with om.json"""
+pixel-position shader fb_pos.metal with fedcba9876543211_bf.metallib and pos.json"""
 import json, pathlib, subprocess, sys, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'tools'))
-import dmsh_abi, dmsh_fetch, dmsh_rewrite, dmsh_side, pso_offline
+import dmsh_abi, dmsh_entry, dmsh_fetch, dmsh_rewrite, dmsh_side, pso_offline
 
 # A decal vertex shader as spirv-cross writes it, cut down (a full-screen triangle with w = 2 in place of the decal box), and a branch first
 VS = '''#include <metal_stdlib>
@@ -149,25 +149,6 @@ fragment main0_out main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[b
 """
 POS_KEY = 'fedcba9876543211'
 
-# Output-mapping-only: no rewritable sample, but the host still needs a readable-tile version so colour
-# outputs can move (bf_want.tsv / om_only_ok). Magenta on color(0); main0_f remaps it through OM_0_k.
-FS_OM = """#include <metal_stdlib>
-using namespace metal;
-
-struct main0_out
-{
-    float4 m_46 [[color(0)]];
-};
-
-fragment main0_out main0()
-{
-    main0_out out = {};
-    out.m_46 = float4(1.0, 0.0, 1.0, 1.0);
-    return out;
-}
-"""
-OM_KEY = 'fedcba9876543212'
-
 
 
 def compile_lib(src, root, name, sdk='macosx'):   # → the library path; CalledProcessError with the compiler's message
@@ -307,33 +288,6 @@ class ScreenVaryings(unittest.TestCase):
         self.assertEqual(dmsh_fetch.screen_varyings(early), [], 'an early return')
 
 
-class OutputMappingOnly(unittest.TestCase):
-    def test_refused_without_the_flag(self):
-        v, meta = dmsh_fetch.fold(FS_OM, [])
-        self.assertIsNone(v)
-        self.assertEqual(meta, 'no rewritable sample')
-
-    def test_folded_with_the_flag(self):
-        v, meta = dmsh_fetch.fold(FS_OM, [], om_only_ok=True)
-        self.assertIsNotNone(v)
-        self.assertEqual(meta['calls'], [])
-        self.assertEqual(meta['outputs'], [{'color': 0, 'type': 'float4'}])
-        self.assertIn('fragment main0_out_f main0_f(', v)
-        self.assertIn('static __attribute__((always_inline)) main0_out dm_body_main0(', v)
-        self.assertIn('constant bool OM_0_0 [[function_constant(64)]]', v)
-        self.assertIn('constant bool OM_0_1 [[function_constant(65)]]', v)
-        self.assertIn('if (OM_0_1) out.m_46_at1 = r.m_46;', v)
-        self.assertNotIn('constant int FX_0', v)
-
-    def test_compiles_on_both_platforms(self):
-        v, _ = dmsh_fetch.fold(FS_OM, [], om_only_ok=True)
-        with tempfile.TemporaryDirectory() as d:
-            for sdk in ('macosx',):
-                with self.subTest(sdk=sdk):
-                    try: compile_lib(v, pathlib.Path(d), 'om_' + sdk, sdk)
-                    except subprocess.CalledProcessError as e: self.fail(e.stderr)
-
-
 def tile_library(src, root, name, side=frozenset(), sdk='macosx'):
     """The libraries ps_libraries cuts from a folded source: (base, side..., main0_f) as files root/<name>_<i>.metallib; raises AssertionError unless main0_f, alone in the last, declares
     function constants and the base's entry points none (the logic operation entry points have their own)"""
@@ -347,40 +301,37 @@ def tile_library(src, root, name, side=frozenset(), sdk='macosx'):
     return libs
 
 
-# A pixel shader with two outputs, as the dual-source entry point main0_d wants (dmsh_entry.py fs_dual), with FS's projective sample
+# A pixel shader with two outputs, with FS's projective sample
 FS2 = FS.replace('    float4 m_46 [[color(0)]];\n', '    float4 m_46 [[color(0)]];\n    float4 m_47 [[color(1)]];\n').replace('    return out;', '    out.m_47 = _84;\n    return out;')
 
 
 class OtherEntryPoints(unittest.TestCase):
-    def dual(self):   # as dmsh_build.py finish writes it: main0's body shared, main0_d calling it
-        e = dmsh_side.entry(FS2, 'main0')
-        return dmsh_side.shared_body(FS2) + '\nstruct main0_out_d\n{\n    float4 m_46 [[color(0)]];\n    float4 m_47 [[color(0), index(1)]];\n};\n\n' + \
-            dmsh_side.calling(e, 'main0_d', 'main0_out_d', 'return main0_out_d{out.m_46, out.m_47};')
+    def typed(self):   # as dmsh_build.py finish writes it: main0's body shared, main0_u calling it
+        return dmsh_side.shared_body(FS2) + dmsh_entry.fs_uint(FS2)
 
     def test_only_the_body_is_rewritten(self):
-        v, meta = dmsh_fetch.fold(self.dual(), BINDINGS)
+        v, meta = dmsh_fetch.fold(self.typed(), BINDINGS)
         self.assertIsNotNone(v, meta)
         self.assertEqual(len(meta['calls']), 1)
         self.assertEqual(v.count('fx0 == 0 ? fb0 : '), 1)
-        self.assertEqual(v.count('dm_body_main0(in, spvDescriptorSet0, -1, float4(0.0)'), 2)   # main0 and main0_d turn the tile read off
+        self.assertEqual(v.count('dm_body_main0(in, spvDescriptorSet0, -1, float4(0.0)'), 2)   # main0 and main0_u turn the tile read off
 
-    def test_a_copy_of_the_body_is_left_alone(self):   # main0_d as a copy of main0: its sample has no fb0 to read
-        copy = FS2 + '\nstruct main0_out_d\n{\n    float4 m_46 [[color(0)]];\n    float4 m_47 [[color(0), index(1)]];\n};\n\n' + \
-            FS2[FS2.index('fragment main0_out main0('):].replace('fragment main0_out main0(', 'fragment main0_out_d main0_d(').replace('return out;', 'return main0_out_d{out.m_46, out.m_47};')
+    def test_a_copy_of_the_body_is_left_alone(self):   # main0_c as a copy of main0: its sample has no fb0 to read
+        copy = FS2 + '\n' + FS2[FS2.index('fragment main0_out main0('):].replace('fragment main0_out main0(', 'fragment main0_out main0_c(')
         v, meta = dmsh_fetch.fold(copy, BINDINGS)
         self.assertEqual((len(meta['calls']), v.count('fx0 == 0 ? fb0 : ')), (1, 1))
         with tempfile.TemporaryDirectory() as d:
             try: tile_library(v, pathlib.Path(d), 'copy')
             except subprocess.CalledProcessError as e: self.fail(e.stderr)
 
-    def test_builds_beside_a_dual_source_entry_point(self):
-        v, _ = dmsh_fetch.fold(self.dual(), BINDINGS)
+    def test_builds_beside_the_typed_output_entry_point(self):
+        v, _ = dmsh_fetch.fold(self.typed(), BINDINGS)
         with tempfile.TemporaryDirectory() as d:
-            try: tile_library(v, pathlib.Path(d), 'dual')
+            try: tile_library(v, pathlib.Path(d), 'typed', {'main0_u'})
             except subprocess.CalledProcessError as e: self.fail(e.stderr)
 
     def test_builds_in_a_compile_unit(self):   # the base, the alpha test and logic operation entry points and main0_f from one compile
-        for name, src in (('unit', FS), ('unit_dual', self.dual())):
+        for name, src, typed in (('unit', FS, set()), ('unit_typed', self.typed(), {'main0_u'})):
             with self.subTest(name):
                 u, info = dmsh_side.unit(src)
                 self.assertIsNotNone(u, info)
@@ -388,15 +339,15 @@ class OtherEntryPoints(unittest.TestCase):
                 self.assertIsNotNone(v, meta)
                 with tempfile.TemporaryDirectory() as d:
                     for sdk in ('macosx',):
-                        try: tile_library(v, pathlib.Path(d), name + sdk, set(info['alpha'] + info['logic']), sdk)
+                        try: tile_library(v, pathlib.Path(d), name + sdk, set(info['alpha'] + info['logic']) | typed, sdk)
                         except subprocess.CalledProcessError as e: self.fail(e.stderr)
 
 
 def fixture(out):
     out = pathlib.Path(out); out.mkdir(parents=True, exist_ok=True)
     (out / 'fb_vs.metal').write_text(VS); (out / 'fb_fs.metal').write_text(FS); (out / 'fb_pos.metal').write_text(FS_POS)
-    for src, key, name, facts, om in ((FS, FS_KEY, 'v', 'facts.json', False), (FS_POS, POS_KEY, 'vp', 'pos.json', False), (FS_OM, OM_KEY, 'vom', 'om.json', True)):
-        v, meta = dmsh_fetch.fold(src, BINDINGS if not om else [], om_only_ok=om)
+    for src, key, name, facts in ((FS, FS_KEY, 'v', 'facts.json'), (FS_POS, POS_KEY, 'vp', 'pos.json')):
+        v, meta = dmsh_fetch.fold(src, BINDINGS)
         tile_library(v, out, name)[-1].rename(out / f'{key}_bf.metallib')
         (out / facts).write_text(json.dumps({**({'screen': dmsh_fetch.screen_varyings(VS)} if src is FS else {}), 'calls': meta['calls'], 'outputs': meta['outputs']}))
 

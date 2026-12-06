@@ -37,7 +37,7 @@ BASELINE = {
 REPLAY_PARTS = re.findall(r'^#include "(nvn_\w+\.inc)"', (REPO / 'dm/gfx/nvn/nvn_mtl.m').read_text(), re.M)   # the replay layer: nvn_mtl.m and the parts it includes
 for _part in REPLAY_PARTS: BASELINE.setdefault(f'dm/gfx/nvn/{_part}', {})
 NUMBERS = {v for v in abi.VALUES.values() if isinstance(v, int) and v >= 0x100}   # the offsets and sizes distinctive enough to find as literals (not 8, 16, 0x20 or 128)
-KINDS = {k for k in abi.KINDS if len(k) > 1}   # the kind strings, likewise: not DMSH_KIND_UNKNOWN's "?", every log line's placeholder for a missing name (nvn_mtl.m has three)
+KINDS = {v for n, v in abi.VALUES.items() if n.startswith('KIND_') and len(v) > 1}   # the kind strings, likewise: not DMSH_KIND_UNKNOWN's "?", every log line's placeholder for a missing name (nvn_mtl.m has three)
 C_TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/|\b0[xX][0-9A-Fa-f]+\b', re.S)
 
 

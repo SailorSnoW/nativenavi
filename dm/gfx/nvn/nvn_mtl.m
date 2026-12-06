@@ -1004,48 +1004,6 @@ static void defer_idle_commit(void) {
     if (res_pending()) defer_kick();
 }
 
-// Shader keys appended once to the list file the environment names; 16 hex digits, with or without the route suffix
-typedef struct { const char *env; pthread_mutex_t mu; char **keys; size_t n, cap; int loaded; } want_list;
-static void want_add(want_list *w, const char *key) {   // w->mu held
-    if (w->n == w->cap) {
-        w->cap = w->cap ? w->cap * 2 : 64;
-        w->keys = dm_realloc(w->keys, w->cap * sizeof *w->keys, "the shader key list");
-    }
-    w->keys[w->n++] = strdup(key);
-}
-static void want_note(want_list *w, const char *key) {
-    const char *path = getenv(w->env);
-    if (!path || !key || strlen(key) < 16 || (key[16] && key[16] != '_')) return;
-    for (int i = 0; i < 16; i++) if (!((key[i] >= '0' && key[i] <= '9') || (key[i] >= 'a' && key[i] <= 'f') || (key[i] >= 'A' && key[i] <= 'F'))) return;
-    char k16[17];
-    memcpy(k16, key, 16);
-    k16[16] = 0;
-    pthread_mutex_lock(&w->mu);
-    if (!w->loaded) {
-        FILE *f = fopen(path, "r");
-        char line[64];
-        if (f) {
-            while (fgets(line, sizeof line, f)) {
-                char *e = strpbrk(line, "\r\n");
-                if (e) *e = 0;
-                if (strlen(line) != 16) continue;
-                want_add(w, line);
-            }
-            fclose(f);
-        }
-        w->loaded = 1;
-    }
-    for (size_t i = 0; i < w->n; i++) if (!strcmp(w->keys[i], k16)) { pthread_mutex_unlock(&w->mu); return; }
-    want_add(w, k16);
-    FILE *f = fopen(path, "a");
-    if (f) {
-        fprintf(f, "%s\n", k16);
-        fclose(f);
-    }
-    pthread_mutex_unlock(&w->mu);
-}
-static want_list g_dual_want = {"DM_NVN_DUAL_WANT", PTHREAD_MUTEX_INITIALIZER};
-
 #include "nvn_pool.inc"
 #include "nvn_query.inc"
 #include "nvn_submit.inc"

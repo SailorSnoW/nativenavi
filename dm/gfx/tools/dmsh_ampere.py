@@ -11,10 +11,6 @@ def is_nvn2(ctl):
     return len(ctl) >= 0x48 and struct.unpack_from('<II', ctl) == (CTL_MAGIC, CTL_VERSION)
 
 
-def code_len(ctl):
-    return struct.unpack_from('<I', ctl, 0x44)[0]
-
-
 def inst_len(ctl):
     return struct.unpack_from('<I', ctl, 0x38)[0]
 

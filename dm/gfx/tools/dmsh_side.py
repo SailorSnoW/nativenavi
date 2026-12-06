@@ -28,13 +28,7 @@ def _params(s):   # commas inside <>, () or [] do not separate
     return out + ([s[at:].strip()] if s[at:].strip() else [])
 
 
-def _entry(msl, m):
-    attr, ret, name = m.groups()
-    head = _close(msl, m.end(), '(', ')')
-    body = msl.find('{', head) if head >= 0 else -1
-    end = _close(msl, body + 1, '{', '}') if body >= 0 else -1
-    if end < 0: raise ValueError(f'no body for {name}')
-    params = _params(msl[m.end():head - 1])
+def _decl_args(params, name):   # → (each parameter without its attributes, its name)
     decl, args = [], []
     for p in params:
         d = re.sub(r'\s*\[\[.*\]\]$', '', p)
@@ -42,6 +36,17 @@ def _entry(msl, m):
         if not a or 'function_constant' in p: raise ValueError(f'a parameter of {name}: {p[:80]}')
         decl.append(d)
         args.append(a.group(1))
+    return decl, args
+
+
+def _entry(msl, m):
+    attr, ret, name = m.groups()
+    head = _close(msl, m.end(), '(', ')')
+    body = msl.find('{', head) if head >= 0 else -1
+    end = _close(msl, body + 1, '{', '}') if body >= 0 else -1
+    if end < 0: raise ValueError(f'no body for {name}')
+    params = _params(msl[m.end():head - 1])
+    decl, args = _decl_args(params, name)
     return {'attr': attr, 'ret': ret, 'name': name, 'params': params, 'decl': ', '.join(decl), 'args': ', '.join(args), 'start': m.start(), 'head': head, 'end': end}
 
 
@@ -54,7 +59,7 @@ def entry(msl, name):   # the others are not read (a unit's _a and _l take funct
     return next((_entry(msl, m) for m in _ENTRY.finditer(msl) if m.group(3) == name), None)
 
 
-# main0's body once, called by main0, main0_u, main0_d and main0_f. always_inline: the constants main0_f passes fold
+# main0's body once, called by main0, main0_u and main0_f. always_inline: the constants main0_f passes fold
 _BODY = re.compile(r'static (__attribute__\(\(always_inline\)\) )?main0_out dm_body_main0\(')
 BODY = 'static __attribute__((always_inline)) main0_out dm_body_main0('
 
@@ -133,14 +138,7 @@ def vs_unit(full, pulled=None, shadowed=None):
     if 'return out;' not in z or gl != z.replace('return out;', VS_DEPTH + '\n    return out;'): raise ValueError('main0 is not main0_z with the depth line')
     taken = [n for n in (*VS_PULLED.values(), *VS_SHADOW.values(), 'main0_wl', 'main0_z_wl') if n in es] + [n for n in ('dm_vs_body', 'dm_wl_in') if n + '(' in full]
     if taken: raise ValueError(f'the source has a {taken[0]} already')
-    decl, args = [], []
-    for p in _params(e0['params']):
-        d = re.sub(r'\s*\[\[.*\]\]$', '', p)
-        a = re.search(r'(\w+)$', d)
-        if not a or 'function_constant' in p: raise ValueError(f'a parameter of main0: {p[:80]}')
-        decl.append(d)
-        args.append(a.group(1))
-    decl, args = ', '.join(decl), ', '.join(args)
+    decl, args = map(', '.join, _decl_args(_params(e0['params']), 'main0'))
     def calling(text, fn, n_gl, n_z):
         if (text.count(gl), text.count(z)) != (n_gl, n_z): raise ValueError(f'{text.count(gl)} and {text.count(z)} copies of the body where {int(n_gl)} and {int(n_z)} belong')
         return text.replace(gl, f'    main0_out out = {fn}({args});\n    {VS_DEPTH}\n    return out;\n}}\n').replace(z, f'    return {fn}({args});\n}}\n')

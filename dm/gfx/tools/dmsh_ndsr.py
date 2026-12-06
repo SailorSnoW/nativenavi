@@ -143,8 +143,6 @@ def s32(v):
 
 class Threads:
     """Per-thread values of one 128-thread threadgroup; one that depends on anything but the thread raises Refused"""
-    INT = {'int', 'uint', 'bool', 'short', 'ushort'}
-
     def __init__(self, defs, types, writes=None):
         self.defs, self.types, self.writes, self.memo = defs, types, writes or {}, {}
 

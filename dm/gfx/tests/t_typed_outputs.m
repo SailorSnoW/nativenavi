@@ -68,7 +68,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         int kind[4] = {0, m % 3, m / 3, -1};
         CHECK(typed_draw(vs, fs, kind, NVN_ALPHA_FUNC_LESS, q) == 1); CHECK(typed_draw(vs, fs, kind, NVN_ALPHA_FUNC_GREATER, q) == 0); draws += 2;
     }
-    CHECK(fs->ufn.count == 34u && fs->afn[0]);   // main0_u with its test per mix with an integer target; main0_a, with no constant, for all float
+    CHECK(fs->ufn.count == 34u && fs->afn);   // main0_u with its test per mix with an integer target; main0_a, with no constant, for all float
     printf("typed outputs: %d draws, %d checks, %d failed\n", draws, checks, failed);
     return failed != 0;
 } }

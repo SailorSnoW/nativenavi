@@ -40,7 +40,6 @@ MARK = '// dmsh_metalwa:'
 LANE = 'gl_SubgroupInvocationID'
 _SUBGROUP = re.compile(r'\b(?:simd_\w+|quad_\w+|spvSubgroup\w+|dm_mwa_ballot)\s*\(')
 _ATTR = re.compile(r'__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)')
-_BRACK = re.compile(r'\[\[[^\]]*\]\]')
 _ENTRY_RE = re.compile(r'^(?:\[\[[^\]]*\]\]\s*)*(?:kernel|fragment|vertex)\b|^\[\[(?:mesh|object)\]\]\b')
 _VERTEX_RE = re.compile(r'^(?:\[\[[^\]]*\]\]\s*)*vertex\s', re.M)
 _LANE_ATTR = re.compile(r'\b(\w+)\s*\[\[thread_index_in_simdgroup\]\]')
