@@ -349,7 +349,7 @@ static int fb_depth_snap(NvShader *fs, const nvn_rbind *b, int tid, uint64_t ser
     if (fresh) {
         if (g_enc) g_fb_split++;
         rp_flush();   // lands a waiting clear too
-        enc_b_copy_texture(blit(), base, (NSUInteger)sl, (NSUInteger)lv, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), e->snap, 0, 0, MTLOriginMake(0, 0, 0));
+        enc_b_copy_texture(blit_tex(base, e->snap), base, (NSUInteger)sl, (NSUInteger)lv, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), e->snap, 0, 0, MTLOriginMake(0, 0, 0));
         fb_pass_sync();
     } else g_fb_dsnap_reuse++;
     fb_substitute(t, use);
@@ -549,7 +549,7 @@ static __attribute__((noinline)) void fb_prepare_slow(__unsafe_unretained NvProg
             uint32_t miss = need & ~e->lvm;   // a snapshot taken since the last barrier lacks levels an earlier draw did not reach
             if (miss) {
                 rp_flush();   // lands a clear still waiting to be its load action: the snapshot holds the cleared content
-                id<MTL4ComputeCommandEncoder> be = blit();
+                id<MTL4ComputeCommandEncoder> be = blit_tex(base, snap);
                 for (int m = 0; m < n; m++) {
                     if (!(miss >> m & 1)) continue;
                     for (NSUInteger q = 0; q < tn; q++)

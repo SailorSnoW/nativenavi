@@ -478,6 +478,9 @@ static void pool_first_read(int id_, uint64_t f) {
              (unsigned long long)f, id_, r->stand ? (stale ? "its stand-in, written since" : "its stand-in") : r->stand_no == STAND_WAIT ? "the dummy (its stand-in waits for a mapping)" : r->stand_no ? "the dummy (no stand-in for it)" : "the dummy", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, t->d.target, t->d.levels, t->d.flags,
              (unsigned long long)(pool_tex_size(t) >> 10), (unsigned long long)(f - r->reg_frame), r->has_v, r->v.set_format, r->v.format, r->v.set_levels, r->v.base_level, r->v.nlevels, r->v.set_layers, r->v.min_layer, r->v.nlayers, r->v.set_target, r->v.target, r->v.set_swizzle);
 }
+static uint64_t g_mark_settle_until;
+static uint32_t g_mark_lru_ds;
+static uint64_t g_mark_lru_frame = ~0ull;
 static void pool_seen_scan(void) {
     if (!g_seen_buf || g_seen_sub == g_sub_serial) return;
     g_seen_sub = g_sub_serial;
@@ -505,6 +508,7 @@ static void pool_seen_scan(void) {
         for (uint32_t bits = got; bits; bits &= bits - 1) { int id_ = (int)i * 32 + __builtin_ctz(bits); if (id_ < g_ntreg) g_treg[id_].used = g_tu_now; }
         g_seen_todo[i] |= typed_new & g_seen_done[i];   // already read through another type: the tables of the new type take it at this scan
         uint32_t fresh = got & ~g_seen_done[i];
+        if ((fresh || typed_new) && f + 8 > g_mark_settle_until) g_mark_settle_until = f + 8;
         if (fresh) {
             g_seen_done[i] |= fresh; g_seen_todo[i] |= fresh;
             for (uint32_t bits = fresh; bits; bits &= bits - 1) {
@@ -519,6 +523,7 @@ static void pool_seen_scan(void) {
             if (!g_treg[id_].view && !tex_already_made(&g_treg[id_].t)) { if (g_walk_req >= POOL_REQ_BYTES) return; g_walk_req += pool_tex_size(&g_treg[id_].t); }
             g_seen_todo[i] &= ~(1u << b);
             void *tv = NULL; uint64_t tr = tex_fast_rid(id_, &tv); if (!tv || !tr) continue;
+            if (g_treg[id_].evicted) { g_treg[id_].evicted = 0; atomic_fetch_sub_explicit(&g_evicted_live, 1, memory_order_relaxed); }
             MTLTextureType tt = ((__bridge id<MTLTexture>)tv).textureType; int trans = g_treg[id_].retired && g_treg[id_].transient_sub == g_sub_serial;
             for (int k = 0; k < POOL_SNAPS; k++) {
                 pool_snap *q = &g_psnap[k]; int at = id_ - q->base;
@@ -670,6 +675,7 @@ static uint64_t pool_entry(int samp, int dtt, int id_, uint64_t limit, int *gone
     if (!r->view && r->t.d.target != NVN_TEXTURE_TARGET_BUFFER && !pkg_shared(&r->t) && !alias_shared(&r->t)) { g_walk_spent += pool_tex_size(&r->t); if (pool_seen(id_)) g_walk_req += pool_tex_size(&r->t); }
     void *tv = NULL; uint8_t vtt = 0; uint64_t tr = tex_fast_rid_meta(id_, &tv, &vtt, NULL);
     if (!tv) return 0;
+    if (g_treg[id_].evicted) { g_treg[id_].evicted = 0; atomic_fetch_sub_explicit(&g_evicted_live, 1, memory_order_relaxed); }
     MTLTextureType got = (MTLTextureType)vtt; g_treg[id_].tt1 = vtt + 1;
     if (got != (MTLTextureType)dtt) {
         uint64_t b = pool_bridge_pair((int)got, dtt) && pool_seen_t(id_, dtt) ? pool_fit(id_, (__bridge id<MTLTexture>)tv, dtt) : 0;
@@ -697,6 +703,29 @@ static void seen_stamp_used(uint32_t now, int clear) {
 // Idle uploaded textures' Metal copies go after PKG_IDLE_DS (docs/reference/memory.md#idle-uploaded-textures-re-upload-spares-and-memory-pressure-trims); everything naming
 // a copy lets go together. Submit thread.
 enum { PKG_IDLE_DS = 300, PKG_SWEEP_DS = 100 };   // deciseconds
+// DM_NVN_POOL_MARK_OFF=0 (measurement): always keep dm_pool_mark active; ab alternates it with DM_AB.
+// Adaptive (default 1): compile dm_pool_mark and its device atomic out once seen-bit discovery settles,
+// keeping marking on while stand-ins are queued (g_stand_todo_n), for 8 frames after any new seen bit or new stand-in,
+// and periodically for 1 probe frame (every 30 frames while stand-ins/evicted/deferred textures exist so newly visible
+// ones upgrade promptly, or every 10 s for idle-eviction LRU stamping when all pool textures are materialized).
+enum { MARK_SETTLE_FRAMES = 8, MARK_PROBE_FRAMES = 30 };
+static int pool_mark_off_now(void) {
+    static int m = -1;
+    if (m < 0) m = sw_mode("DM_NVN_POOL_MARK_OFF", 1);
+    if (!sw_on(m)) return 0;
+    uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+    if (g_stand_todo_n || f <= g_mark_settle_until) return 0;
+    int deferred = g_stand_live || atomic_load_explicit(&g_evicted_live, memory_order_relaxed);
+    for (int k = 0; !deferred && k < POOL_SNAPS; k++) if (g_psnap[k].buf && !g_psnap[k].samp && g_psnap[k].left) deferred = 1;
+    if (deferred) {
+        if (f % MARK_PROBE_FRAMES == 15) return 0;
+    } else {
+        if (g_tu_now >= g_mark_lru_ds + PKG_SWEEP_DS) { g_mark_lru_ds = g_tu_now; g_mark_lru_frame = f; }
+        if (f == g_mark_lru_frame) return 0;
+    }
+    static int once; if (!once++) MLOG("pool texture-read marking: adaptive dm_mark_off active from frame %llu (deferred=%d; DM_NVN_POOL_MARK_OFF=0 keeps it always on)", (unsigned long long)f, deferred);
+    return 1;
+}
 static _Atomic uint64_t g_evict_n, g_evict_bytes;
 static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
     unsigned n = 0; uint64_t bytes = 0; uint32_t now = g_tu_now;
@@ -765,7 +794,7 @@ static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
     for (int i = 1; i < g_ntreg; i++) {
         treg_t *r = &g_treg[i];
         if (!r->ok || !r->t.serial || !nvn_hm_get(&gone_ser, &r->t.serial)) continue;
-        treg_drop_views(r); r->evicted = 1; reg_bump(i, 0); pool_seen_clear(i);
+        treg_drop_views(r); if (!r->evicted) { r->evicted = 1; atomic_fetch_add_explicit(&g_evicted_live, 1, memory_order_relaxed); } reg_bump(i, 0); pool_seen_clear(i);
     }
     // The view cache is keyed by the Metal texture: its views retain their parent and would keep the freed copy resident.
     for (NvPkg *pk in victims) { uint64_t a = vc_addr(pk->tex); vc_set *v = nvn_hm_del(&g_vc, &a); if (v) vc_set_free(v); }

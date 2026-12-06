@@ -60,7 +60,7 @@ static void sd_finish(void) {
     // Unchanged loaded attachments already hold their content in memory; their proof depends only on writes in this pass.
     for (int i = 0; i < g_nsd; i++) sd_need(&g_sd[i], 6);
     for (int i = 0; i < g_nsd; i++) {
-        sd_att *t = &g_sd[i]; int udc_dead = udc_on() && t->load && !t->wrote;
+        sd_att *t = &g_sd[i]; int udc_dead = udc_on() && (t->load || t->load_dc) && !t->wrote;
         // A loaded colour tile with no raster output or clear holds only the old memory, and storing it can overwrite image writes to the texture: required for correctness.
         int img_dead = t->depth == 0 && t->load && t->img && !t->rast;
         int dead = udc_dead || img_dead; MTLStoreAction sa = dead ? MTLStoreActionDontCare : MTLStoreActionStore;
@@ -73,6 +73,128 @@ static void sd_finish(void) {
         if (udc_on()) PD("U %llu %s ser=%llu lv%u sl%u runtime=%s reason=%s state=%d load=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, t->wrote ? "written" : "unwritten", t->wwhy == 1 ? "image_write" : t->wwhy == 2 ? "color_write_mask" : t->wwhy == 4 ? "depth_write" : t->wwhy == 5 ? "stencil_write" : "none", t->state, t->load);
     }
     g_nsd = 0; g_sd_pend = 0; g_sd_dup_mask = 0;
+}
+static int udc_sh_iw(__unsafe_unretained NvShader *sh) {
+    if (!sh) return 0;
+    for (int i = 0; i < sh->rf.nb; i++) {
+        const nvn_rbind *b = &sh->rf.b[i];
+        if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM)) return 1;
+    }
+    return 0;
+}
+// Color attachments proven unwritten (and unsampled as same-pass feedback) across the entire pass load DontCare instead of reading DRAM only to discard on store.
+static int rt_same(const p_set_rt *a, const p_set_rt *b);
+static uint8_t udc_unwritten_load_mask(void) {
+    if (!g_exec_next || g_ret_n > 8 || !S.prog) return 0;
+    uint8_t cand = 0; uint64_t cser[8] = {0};
+    for (int i = 0; i < R.rt.n && i < 8; i++) {
+        if (!R.rt.color[i] || R.clear_c[i] || rt_dup_slot(&R.rt, i) || nvn_fmt_bc(R.rt.color[i]->d.format)) continue;
+        cand |= (uint8_t)(1u << i);
+        cser[i] = R.rt.color[i]->serial;
+    }
+    if (!cand) return 0;
+    for (int s = 0; s < 32 && cand; s++) {
+        uint64_t h = bound_tex(1, s);
+        if (!h) continue;
+        uint64_t ser = h_ser(h);
+        if (!ser) continue;
+        for (int i = 0; i < 8; i++) if ((cand >> i & 1) && cser[i] == ser) cand &= (uint8_t)~(1u << i);
+    }
+    if (!cand) return 0;
+    __unsafe_unretained NvShader *sh[5] = {nil, nil, nil, nil, nil};
+    uint8_t st_iw = 0;
+    for (int st = 0; st < 5; st++) {
+        if (!S.bst[st]) continue;
+        __unsafe_unretained NvProg *np = PROG_GET(S.bst[st]);
+        if (!np) return 0;
+        sh[st] = np->sh[st];
+        if (udc_sh_iw(sh[st])) st_iw |= (uint8_t)(1u << st);
+    }
+    uint32_t cmask = S.chmask.mask;
+    #define UDC_CHECK_DRAW() do { \
+        if (st_iw) return 0; \
+        __unsafe_unretained NvShader *fs_ = sh[1]; \
+        if (fs_) { \
+            if (fs_->rf.bindless || fs_->rf.dyn) return 0; \
+            uint32_t sm_ = fs_->rf.color_known ? fs_->rf.color_mask : 0xffu; \
+            for (int i_ = 0; i_ < 8; i_++) if ((cand >> i_ & 1) && (sm_ >> i_ & 1) && ((cmask >> (4 * i_)) & 0xf)) cand &= (uint8_t)~(1u << i_); \
+        } \
+        if (!cand) return 0; \
+    } while (0)
+    UDC_CHECK_DRAW();
+    op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n, .pass_multi = 1};
+    memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+    const uint8_t *q; op_hdr h; const void *a;
+    int done = 0;
+    for (int guard = 0; guard < 4096; guard++) {
+        if (!op_next(&cur, &q, &h, &a)) { done = !cur.bad; break; }
+        switch (h.op) {
+            case OP_BIND_STATE: {
+                const p_bind_state *b = a;
+                if (b->kind == 2) { chmask_st cm; memcpy(&cm, b->bytes, sizeof cm); cmask = cm.mask; }
+                break;
+            }
+            case OP_BIND_PROGRAM: {
+                const p_bind_program *bp = a;
+                int gbits = gfx_stage_bits(bp->stages);
+                if (gbits) {
+                    __unsafe_unretained NvProg *np = bp->prog ? PROG_GET(bp->prog) : nil;
+                    if (!np) return 0;
+                    for (int st = 0; st < 5; st++) if (gbits >> st & 1) {
+                        sh[st] = np->sh[st];
+                        if (udc_sh_iw(sh[st])) st_iw |= (uint8_t)(1u << st); else st_iw &= (uint8_t)~(1u << st);
+                    }
+                }
+                break;
+            }
+            case OP_BIND_TEX: case OP_BIND_TEX1: {
+                p_bind_handles tmp; const p_bind_handles *b = bind_rec(h.op, a, &tmp);
+                if (b->stage == 1) {
+                    if (b->defer && !b->src) return 0;
+                    const uint64_t *hs = b->defer ? (const uint64_t *)(uintptr_t)b->src : b->h;
+                    for (int k = 0; k < b->n && k < 32; k++) {
+                        uint64_t ser = hs[k] ? h_ser(hs[k]) : 0;
+                        if (!ser) continue;
+                        for (int i = 0; i < 8; i++) if ((cand >> i & 1) && cser[i] == ser) cand &= (uint8_t)~(1u << i);
+                    }
+                    if (!cand) return 0;
+                }
+                break;
+            }
+            case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW:
+                UDC_CHECK_DRAW();
+                break;
+            case OP_SET_RT: {
+                const p_set_rt *r = a;
+                int empty = !r->depth;
+                for (int k = 0; k < r->n && k < 8; k++) if (r->color[k]) empty = 0;
+                if (empty || rt_same(&R.rt, r)) break;
+                done = 1; guard = 4096; break;
+            }
+            case OP_CLEAR_COLOR: {
+                const p_clear_color *cc = a;
+                if (cc->index < 8) cand &= (uint8_t)~(1u << cc->index);
+                if (!cand) return 0;
+                break;
+            }
+            case OP_DISPATCH: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T:
+            case OP_CLEAR_TEX: case OP_DRAW_TEX: case OP_DLSS: case OP_WAIT_EVENT: case OP_WAIT_SYNC:
+                done = 1; guard = 4096; break;
+            case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_VATTR: case OP_BIND_VSTREAM:
+            case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO:
+            case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_DEPTH_CLAMP:
+            case OP_LINE_WIDTH: case OP_VP_SWIZZLE: case OP_BLEND_COLOR: case OP_ALPHA_REF: case OP_PUSH_CONST:
+            case OP_COPY_STRIDE: case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_BARRIER: case OP_SET_TEX_POOL:
+            case OP_SET_SAMP_POOL: case OP_RENDER_COND: case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF:
+            case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC:
+            case OP_CLEAR_DS: case OP_BEGIN:
+                break;
+            default:
+                return 0;
+        }
+    }
+    #undef UDC_CHECK_DRAW
+    return done && !cur.bad ? cand : 0;
 }
 int nvn_dpool_base(const void *pool, int tex);
 // The state ops a draw's binding sends most, which mtl_exec calls directly. Each marks what it changes for the draws' memos: g_ed_dirty (the encoder's dynamic state),
@@ -300,7 +422,7 @@ static void pso_bg_look(const pso_key *k, MTLRenderPipelineDescriptor *full, MTL
         id<MTLRenderPipelineState> ps = pso_build_ex(full, off, &e, 0);
         if (!ps && pull) { ps = pso_build_ex(pull, pull_off, &e, 0); if (!ps) hy_base_kick(pull, pull_off); }
         if (ps) g_bgl_found++;
-        else if (pso_pend_kick_d(&kc, full, spec, budget)) g_pp_admit++;   // a draw met at once is admitted whatever runs, a guess within the budget
+        else if (pso_pend_kick_do(&kc, full, off, spec, budget)) g_pp_admit++;   // a draw met at once is admitted whatever runs, a guess within the budget
         g_bgl_ns += bp_now() - t0; g_bgl_done++;
     } });
 }
@@ -383,7 +505,8 @@ static void pso_predict_rest_(void) {
         if (hy && d && bk_ok) {
             if (hm_get_id(&g_pp_looked, &bk)) continue;
             hm_put_id(&g_pp_looked, &bk, NSNull.null);
-            pso_bg_look(qk, d, qv->has_pull ? pso_desc_pull(qk, qv, qf) : nil, pso_off(qk, qf, 0), qk->border ? 0 : FN_OFF_BORDER, i < na ? 2 : 1, budget);
+            int pull_off = (qk->border ? 0 : FN_OFF_BORDER) | (((qv && qv->has_pmark) || (qf && qf->has_pmark)) && !(qk->early_read_only & PSO_MARK_ON) ? FN_OFF_MARK : 0);
+            pso_bg_look(qk, d, qv->has_pull ? pso_desc_pull(qk, qv, qf) : nil, pso_off(qk, qf, 0), pull_off, i < na ? 2 : 1, budget);
             continue;
         }
         if (hy && hybrid_get(qk, qv, qf) != nil) continue;

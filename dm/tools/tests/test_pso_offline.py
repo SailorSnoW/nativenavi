@@ -78,6 +78,7 @@ class Functions(unittest.TestCase):
             self.assertEqual(po.functions(p), {'main0': True, 'main0_u': True, 'vs': False})
             self.assertEqual(po.HOST_CONSTANTS['dm_border_off'], (216, True))   # DMSH_BORDER_FC, as pre_fn sets it
             self.assertEqual(po.HOST_CONSTANTS['dm_blend_off'], (217, False))   # DMSH_BLEND_OFF_FC: false in the pair archive so hybrid stand-ins serve every blend state
+            self.assertEqual(po.HOST_CONSTANTS['dm_mark_off'], (218, True))   # DMSH_MARK_OFF_FC: true in the pair archive for steady-state pool draws
             self.assertEqual(po.HOST_CONSTANTS['dm_mwa3_fc'], (220, False))   # DMSH_MWA_FC: false, as mwa_on leaves it without DM_NVN_METALWA=1 (issue #3405)
 
     @unittest.skipUnless(shutil.which('xcrun'), 'needs the Metal compiler')

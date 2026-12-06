@@ -124,7 +124,7 @@ static void td_note(MTL4RenderPassDescriptor *pd, NSUInteger nc), ts_note(MTL4Re
 static void td_note_layer(id<MTLTexture> t, uint64_t ser, NSUInteger lv, NSUInteger sl);
 static void ts_after(void), ms_after(void);
 // On TBDR every attachment is written back in full when the pass ends, unlike Maxwell: an attachment this pass did not change is not written back.
-typedef struct { uint64_t ser, bytes; uint32_t lv, sl; int idx; uint8_t depth, state, ridx, drawn, why, load, wrote, wwhy, img, rast; const char *wkey; int wslot; } sd_att;   // depth: 0 colour 1 depth 2 stencil; state 0 undecided 1 needed 2 redundant; idx: colour attachment index, -1 for depth
+typedef struct { uint64_t ser, bytes; uint32_t lv, sl; int idx; uint8_t depth, state, ridx, drawn, why, load, load_dc, wrote, wwhy, img, rast; const char *wkey; int wslot; } sd_att;   // depth: 0 colour 1 depth 2 stencil; state 0 undecided 1 needed 2 redundant; idx: colour attachment index, -1 for depth
 // depth and stencil have independent store decisions
 enum { SD_ATT_MAX = 8 + 2 };
 static sd_att g_sd[SD_ATT_MAX]; static int g_nsd;
@@ -624,14 +624,16 @@ static void tile_small(MTL4RenderPassDescriptor *pd, NSUInteger nc) {
     static int once; if (!once++) MLOG("small draw passes take 16x16 tiles: fewer 32x32 tiles than four per GPU core (%lu cores; first case pass %llu, %lux%lu; DM_NVN_TILE_SMALL=0 turns it off)",
                                        (unsigned long)cores, g_stat_pass + 1, (unsigned long)w, (unsigned long)h);
 }
+static uint8_t udc_unwritten_load_mask(void);
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
-    if (g_nlc) lc_take_rt();   // waiting lazy clears: none waits past a pass that opens
-    g_enc_mode = clear_only; g_pass_swrite = g_pass_order = g_pass_late_res = 0; g_sm_pass = 0; g_fsp_pass = 0;
+    if (g_nlc && !g_lc_landing) lc_take_rt();
+    g_enc_mode = clear_only; g_pass_swrite = g_pass_order = g_pass_late_res = g_pass_sw_n = g_pass_sw_unk = g_pass_ind_bar = 0; g_pass_wr0 = g_vbuf_write_epoch; g_sm_pass = 0; g_fsp_pass = 0;
     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return NULL; }
     if (g_imfit_npend) img_fit_upgrade();   // no pass is open here: the upgrade's copy may run
     rt_view_upgrade_all(clear_only);   // before any slot is attached
     blit_close();
+    uint8_t load_dc = (!clear_only && udc_on() && !g_sm_plan.on && !g_fsp_plan.on) ? udc_unwritten_load_mask() : 0;
     MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
     int any = 0;
     for (int i = 0; i < R.rt.n; i++) {
@@ -640,7 +642,8 @@ static void *rp_begin_ex_(int clear_only) {
         attach(pd.colorAttachments[i], R.rt.color[i], &R.rt.cview[i], R.rt.has_cview[i], 1);
         if (!pd.colorAttachments[i].texture) continue;
         any = 1;
-        pd.colorAttachments[i].loadAction = R.clear_c[i] ? MTLLoadActionClear : MTLLoadActionLoad;
+        int ldc = !R.clear_c[i] && !bcrt_is(pd.colorAttachments[i].texture) && (load_dc & (1u << i));
+        pd.colorAttachments[i].loadAction = R.clear_c[i] ? MTLLoadActionClear : ldc ? MTLLoadActionDontCare : MTLLoadActionLoad;
         pd.colorAttachments[i].clearColor = R.cc[i];
         if (R.clear_c[i]) PD("C %llu c%d cleared to %g,%g,%g,%g", g_stat_pass + 1, i, R.cc[i].red, R.cc[i].green, R.cc[i].blue, R.cc[i].alpha);
         if (bcrt_is(pd.colorAttachments[i].texture)) {
@@ -784,7 +787,8 @@ static void *rp_begin_ex_(int clear_only) {
             if (!c.texture || bcrt_is(c.texture)) continue;
             g_sd[g_nsd++] = (sd_att){.ser = R.rt.color[i]->serial, .bytes = att_bytes(c.texture, c.level), .lv = (uint32_t)c.level,
                                      .sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice), .idx = i,
-                                     .load = c.loadAction == MTLLoadActionLoad, .wrote = R.clear_c[i] != 0, .rast = c.loadAction == MTLLoadActionClear};
+                                     .load = c.loadAction == MTLLoadActionLoad, .load_dc = c.loadAction == MTLLoadActionDontCare,
+                                     .wrote = R.clear_c[i] != 0, .rast = c.loadAction == MTLLoadActionClear};
             if (!g_sd[g_nsd - 1].wrote || !g_sd[g_nsd - 1].rast) g_sd_pend |= 1u << i;
             g_sd_pend |= 1u << 10;
             c.storeAction = MTLStoreActionUnknown;
@@ -884,7 +888,7 @@ static int clear_rect_zero(int i) {
     NVNcopyRegion rr = {(int)x0, (int)y0, 0, (int)(x1 - x0), (int)(y1 - y0), 1};
     long step = MAX(1L, MIN(y1 - y0, (long)(zb.length / row)));
     for (long y = y0; y < y1; y += step) { long n = MIN(step, y1 - y);
-        enc_b_copy_buffer_texture(blit(), zb, 0, row, row * (size_t)n, MTLSizeMake((NSUInteger)(x1 - x0), (NSUInteger)n, 1), mt, sl, lv, MTLOriginMake((NSUInteger)x0, (NSUInteger)y, 0)); }
+        enc_b_copy_buffer_texture(blit_tex(nil, mt), zb, 0, row, row * (size_t)n, MTLSizeMake((NSUInteger)(x1 - x0), (NSUInteger)n, 1), mt, sl, lv, MTLOriginMake((NSUInteger)x0, (NSUInteger)y, 0)); }
     { id<MTLTexture> whole = mt; while (whole.parentTexture) whole = whole.parentTexture; gsb_store(t, whole, (unsigned)lv, (unsigned)sl, 1, &rr); }
     if (paired) bcp_after_to(t, &pair, (unsigned)lv, &rr);
     static uint64_t n; if (!n++) MLOG("scissored clear: first case %ldx%ld @%ld,%ld (target %lux%lu level %lu)", x1 - x0, y1 - y0, x0, y0, (unsigned long)mt.width, (unsigned long)mt.height, (unsigned long)lv);

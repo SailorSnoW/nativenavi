@@ -195,7 +195,9 @@ static id<MTLTexture> tex_linear(const tex_t *t) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)pf width:t->d.width ? t->d.width : 1 height:t->d.height ? t->d.height : 1 mipmapped:NO];
     d.resourceOptions = b.resourceOptions;
     d.usage = MTLTextureUsageShaderRead | img_usage(t, (MTLPixelFormat)pf) | (t->d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET ? MTLTextureUsageRenderTarget : 0);
-    return [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
+    id<MTLTexture> mt = [b newTextureWithDescriptor:d offset:mo bytesPerRow:row];
+    if (mt) pool_note_buftex(b);
+    return mt;
 }
 // CPU-written textures with no packaged layout resolve through the packaged path. A finalized serial stays, retired, until its pool is finalized: records and descriptors
 // may still resolve it. Under g_cpu_tex_mu.
@@ -750,6 +752,9 @@ static id<MTLTexture> pair_texture(const tex_t *t, MTLTextureDescriptor *d0) {
     objc_setAssociatedObject(mt, key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     atomic_fetch_add(&g_pair_n, 1);
     objc_setAssociatedObject(mt, &g_pair_key, [NvStoragePair new], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(mt, &g_pair_mark_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(other, &g_pair_mark_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    atomic_fetch_add(&g_pair_gen, 1);
     res_add(mt);
     static int n;
     if (n++ < 6) MLOG("storage pair: ser=%llu %ux%u %d-sample format %#x is placed over the %lux%lu %lu-sample texture at its pool bytes (%llu MB, compression %d)", (unsigned long long)t->serial,
@@ -809,6 +814,7 @@ static id<MTLTexture> image_texture(const tex_t *t, MTLTextureDescriptor *d0) {
     }
     id<MTLTexture> mt = [owner->heap newTextureWithDescriptor:d offset:0];
     if (!mt) return nil;
+    atomic_fetch_add(&owner->tex_n, 1);
     objc_setAssociatedObject(mt, &g_image_heap_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     res_add(mt);
     if (fresh) {
@@ -876,6 +882,7 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
     MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:(MTLPixelFormat)pf width:w resourceOptions:b.resourceOptions
                                                                                      usage:tbuf_usage((MTLPixelFormat)pf)];
     id<MTLTexture> mt = [b newTextureWithDescriptor:d offset:mo - lead bytesPerRow:row];
+    if (mt) pool_note_buftex(b);
     if (!mt) RED_ONCE(39, "cannot create buffer texture: %u elements format %#x", t->d.width, t->d.format);
     return mt;
 }
@@ -1134,7 +1141,12 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<M
             if (ht) {
                 id owner = objc_getAssociatedObject(b, &g_image_heap_owner_key);
                 char *okey = &g_image_heap_owner_key;
-                if (!owner) { owner = objc_getAssociatedObject(b, &g_pair_key); okey = &g_pair_key; }
+                if (owner) atomic_fetch_add(&((NvImageHeap *)owner)->tex_n, 1);
+                else {
+                    owner = objc_getAssociatedObject(b, &g_pair_key); okey = &g_pair_key;
+                    objc_setAssociatedObject(ht, &g_pair_mark_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    atomic_fetch_add(&g_pair_gen, 1);
+                }
                 if (owner) objc_setAssociatedObject(ht, okey, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 res_add(ht);
                 static int nh;

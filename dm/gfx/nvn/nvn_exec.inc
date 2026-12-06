@@ -551,6 +551,11 @@ void mtl_exec(const uint8_t *p) {
                 break;
             }
             case OP_MULTI_DRAW:
+                if (g_enc && g_pass_ind_bar) {
+                    const p_multi_draw *m = a;
+                    uint64_t isz = m->max > 0 && m->stride >= 0 ? (uint64_t)(m->max - 1) * (uint64_t)m->stride + (m->itype >= 0 ? 20u : 16u) : 0;
+                    pass_ind_check(m->ind, isz, m->cnt);
+                }
                 g_mdx_epoch++; g_mdx_stop = NULL;
                 if (!g_rc_skip) draw_multi(a);
                 g_mdx_epoch++;
@@ -597,17 +602,21 @@ void mtl_exec(const uint8_t *p) {
                 dispatch(a); break;
             case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game), or by swrite_note / prog_swrites inside one
                 int order = g_enc && (bits & (NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT));
-                int split = g_enc && g_pass_swrite && (order || (bits & NVN_BARRIER_ORDER_INDIRECT_DATA_BIT));
-                PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : order ? " (render pass open; a later shader write is ordered after its draws)" : g_enc ? " (render pass open)" : "");
+                int ind_only = g_enc && g_pass_swrite && !order && (bits & NVN_BARRIER_ORDER_INDIRECT_DATA_BIT);
+                int defer_ind = ind_only && ind_bar_range_on() && !g_pass_sw_unk && !g_relaxed_swrite_pending;
+                int split = g_enc && g_pass_swrite && (order || (ind_only && !defer_ind));
+                PD("I %llu barrier bits %#x%s", g_stat_pass, bits, split ? ": ends the pass (shader writes)" : defer_ind ? " (render pass open; indirect order deferred by SSBO range)" : order ? " (render pass open; a later shader write is ordered after its draws)" : g_enc ? " (render pass open)" : "");
                 if (split) { rp_end(); static int once; if (!once++) MLOG("a game barrier (bits %#x) after shader writes in a draw pass: the pass ends there (first case pass %llu)", bits, (unsigned long long)g_stat_pass); }
+                else if (defer_ind) g_pass_ind_bar = 1;
                 else if (order) g_pass_order |= (bits & NVN_BARRIER_ORDER_PRIMITIVES_BIT ? 1 : 0) | (bits & (NVN_BARRIER_ORDER_FRAGMENTS_BIT | NVN_BARRIER_ORDER_FRAGMENTS_TILED_BIT) ? 2 : 0);
                 if (bits & GAME_BARRIER_FULL) {
-                    if (g_mdx_wr != ~0ull && g_mdx_wr != g_vbuf_write_epoch) g_mdx_epoch++;
+                    int mdx_safe = defer_ind && g_mdx_wr == g_pass_wr0 && !mdx_hits_pass_sw();
+                    if (g_mdx_wr != ~0ull && g_mdx_wr != g_vbuf_write_epoch && !mdx_safe) g_mdx_epoch++;
                     if (g_ixc_wr != ~0ull && g_ixc_wr != g_vbuf_write_epoch) { g_ixc_n = 0; g_ixc_wr = ~0ull; }   // indirect quad / fan / 8-bit conversions read GPU-written records and index buffers
                     if (g_wide_wr != ~0ull && g_wide_wr != g_vbuf_write_epoch) { g_wide_n = 0; g_wide_wr = ~0ull; }
                     if (g_mdi_wr != ~0ull && g_mdi_wr != g_vbuf_write_epoch) { g_mdi_epoch = ~0ull; g_mdi_wr = ~0ull; }
                 }
-                if (bits) { g_game_barrier |= bits; g_fb_bar++; g_dsp_game_bar = 1; } break; }   // snapshots taken before it are stale (fb_prepare)
+                if (bits) { g_game_barrier |= bits; g_fb_bar++; g_dsp_game_bar |= bits; } break; }   // snapshots taken before it are stale (fb_prepare)
             case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: state_op(h.op, a); break;
             default: break;
         }

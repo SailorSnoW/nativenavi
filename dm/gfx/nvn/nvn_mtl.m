@@ -534,14 +534,15 @@ static void rh_wait(id<MTLHeap> heap) {
 @implementation NvRecycledHeap
 - (void)dealloc { rh_wait(heap); }
 @end
-@interface NvImageHeap : NSObject { @public id<MTLHeap> heap; } @end
+@interface NvImageHeap : NSObject { @public id<MTLHeap> heap; _Atomic unsigned tex_n; } @end
 @implementation NvImageHeap
 - (void)dealloc {
     rh_wait(heap);
     atomic_fetch_sub(&g_image_heap_n, 1);
 }
 @end
-static char g_image_heap_owner_key, g_rh_owner_key;
+static char g_image_heap_owner_key, g_rh_owner_key, g_pair_mark_key;
+static _Atomic uint64_t g_pair_gen;
 // cap a new heap's extra space so one large target does not keep tens of MB for reuse
 enum { RH_SLACK = 4u << 20 };
 static id<MTLHeap> rh_heap(uint64_t size, MTLStorageMode sm, MTLCPUCacheMode cm, MTLHazardTrackingMode hm, int *reused) {
@@ -1050,4 +1051,5 @@ uint64_t mtl_present_tickets(void) {
 // A reset (dm_gfx_reset), g_sub_mu held, all game objects finalized: tables keyed by guest addresses that no Finalize empties
 void mtl_reset_guest(void) {
     rc_forget();
+    alias_flushed();
 }

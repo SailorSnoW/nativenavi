@@ -88,6 +88,60 @@ int main(void) { @autoreleasepool {
     CHECK(!pool_seen(10),"empty then re-register does not resurrect history");
     (void)reset;
     mtl_reg_tex(10,NULL,NULL); mtl_reg_tex(20,NULL,NULL); mtl_reg_tex(30,NULL,NULL);
+    // Adaptive dm_mark_off policy, pso_off mask and GPU specialization (FN_OFF_MARK drops the seen atomic while keeping the index).
+    {
+        g_stand_todo_n = 0; g_stand_live = 0; atomic_store(&g_evicted_live, 0);
+        for (int k = 0; k < POOL_SNAPS; k++) g_psnap[k].left = 0;
+        g_mark_settle_until = 10; g_tu_now = 50; g_mark_lru_ds = 50; g_mark_lru_frame = ~0ull;
+        atomic_store(&g_cur_frame, 10); CHECK(!pool_mark_off_now(), "settle window keeps dm_pool_mark on");
+        atomic_store(&g_cur_frame, 11); CHECK(pool_mark_off_now(), "settled without deferred textures turns dm_mark_off on");
+        g_stand_live = 1;
+        atomic_store(&g_cur_frame, 45); CHECK(!pool_mark_off_now(), "probe frame (f % 30 == 15) with stand-ins keeps dm_pool_mark on");
+        atomic_store(&g_cur_frame, 46); CHECK(pool_mark_off_now(), "non-probe frame with stand-ins turns dm_mark_off on");
+        g_stand_live = 0;
+        NSString *src = [NSString stringWithFormat:
+            @"#include <metal_stdlib>\nusing namespace metal;\n"
+            @"constant bool dm_mark_off [[function_constant(%d)]];\n"
+            @"struct P { uint n; ulong seen; };\n"
+            @"static inline uint dm_pool_mark(constant P* p, uint i) {\n"
+            @"  if (is_function_constant_defined(dm_mark_off) && dm_mark_off) return i;\n"
+            @"  device uint* w = reinterpret_cast<device uint*>(p->seen) + (i >> 5);\n"
+            @"  uint b = 1u << (i & 31u);\n"
+            @"  if (!(*w & b)) atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(w), b, memory_order_relaxed);\n"
+            @"  return i;\n}\n"
+            @"kernel void main0(constant P* p [[buffer(0)]], device uint* out [[buffer(1)]]) { out[0] = dm_pool_mark(p, 7u); }\n",
+            DMSH_MARK_OFF_FC];
+        NSError *ce = nil;
+        id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&ce];
+        CHECK(lib != nil, "dm_mark_off test kernel compiles");
+        if (lib) {
+            id<MTLFunction> fn = fn_load(lib, @"main0", &ce);
+            NvShader *sh = [NvShader new]; sh->fn = fn; sh->has_pmark = 1;
+            pso_key pk = {0};
+            CHECK((pso_off(&pk, sh, 0) & FN_OFF_MARK) != 0, "pso_off sets FN_OFF_MARK when PSO_MARK_ON is clear");
+            pk.early_read_only = PSO_MARK_ON;
+            CHECK((pso_off(&pk, sh, 0) & FN_OFF_MARK) == 0, "pso_off clears FN_OFF_MARK when PSO_MARK_ON is set");
+            id<MTLBuffer> seen = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            id<MTLBuffer> hdr = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            id<MTLBuffer> out = [g_dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+            uint32_t *sw = (uint32_t *)seen.contents, *ow = (uint32_t *)out.contents;
+            *(uint32_t *)hdr.contents = 16; *((uint64_t *)hdr.contents + 1) = seen.gpuAddress;
+            for (int off = 0; off <= 1; off++) {
+                sw[0] = 0; ow[0] = 0;
+                id<MTLComputePipelineState> cps = cps_new_b(fn, off ? FN_OFF_MARK : 0, &ce);
+                CHECK(cps != nil, off ? "FN_OFF_MARK compute pipeline builds" : "mark-on compute pipeline builds");
+                if (cps) {
+                    id<MTLCommandBuffer> cb = q_cb(); id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                    [e setComputePipelineState:cps]; [e setBuffer:hdr offset:0 atIndex:0]; [e setBuffer:out offset:0 atIndex:1];
+                    [e useResource:seen usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+                    [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                    [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+                    CHECK(cb.status == MTLCommandBufferStatusCompleted && ow[0] == 7u, "dm_pool_mark returns index");
+                    CHECK(sw[0] == (off ? 0u : (1u << 7)), off ? "FN_OFF_MARK skips seen atomic write" : "mark-on sets seen bit");
+                }
+            }
+        }
+    }
     for(int n=0;n<N;n++) if(n!=1) mtl_tex_release(&t[n]);
     mtl_pool_del(mem); mtl_drain(); munmap(mem,LEN);
     fprintf(stderr,"pool_seen_replace: %d checks, %d failed\n",checks,failed);

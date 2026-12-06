@@ -1107,6 +1107,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
                 if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]; } else real |= 1ull << k;
                 if (bl && tid) PD("B %llu st%d texu [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
                 if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) t = tbuf_shadow(tid, t, &trid);
+                if (g_alias_heap_n) alias_bind_tex(g_enc, nvn_stage, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }
@@ -1157,6 +1158,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             }
             if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]; }
             else if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) t = tbuf_shadow(tid, t, &trid);
+            if (g_alias_heap_n) alias_bind_tex(g_enc, nvn_stage, t);
             slots[aid] = trid;
             USE(t, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU) {   // NVN image slot r (BindImages) ↔ D3D u_r, or its handle in a uniform buffer (IMGU)
@@ -1187,6 +1189,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             }
             if (passdump()) PD("W %llu st%d reg%d tid=%d %s ser=%llu fmt=%lu %lux%lu view_sl=%lu array=%lu target=%lu shader wants target %u", g_stat_pass, nvn_stage, reg, tid, real ? "real" : "dummy", real && tid < g_ntreg ? g_treg[tid].t.serial : 0ull,
                                   (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)(t.parentTexture ? t.parentRelativeSlice : 0), (unsigned long)t.arrayLength, (unsigned long)t.textureType, (unsigned)b->dtt);
+            if (g_alias_heap_n) alias_bind_tex(g_enc, nvn_stage, t);
             slots[aid] = trid;
             USE(t, snap >= 0 ? MTLResourceUsageRead : MTLResourceUsageRead | MTLResourceUsageWrite);
         } else if (b->kind == NVN_RB_TBUF || b->kind == NVN_RB_TBUFU) {
@@ -1221,6 +1224,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
                 }
                 if (bl && tid) PD("B %llu st%d texd [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
                 if (tv && trid && trid != g_dummy_tbuf_rid[b->dpf & 3] && trid != g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]) real |= 1ull << k;
+                if (g_alias_heap_n) alias_bind_tex(g_enc, nvn_stage, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }
@@ -1232,11 +1236,13 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             }
         } else if (b->kind == NVN_RB_TEXP || b->kind == NVN_RB_SAMPP) {
             __unsafe_unretained id<MTLBuffer> pb = nil;
+            if (b->kind == NVN_RB_TEXP && g_alias_heap_n) alias_bind_pool(g_enc, nvn_stage);
             slots[aid] = b->kind == NVN_RB_SAMPP ? pool_gpu(1, 0, 0, S.samp_base, &pb) : pool_gpu(0, b->dtt, b->dpf, S.tex_base, &pb);
             USE(pb, MTLResourceUsageRead);
             if (bl) PD("B %llu st%d %s pool base %d", g_stat_pass, nvn_stage, b->kind == NVN_RB_SAMPP ? "sampler" : "texture", b->kind == NVN_RB_SAMPP ? S.samp_base : S.tex_base);
         } else if (b->kind == NVN_RB_TEXH || b->kind == NVN_RB_SAMPH) {
             __unsafe_unretained id<MTLBuffer> pb = nil;
+            if (b->kind == NVN_RB_TEXH && g_alias_heap_n) alias_bind_pool(g_enc, nvn_stage);
             slots[aid] = htab_gpu(nvn_stage, b, &pb);
             USE(pb, MTLResourceUsageRead);
             if (bl) PD("B %llu st%d %s table of uniform slot %d +%#x", g_stat_pass, nvn_stage, b->kind == NVN_RB_SAMPH ? "sampler" : "texture", reg, b->off);
@@ -1256,6 +1262,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
                     if (b->tbx) { if (tbias) tbias[b->tbx - 1 + k] = tbuf_lead(tid, t); }
                     else t = tbuf_shadow(tid, t, &trid);
                 }
+                if (g_alias_heap_n) alias_bind_tex(g_enc, nvn_stage, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }

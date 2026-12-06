@@ -81,6 +81,8 @@ struct spvUnsafeArray
         # an atomic load goes to the shared cache every time, and a pass's pixels queue on the few words its IDs share (frame-rate.md); only a clear bit takes the atomic
         mark = NS['POOL_MARK']
         self.assertNotIn('atomic_load', mark)
+        self.assertIn(f'constant bool dm_mark_off [[function_constant({abi.MARK_OFF_FC})]];', mark)
+        self.assertIn('if (is_function_constant_defined(dm_mark_off) && dm_mark_off) return i;', mark)
         self.assertIn('if (!(*w & b)) atomic_fetch_or_explicit(', mark)
 
     def test_mark_keeps_depth_test_early(self):

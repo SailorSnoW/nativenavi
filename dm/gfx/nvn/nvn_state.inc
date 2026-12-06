@@ -72,7 +72,6 @@ static void ubd_dirty(uint64_t lo, uint64_t hi) {
 #define VBUF_COPY_MAX (64u << 20)
 typedef struct { uint64_t gpu, epoch, writes; uint32_t sbw; int npend; } vbuf_copy;
 static nvn_hmap g_vbuf_unaligned = {.klen = 24};
-static uint64_t g_vbuf_write_epoch;
 static uint64_t g_vbuf_need[16];
 static uint64_t vbuf_unaligned(uint64_t addr, uint64_t size, uint64_t need, int prepare) {   // need: 0, or the copy's length (zeros past size)
     uint64_t key[3] = {addr, size, need}, len = need > size ? need : size;
@@ -370,7 +369,7 @@ static int prog_swrites(NvProg *pr) {
             const nvn_rbind *b = &sh->rf.b[i];
             if (!b->rw) continue;
             if (b->kind == NVN_RB_SBUFP && b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
-            if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_GMEM) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
+            if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
         }
     }
     if (pr) pr->c_sw = (int8_t)(w + 1);
@@ -409,8 +408,40 @@ static void order_draw(NvProg *pr, int merged) {   // merged: readable-tile, sli
     rp_end();
 }
 static void swrite_note(NvProg *pr) {
-    if (!pr) return;
-    if (prog_swrites(pr)) { g_pass_swrite = 1; g_vbuf_write_epoch++; }
+    if (!pr || !prog_swrites(pr)) return;
+    g_pass_swrite = 1; g_vbuf_write_epoch++;
+    if (g_pass_sw_unk) return;
+    for (int st = 0; st < 6 && !g_pass_sw_unk; st++) {
+        __unsafe_unretained NvShader *sh = pr->sh[st];
+        if (!sh) continue;
+        for (int i = 0; i < sh->rf.nb; i++) {
+            const nvn_rbind *b = &sh->rf.b[i];
+            if (!b->rw) continue;
+            if (b->kind == NVN_RB_SBUFP) {
+                if (b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
+                if (b->reg >= 16) { g_pass_sw_unk = 1; break; }
+                const p_bind_buf *u = &S.ssbo[st][b->reg];
+                if (!u->addr) continue;
+                if (!u->size || u->addr > UINT64_MAX - u->size || nvn_sparse_alias(u->addr, u->addr + u->size)) { g_pass_sw_unk = 1; break; }
+                uint64_t lo = u->addr, hi = u->addr + u->size;
+                int have = 0;
+                for (int k = 0; k < g_pass_sw_n && !have; k++) have = g_pass_sw[k].lo == lo && g_pass_sw[k].hi == hi;
+                if (!have) {
+                    if (g_pass_sw_n >= PASS_SW_MAX) { g_pass_sw_unk = 1; break; }
+                    g_pass_sw[g_pass_sw_n].lo = lo; g_pass_sw[g_pass_sw_n++].hi = hi;
+                }
+            } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM) {
+                g_pass_sw_unk = 1; break;
+            }
+        }
+    }
+}
+static int pass_sw_hits(uint64_t addr, uint64_t sz) {
+    if (!addr) return 0;
+    if (g_pass_sw_unk || !sz || addr > UINT64_MAX - sz || nvn_sparse_alias(addr, addr + sz)) return 1;
+    uint64_t hi = addr + sz;
+    for (int i = 0; i < g_pass_sw_n; i++) if (addr < g_pass_sw[i].hi && g_pass_sw[i].lo < hi) return 1;
+    return 0;
 }
 static __attribute__((noinline)) void udc_note_draw_slow(NvProg *pr, uint32_t raster_mask, int pd) {
     int image_write = pr && pr->c_iw ? pr->c_iw - 1 : 0;
@@ -448,6 +479,7 @@ static __attribute__((noinline)) void udc_note_draw_slow(NvProg *pr, uint32_t ra
         else if (t->depth == 2 && S.ds.st && (S.st_wmask[0] || S.st_wmask[1])
                 && (S.ds.fail_f != NVN_STENCIL_OP_KEEP || S.ds.zfail_f != NVN_STENCIL_OP_KEEP || S.ds.zpass_f != NVN_STENCIL_OP_KEEP
                     || S.ds.fail_b != NVN_STENCIL_OP_KEEP || S.ds.zfail_b != NVN_STENCIL_OP_KEEP || S.ds.zpass_b != NVN_STENCIL_OP_KEEP)) { t->wrote = 1; t->wwhy = 5; }
+        if (t->load_dc && t->wrote) RED_ONCE(179, "unwritten-load DontCare color slot %d was written (wwhy=%u pass %llu)", t->idx, t->wwhy, g_stat_pass);
         if (t->depth == 0 && t->idx >= 0 && (!t->wrote || !t->rast)) pend |= 1u << t->idx;
         else if (t->depth == 1 && !t->wrote) pend |= 1u << 8;
         else if (t->depth == 2 && !t->wrote) pend |= 1u << 9;

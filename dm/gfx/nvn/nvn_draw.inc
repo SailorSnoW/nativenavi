@@ -24,23 +24,78 @@ static int lc_same(const p_set_rt *a, int ka, const p_set_rt *b, int kb) {
     int h1 = ka == 8 ? a->has_dview : a->has_cview[ka], h2 = kb == 8 ? b->has_dview : b->has_cview[kb];
     return h1 == h2 && (!h1 || !memcmp(ka == 8 ? &a->dview : &a->cview[ka], kb == 8 ? &b->dview : &b->cview[kb], sizeof(view_t)));
 }
+static int lc_group_any(const lc_group *g) {
+    if (g->clear_d || g->clear_s) return 1;
+    for (int i = 0; i < 8; i++) if (g->clear_c[i]) return 1;
+    return 0;
+}
+static id<MTLTexture> lc_root_mtl(const tex_t *t) {
+    if (!t) return nil;
+    id<MTLTexture> r = tex_mtl_replay(t);
+    while (r.parentTexture) r = r.parentTexture;
+    return r;
+}
+static int lc_tex_must_land(const tex_t *t) {
+    if (!t) return 0;
+    id<MTLTexture> r = lc_root_mtl(t);
+    return !r || r.buffer != nil || r.isSparse;
+}
+static int lc_mtl_conflict(id<MTLTexture> ra, id<MTLTexture> rb) {
+    if (!ra || !rb) return 1;
+    if (ra == rb) return 1;
+    if (ra.buffer || rb.buffer) return ra.buffer == rb.buffer;
+    if (ra.heap && rb.heap && ra.heap == rb.heap) return 1;
+    if (ra.isSparse || rb.isSparse) return 1;
+    return 0;
+}
+static int lc_tex_overlap(const tex_t *a, const tex_t *b) {
+    if (!a || !b) return 0;
+    if (a->serial == b->serial) return 1;
+    return lc_mtl_conflict(lc_root_mtl(a), lc_root_mtl(b));
+}
+static int lc_group_hits_rt(const lc_group *g, const p_set_rt *rt) {
+    for (int i = 0; i < 8; i++) if (g->clear_c[i] && g->rt.color[i]) {
+        if (lc_tex_must_land(g->rt.color[i])) return 1;
+        for (int j = 0; j < rt->n && j < 8; j++) if (lc_tex_overlap(g->rt.color[i], rt->color[j])) return 1;
+        if (lc_tex_overlap(g->rt.color[i], rt->depth)) return 1;
+    }
+    if ((g->clear_d || g->clear_s) && g->rt.depth) {
+        if (lc_tex_must_land(g->rt.depth)) return 1;
+        for (int j = 0; j < rt->n && j < 8; j++) if (lc_tex_overlap(g->rt.depth, rt->color[j])) return 1;
+        if (lc_tex_overlap(g->rt.depth, rt->depth)) return 1;
+    }
+    return 0;
+}
+static void lc_land_mask(uint32_t mask) {
+    if (!g_nlc) return;
+    int any_land = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if ((mask >> gi & 1) && lc_group_any(&g_lc[gi])) { any_land = 1; break; }
+    if (any_land) {
+        if (g_enc) rp_end();
+        g_lc_landing = 1;
+        typeof(R) save = R;
+        for (int gi = 0; gi < g_nlc; gi++) {
+            if (!(mask >> gi & 1) || !lc_group_any(&g_lc[gi]) || !g_cb) continue;
+            lc_group *g = &g_lc[gi];
+            R.rt = g->rt; R.has_rt = 1; memcpy(R.clear_c, g->clear_c, sizeof R.clear_c); memcpy(R.cc, g->cc, sizeof R.cc);
+            R.clear_d = g->clear_d; R.clear_s = g->clear_s; R.cd = g->cd; R.cs = g->cs;
+            memset(g->clear_c, 0, sizeof g->clear_c); g->clear_d = g->clear_s = 0;
+            rp_begin_ex(1);
+            rp_end();
+            g_lc_landed++;
+        }
+        R = save; fbc_gen_bump();
+        g_lc_landing = 0;
+    }
+    int out = 0;
+    for (int gi = 0; gi < g_nlc; gi++) {
+        if (lc_group_any(&g_lc[gi])) { if (out != gi) g_lc[out] = g_lc[gi]; out++; }
+    }
+    g_nlc = out;
+}
 static void lc_land(void) {
     if (!g_nlc) return;
-    if (g_enc) rp_end();
-    int n = g_nlc; g_nlc = 0;
-    typeof(R) save = R;
-    for (int gi = 0; gi < n; gi++) {
-        const lc_group *g = &g_lc[gi];
-        int any = g->clear_d || g->clear_s;
-        for (int i = 0; i < 8; i++) any |= g->clear_c[i];
-        if (!any || !g_cb) continue;
-        R.rt = g->rt; R.has_rt = 1; memcpy(R.clear_c, g->clear_c, sizeof R.clear_c); memcpy(R.cc, g->cc, sizeof R.cc);
-        R.clear_d = g->clear_d; R.clear_s = g->clear_s; R.cd = g->cd; R.cs = g->cs;
-        rp_begin_ex(1);
-        rp_end();
-        g_lc_landed++;
-    }
-    R = save; fbc_gen_bump();
+    lc_land_mask((1u << g_nlc) - 1u);
 }
 static void lc_push(void) {
     if (g_nlc == LC_MAX) lc_land();
@@ -60,31 +115,62 @@ static void lc_push(void) {
     g_nlc++;
     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
 }
-// a program with bindless or dynamic handles counts as sampling
-static int lc_sampled(NvProg *pr) {
-    if (!pr) return 1;
-    for (int st = 0; st < 5; st++) {
-        __unsafe_unretained NvShader *sh = pr->sh[st];
-        if (!sh || sh->stage >= 6) continue;
-        if (sh->rf.bindless || sh->rf.dyn) return 1;
-        for (int i = 0; i < sh->rf.nb; i++) {
-            const nvn_rbind *b = &sh->rf.b[i];
-            uint64_t h;
-            if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0;
-            else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = bound_tex(sh->stage, b->reg);
-            else continue;
-            uint64_t ser = h ? h_ser(h) : 0;
-            if (!ser) continue;
-            for (int gi = 0; gi < g_nlc; gi++) {
-                const lc_group *g = &g_lc[gi];
-                for (int k = 0; k < 8; k++) if (g->clear_c[k] && g->rt.color[k] && g->rt.color[k]->serial == ser) return 1;
-                if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial == ser) return 1;
-            }
-        }
-    }
+// a program with bindless or dynamic handles counts as sampling every waiting clear
+static int lc_tex_hits_handle(const tex_t *t, uint64_t h, uint64_t ser) {
+    if (!t) return 0;
+    if (t->serial == ser) return 1;
+    id<MTLTexture> ra = lc_root_mtl(t);
+    if (!ra || ra.buffer || ra.isSparse) return 1;
+    if (!ra.heap) return 0;
+    int tid = (int)(h & 0xfffff);
+    id<MTLTexture> rb = nil;
+    os_unfair_lock_lock(&g_rmu);
+    if (tid > 0 && tid < g_ntreg && g_treg[tid].ok) rb = tex_by_id(tid);
+    os_unfair_lock_unlock(&g_rmu);
+    while (rb.parentTexture) rb = rb.parentTexture;
+    return lc_mtl_conflict(ra, rb);
+}
+static int lc_group_must_land(const lc_group *g) {
+    for (int i = 0; i < 8; i++) if (g->clear_c[i] && lc_tex_must_land(g->rt.color[i])) return 1;
+    if ((g->clear_d || g->clear_s) && lc_tex_must_land(g->rt.depth)) return 1;
     return 0;
 }
-// the pass's own pending clear is newer still
+static uint32_t lc_shader_mask(__unsafe_unretained NvShader *sh) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!sh || sh->stage >= 6) return 0;
+    if (sh->rf.bindless || sh->rf.dyn) return all;
+    uint32_t hit = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if (lc_group_must_land(&g_lc[gi])) hit |= 1u << gi;
+    for (int i = 0; i < sh->rf.nb && hit != all; i++) {
+        const nvn_rbind *b = &sh->rf.b[i];
+        uint64_t h;
+        if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0;
+        else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = bound_tex(sh->stage, b->reg);
+        else continue;
+        uint64_t ser = h ? h_ser(h) : 0;
+        if (!ser) continue;
+        for (int gi = 0; gi < g_nlc; gi++) {
+            if (hit >> gi & 1) continue;
+            const lc_group *g = &g_lc[gi];
+            for (int k = 0; k < 8; k++) if (g->clear_c[k] && lc_tex_hits_handle(g->rt.color[k], h, ser)) { hit |= 1u << gi; break; }
+            if (!(hit >> gi & 1) && (g->clear_d || g->clear_s) && lc_tex_hits_handle(g->rt.depth, h, ser)) hit |= 1u << gi;
+        }
+    }
+    return hit;
+}
+static uint32_t lc_sampled_mask(NvProg *pr) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!pr) return all;
+    uint32_t hit = 0;
+    for (int st = 0; st < 5 && hit != all; st++) hit |= lc_shader_mask(pr->sh[st]);
+    return hit;
+}
+static uint32_t lc_cs_mask(NvShader *cs) {
+    uint32_t all = (1u << g_nlc) - 1u;
+    if (!cs) return all;
+    return lc_shader_mask(cs);
+}
+// the pass's own pending clear is newer still; unrelated waiting clears stay deferred until a pass, draw or dispatch touches them or the submission ends
 static void lc_take_rt(void) {
     for (int gi = g_nlc - 1; gi >= 0; gi--) {
         lc_group *g = &g_lc[gi];
@@ -101,11 +187,18 @@ static void lc_take_rt(void) {
             g_lc_taken++;
         }
     }
-    lc_land();
+    uint32_t hit = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if (lc_group_any(&g_lc[gi]) && lc_group_hits_rt(&g_lc[gi], &R.rt)) hit |= 1u << gi;
+    lc_land_mask(hit);
 }
 static void lc_take(NvProg *pr) {
-    if (lc_sampled(pr)) { lc_land(); return; }
-    lc_take_rt();
+    uint32_t hit = lc_sampled_mask(pr);
+    if (hit) lc_land_mask(hit);
+    if (g_nlc) lc_take_rt();
+}
+static void lc_check_draw(NvProg *pr) {
+    uint32_t hit = lc_sampled_mask(pr);
+    if (hit) lc_land_mask(hit);
 }
 static int lc_keeps(uint32_t op) {
     switch (op) {
@@ -114,7 +207,7 @@ static int lc_keeps(uint32_t op) {
         case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL:
         case OP_POLY_OFFSET: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_DEPTH_CLAMP: case OP_LINE_WIDTH: case OP_VP_SWIZZLE: case OP_BLEND_COLOR: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_COPY_STRIDE:
         case OP_RAST_DISCARD: case OP_PRIM_RESTART: case OP_BARRIER: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_RENDER_COND:
-        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF: return 1;
+        case OP_UPDATE_UB: case OP_COPY_B2B: case OP_CLEAR_BUF: case OP_RESET_COUNTER: case OP_REPORT_COUNTER: case OP_SIGNAL_EVENT: case OP_DISPATCH: return 1;
         default: return 0;
     }
 }
@@ -140,15 +233,23 @@ enum { CSH_RN = 1024, CSH_MAX = 64 };
 static const uint8_t *g_csh_op[CSH_MAX];
 static int g_csh_n;
 static uint64_t g_csh_moved, g_csh_depth, g_csh_stop[8];
+static int csh_has(const uint8_t *p) {
+    for (int i = 0; i < g_csh_n; i++) if (g_csh_op[i] == p) return 1;
+    return 0;
+}
 static int csh_take(const uint8_t *p) {
     for (int i = 0; i < g_csh_n; i++) if (g_csh_op[i] == p) { g_csh_op[i] = g_csh_op[--g_csh_n]; return 1; }
     return 0;
 }
+static int csh_occ_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_CSH_OCC", 1); return sw_on(m); }
 static int csh_add(csh_rng *r, int *n, uint64_t a, uint64_t sz) {
     if (!a) return 1;
     // sparse addresses can name the same storage through different pools
-    if (!sz || sz > UINT64_MAX - a || *n >= CSH_RN || nvn_sparse_alias(a, a + sz)) return 0;
-    r[(*n)++] = (csh_rng){a, a + sz}; return 1;
+    if (!sz || sz > UINT64_MAX - a || nvn_sparse_alias(a, a + sz)) return 0;
+    uint64_t hi = a + sz;
+    for (int i = 0; i < *n; i++) if (r[i].lo == a && r[i].hi == hi) return 1;
+    if (*n >= CSH_RN) return 0;
+    r[(*n)++] = (csh_rng){a, hi}; return 1;
 }
 static int csh_hit(const csh_rng *a, int na, const csh_rng *b, int nb) {
     for (int i = 0; i < na; i++)
@@ -157,13 +258,13 @@ static int csh_hit(const csh_rng *a, int na, const csh_rng *b, int nb) {
 }
 static int csh_attachment_hit(uint64_t addr, uint64_t size) {
     if (!addr) return 0;
-    csh_rng access[1]; int na = 0;
-    if (!csh_add(access, &na, addr, size)) return 1;
+    if (!size || size > UINT64_MAX - addr || nvn_sparse_alias(addr, addr + size)) return 1;
+    uint64_t ahi = addr + size;
     for (int k = 0; k < 9; k++) {
         const tex_t *t = k == 8 ? R.rt.depth : k < R.rt.n ? R.rt.color[k] : NULL;
         if (!t || !t->mem) continue;
-        csh_rng storage[1]; int ns = 0;
-        if (!csh_add(storage, &ns, (uint64_t)t->mem, t->L.size) || csh_hit(access, na, storage, ns)) return 1;
+        uint64_t slo = (uint64_t)t->mem, ssz = t->L.size;
+        if (!ssz || ssz > UINT64_MAX - slo || nvn_sparse_alias(slo, slo + ssz) || (addr < slo + ssz && slo < ahi)) return 1;
     }
     return 0;
 }
@@ -183,7 +284,10 @@ static int csh_draw_reads(NvProg *pr, const p_draw *dw, const p_draw_idx *di, cs
                     if (!t.serial || !csh_add(r, n, (uint64_t)t.mem, t.L.size)) return 0;
                     break; }
                 case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: return 0;
-                case NVN_RB_SBUFP: case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;
+                case NVN_RB_SBUFP:
+                    if (!csh_occ_on() || (b->rw && !(b->reg < 32 && (sh->sb_ro >> b->reg & 1))) || b->reg >= 16 || !csh_add(r, n, S.ssbo[st][b->reg].addr, S.ssbo[st][b->reg].size)) return 0;
+                    break;
+                case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;
                 default: break; } } }
     return 1;
 }
@@ -213,6 +317,12 @@ static int csh_dispatch_ahead(void) {
         switch (hq.op) {
             case OP_DISPATCH: return 1;
             case OP_BARRIER: { uint32_t bits; memcpy(&bits, aq, sizeof bits); if (bits) return 0; continue; }
+            case OP_RENDER_COND: if (csh_occ_on()) continue; return 0;
+            case OP_REPORT_COUNTER: case OP_RESET_COUNTER: {
+                uint64_t t; memcpy(&t, aq, 8);
+                if (csh_occ_on() && g_vis_on && t == NVN_COUNTER_TYPE_SAMPLES_PASSED) continue;
+                return 0;
+            }
             case OP_DRAW: case OP_DRAW_IDX:
             case OP_ALPHA_REF: case OP_BIND_IMG: case OP_BIND_PROGRAM: case OP_BIND_SAMP: case OP_BIND_SSBO: case OP_BIND_STATE: case OP_BIND_TEX: case OP_BIND_TEX1:
             case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_VATTR: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_VSTREAM: case OP_BLEND_COLOR: case OP_COPY_STRIDE:
@@ -224,16 +334,16 @@ static int csh_dispatch_ahead(void) {
     }
     return 0;   // the full scan stops at 4096 ops too: no dispatch past the guard can be moved
 }
-static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
-    if (!g_exec_next || g_ret_n > 8 || g_nlc || R.clear_d || R.clear_s) return;
-    for (int i = 0; i < 8; i++) if (R.clear_c[i]) return;   // a clear this pass takes as its load action comes before anything a moved dispatch could read
+static int cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) {
+    if (!g_exec_next || g_ret_n > 8 || R.clear_d || R.clear_s) return 0;
+    for (int i = 0; i < 8; i++) if (R.clear_c[i]) return 0;   // a clear this pass takes as its load action comes before anything a moved dispatch could read
     {
         static int pre = -1;
         if (pre < 0) { const char *e = getenv("DM_NVN_CSH_PRESCAN"); pre = !(e && !strcmp(e, "0")); }
-        if (pre && !csh_dispatch_ahead()) { g_csh_stop[5]++; return; }
+        if (pre && !csh_dispatch_ahead()) { g_csh_stop[5]++; return 0; }
     }
     static csh_rng rd[CSH_RN]; int nrd = 0;
-    if (!csh_draw_reads(pr0, dw0, di0, rd, &nrd)) { g_csh_stop[0]++; return; }
+    if (!csh_draw_reads(pr0, dw0, di0, rd, &nrd)) { g_csh_stop[0]++; return 0; }
     op_cursor cur = {.p = g_exec_next}; for (int k = 0; k < g_ret_n; k++) cur.ret[cur.ret_n++] = g_ret[k];
     static typeof(S) Ssave;
     memcpy(&Ssave, &S, sizeof S);
@@ -244,6 +354,18 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
         const uint8_t *q; op_hdr hq; const void *aq;
         if (!op_next(&cur, &q, &hq, &aq)) break;
         if (hq.op == OP_BARRIER) { uint32_t bits; memcpy(&bits, aq, sizeof bits); if (bits) { g_csh_stop[5]++; break; } continue; }
+        if (hq.op == OP_RENDER_COND && csh_occ_on()) {
+            const p_render_cond *rc = aq;
+            if (rc->mode < 2 && !csh_add(rd, &nrd, rc->addr, 32)) { g_csh_stop[5]++; break; }
+            continue;
+        }
+        if ((hq.op == OP_REPORT_COUNTER || hq.op == OP_RESET_COUNTER) && csh_occ_on() && g_vis_on) {
+            uint64_t t; memcpy(&t, aq, 8);
+            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
+                if (hq.op == OP_REPORT_COUNTER) { uint64_t ad; memcpy(&ad, (const uint8_t *)aq + 8, 8); if (!csh_add(rd, &nrd, ad, 16)) { g_csh_stop[5]++; break; } }
+                continue;
+            }
+        }
         if (hq.op == OP_DRAW || hq.op == OP_DRAW_IDX) {
             p_draw tdw; p_draw_idx tdi;
             const p_draw *d = hq.op == OP_DRAW ? draw_rec(aq, hq.size, &tdw) : NULL;
@@ -257,7 +379,7 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
             const p_dispatch *dp = aq;
             __unsafe_unretained NvShader *cs = S.cprog && prog_get(S.cprog) ? prog_get(S.cprog)->sh[5] : nil;
             static csh_rng wr[CSH_RN]; int nwr = 0, depth = 0;
-            if (!csh_cs(cs, dp, wr, &nwr, &depth)) { g_csh_stop[2]++; break; }
+            if (!csh_cs(cs, dp, wr, &nwr, &depth) || (g_nlc && lc_cs_mask(cs))) { g_csh_stop[2]++; break; }
             if (depth && dwrote) { g_csh_stop[7]++; break; }
             if (csh_hit(wr, nwr, rd, nrd)) { g_csh_stop[3]++; break; }
             if (g_csh_n >= CSH_MAX) { g_csh_stop[4]++; break; }
@@ -275,6 +397,7 @@ static void cs_hoist_try(NvProg *pr0, const p_draw *dw0, const p_draw_idx *di0) 
     state_restore_caches();
     prog_resolve();
     { static int once; if (moved && !once++) MLOG("compute dispatches moved ahead of the render pass they would split (DM_NVN_CS_HOIST): first case pass %llu, %d dispatches", g_stat_pass + 1, moved); }
+    return moved;
 }
 void mtl_cshoist_stats(uint64_t *moved, uint64_t *depth, uint64_t *stops) { *moved = g_csh_moved; *depth = g_csh_depth; for (int i = 0; i < 8; i++) stops[i] = g_csh_stop[i]; }
 // a merged pass remaps logical outputs and channel masks; a specialized fragment's outputs are unknown here
@@ -435,6 +558,8 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     }
     if (g_enc && g_fsp_pass) rp_end();
     if (g_enc && !g_mtk_raster) pass_split_try();
+    if (g_enc && g_pass_ind_bar && (ia || (dw && dw->mdi_cnt) || (di && di->mdi_cnt)))
+        pass_ind_check(ia, di ? 20 : 16, dw ? dw->mdi_cnt : di->mdi_cnt);
     int mdx_on = (dw && dw->mdi_cnt) || (di && di->mdi_cnt) ? mdx_wanted(dw, di) : 0;
     if (!mdx_on && ((di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i)) || (dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)))) return;
     if (mdx_on && mdx_next(dw, di)) return;
@@ -445,7 +570,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     // Rasterizer discard suppresses fragments, not vertex execution or its storage and image writes (such a vertex shader has main0_discard).
     if (S.rast_discard && (!pr->sh[0] || !pr->sh[0]->discard_fn)) { PD("Z %llu draw skipped: rasterizer discard with no vertex storage or image writes vs=%s", g_stat_pass + !g_enc, pr->sh[0] ? pr->sh[0]->key : "-"); return; }
     if (g_nubd && (g_enc || ubd_lazy()) && ubd_conflict(pr, dw, di)) { g_ubd_conflicts++; rp_end(); ubd_land(); }
-    if (g_nlc && !g_enc) lc_take(pr);
+    if (__builtin_expect(g_nlc != 0, 0)) { if (!g_enc) lc_take(pr); else lc_check_draw(pr); }
     if (ixc_wanted(dw, di) && !ixc_find(dw, di)) ixc_run(dw, di);
     uint64_t mdx = 0;
     if (mdx_on) { uint64_t ind = dw ? dw->ind : di->ind, cnt = dw ? dw->mdi_cnt : di->mdi_cnt; int i = dw ? dw->mdi_i : di->mdi_i;
@@ -475,7 +600,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
         if (x1 > (long)tw0) x1 = tw0; if (y1 > (long)th0) y1 = th0;
         if (x1 <= x0 || y1 <= y0) { PD("Z %llu draw skipped (before the pass begins): empty scissor (%d,%d %dx%d, target %lux%lu)", g_stat_pass + 1, R.sc.x, R.sc.y, R.sc.w, R.sc.h, (unsigned long)tw0, (unsigned long)th0); return; }
     }
-    if (!g_enc && !g_mtk_raster && cshoist_on() && !g_split_resume) cs_hoist_try(pr, dw, di);
+    if (!g_enc && !g_mtk_raster && cshoist_on() && !g_split_resume && cs_hoist_try(pr, dw, di) && g_exec_next) mdx_prescan();
     g_split_resume = 0;
     if (g_enc && g_sm_pass && draw_samples_rt(pr)) { PD("M %llu a draw in the slice-merged pass samples its attachment; split here", g_stat_pass); rp_end(); }
     if (g_enc && g_sm_pass && g_wl.on) { PD("M %llu a wide line in the slice-merged pass: split here", g_stat_pass); rp_end(); }
@@ -491,9 +616,9 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
         vbuf_prepare(pr->sh[0] ? &pr->sh[0]->rf : NULL, dw, di); en = rp_begin_ex(0);
         if (!en) return;
     }
-    // The pipeline also depends on whether a bound sampler has a border colour twin (pso_key.border) and on the early-test entry (pso_early: the depth state and
-    // DM_NVN_EARLY_DEPTH's phase), which mark nothing dirty: the draw compares them (pso_flags).
-    uint8_t pso_flags = (uint8_t)(prog_border(pr) != 0) | (uint8_t)(pso_early(pr->sh[1]) << 1);
+    // The pipeline also depends on whether a bound sampler has a border colour twin (pso_key.border), on the early-test entry (pso_early), and on whether pool
+    // texture-read marking is live (pso_mark_on), which mark nothing dirty: the draw compares them (pso_flags).
+    uint8_t pso_flags = (uint8_t)(prog_border(pr) != 0) | (uint8_t)(pso_early(pr->sh[1]) << 1) | (uint8_t)(pso_mark_on(pr->sh[0], pr->sh[1]) ? 8 : 0);
     static uint8_t cur_flags;
     static id<MTLRenderPipelineState> cur_ps; static NvProg *cur_pr; static uint64_t cur_ps_pass; static int cur_pull;
     if (g_fb_tseq == g_draw_seq && g_fb_tfn) { g_pso_lmap = g_fb_tlmap; g_pso_fsfn = g_fb_tfn; g_pso_fz = g_fb_tdesc; PSO_DIRTY(); }

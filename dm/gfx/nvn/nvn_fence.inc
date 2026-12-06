@@ -294,7 +294,7 @@ static void cbs_fly_put(uint64_t fence, const cbs_list *l);
 static void ind_fly_put(const char *key, uint64_t ind, uint64_t off, void *buf);
 static void lc_land(void);
 static void lc_take_rt(void);
-static int g_nlc;
+static int g_nlc, g_lc_landing;
 // Run once, by the feedback handler or by a SyncWait that woke on the GPU's signal of the fence first (DM_NVN_FAST_WAKE).
 typedef struct { _Atomic uint64_t fence; _Atomic int claimed; int n; post_op *ops; seg_clk *sc; uint32_t seg_last; uint64_t t_commit, t_ready; } post_rec;   // t_commit: guest ns at commit; t_ready: ready to run (0 = not known)
 static post_rec g_postr[POST_RING];

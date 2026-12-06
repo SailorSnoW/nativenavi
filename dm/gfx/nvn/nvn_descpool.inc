@@ -309,6 +309,7 @@ static id<MTLTexture> tbuf_as_2d(int tid, id<MTLTexture> t, int dpf, uint64_t *r
     d.resourceOptions = buf.resourceOptions; d.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> v = [buf newTextureWithDescriptor:d offset:goff bytesPerRow:row];
     if (!v) { if (!g_tb2_fail++) MLOG("[RED] cannot create the 2D-row form of a texture buffer: %ux%u format %lu row %u bytes at pool offset %llu", w, h, (unsigned long)t.pixelFormat, row, (unsigned long long)goff); return nil; }
+    pool_note_buftex(buf);
     if (!g_tb2_made++) MLOG("texture buffer read by wrapped 1D fetches: bound as %ux%u rows of %u bytes (texture ID %d, %llu elements; first case)", w, h, row, tid, (unsigned long long)gn);
     res_add(v);
     *rid = v.gpuResourceID._impl; g_tb2_binds++;
@@ -328,10 +329,12 @@ static id<MTLTexture> tbuf_rows_binding(int tid, id<MTLTexture> t, const nvn_rbi
 static void mtl_tb2_stats(uint64_t *binds, uint64_t *made, uint64_t *fail, uint64_t *copy, uint64_t *copy_bytes) { *binds = g_tb2_binds; *made = g_tb2_made; *fail = g_tb2_fail; *copy = g_tb2_copy; *copy_bytes = g_tb2_copy_bytes; }
 // The ID stays registered but its storage is gone: nothing may make its texture until it is registered again. Set under g_rmu, held across nvnMemoryPoolFinalize's owner
 // teardown, so a reader holding g_rmu finds an unmarked ID's textures all there. Every cached view goes behind the open submission's fence.
+static _Atomic uint32_t g_evicted_live;   // registered texture IDs currently holding r->evicted = 1 (pool_mark_off_now keeps dm_pool_mark on while nonzero)
 static void treg_gone(treg_t *r) {
     int was = r->gone;
     if (!was) { reg_bump((int)(r - g_treg), 0); bcp_idx((int)(r - g_treg), &r->t, 0); }
     r->gone = 1;
+    if (r->evicted) { r->evicted = 0; atomic_fetch_sub_explicit(&g_evicted_live, 1, memory_order_relaxed); }
     if (!was) fbc_gen_bump();
     treg_drop_views(r);
     treg_drop_stand(r);
@@ -406,7 +409,8 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
         if (rr->ok) bcp_idx(id_, &rr->t, 0);
         rr->ok = t != NULL; if (t) rr->t = *t; rr->has_v = v != NULL; if (v) rr->v = *v;
         if (t) bcp_idx(id_, t, 1);
-        rr->retired = 0; rr->transient_sub = 0; rr->evicted = 0; rr->used = 0;
+        if (rr->evicted) { rr->evicted = 0; atomic_fetch_sub_explicit(&g_evicted_live, 1, memory_order_relaxed); }
+        rr->retired = 0; rr->transient_sub = 0; rr->used = 0;
         if (t && t->serial) {
             rr->retired = !own_tex_live(t->serial);
             rr->next = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &t->serial);

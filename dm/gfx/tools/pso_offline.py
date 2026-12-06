@@ -15,8 +15,8 @@ import dmsh_abi as abi, dmsh_side
 import vol_space
 
 # The constants the host sets (nvn_mtl.m pre_fn, fn_spec): dm_border_off true (almost no draw binds a border twin); dm_blend_off false, so one pulling
-# base serves draws of both blend_live values as a hybrid stand-in; dm_mwa3_fc false, as the host's mwa_on leaves it unless DM_NVN_METALWA=1 (issue #3405)
-HOST_CONSTANTS = {'dm_border_off': (abi.BORDER_FC, True), 'dm_blend_off': (abi.BLEND_OFF_FC, False), 'dm_mwa3_fc': (abi.MWA_FC, False)}
+# base serves draws of both blend_live values as a hybrid stand-in; dm_mark_off true (steady-state pool draws); dm_mwa3_fc false, as the host's mwa_on leaves it unless DM_NVN_METALWA=1 (issue #3405)
+HOST_CONSTANTS = {'dm_border_off': (abi.BORDER_FC, True), 'dm_blend_off': (abi.BLEND_OFF_FC, False), 'dm_mark_off': (abi.MARK_OFF_FC, True), 'dm_mwa3_fc': (abi.MWA_FC, False)}
 
 PLATFORM, SDK = 'macos', 'macosx'   # as metal-tt's -macos-version-min takes it
 

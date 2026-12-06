@@ -221,12 +221,14 @@ static int up_mfx_run(id<MTLTexture> in, id<MTLTexture> out, NVNcopyRegion ir, N
     ubd_land_compute();
     NVNcopyRegion at0 = {0, 0, 0, ir.width, ir.height, 1}, at0o = {0, 0, 0, orr.width, orr.height, 1};
     if (!sin && !copy_t2t_draw(in, color, 0, 0, 0, 0, &ir, &at0, 0, root ? COPY_T2T_SQUARE : 0)) return 0;
+    alias_read_tex_pre(color);
     mfx_order(g_cb, nil, MTLOriginMake(0, 0, 0), MTLSizeMake(0, 0, 0), nil);
     NSUInteger cw = (NSUInteger)ir.width, ch = (NSUInteger)ir.height;
     rec_cb_block(g_cb, ^(id<MTL4CommandBuffer> cb) {
         sc.colorTexture = color; sc.outputTexture = result; sc.inputContentWidth = cw; sc.inputContentHeight = ch;
         [sc encodeToCommandBuffer:cb];
     });
+    if (sout) { alias_tex_add_heap(result); if (g_alias_heap_n || g_alias_any_dirty) g_alias_from_prev = 1; }
     g_copy_blend.mix = soft; g_copy_blend.t1 = color;
     if (!sout && !copy_t2t_draw(drawn, out, 0, 0, 0, 0, &at0o, &orr, 0, soft > 0 ? COPY_T2T_BLEND : 0)) {
         g_copy_blend.t1 = nil;   // only the scratch image was scaled; the game's shader can still produce the output

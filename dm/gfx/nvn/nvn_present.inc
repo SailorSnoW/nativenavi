@@ -505,7 +505,7 @@ static void ts_after(void) {
         id<MTLTexture> c = [g_dev newTextureWithDescriptor:d];
         res_add(c);
         NSUInteger lv = g_ts_lv[i], w = MAX((NSUInteger)1, t.width >> lv), h = MAX((NSUInteger)1, t.height >> lv);
-        enc_b_copy_texture(blit(), t, 0, lv, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), c, 0, lv, MTLOriginMake(0, 0, 0));
+        enc_b_copy_texture(blit_tex(t, c), t, 0, lv, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), c, 0, lv, MTLOriginMake(0, 0, 0));
         [g_td_list addObject:@[c, @(g_ts_ser[i]), @(g_ts_lv[i]), @0, @(g_ts_on - 1)]];   // saved as <path with %d = 0>_s<index>_<serial>_<level>.png
     }
     g_ts_on = 0;

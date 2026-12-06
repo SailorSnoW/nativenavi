@@ -157,7 +157,7 @@ static void shmap_read(void) {
     NSString *ventry; id<MTLFunction> vfn; int vfn_state;   // ventry: the entry point loaded (by the depth mode)
     NSString *pentry, *wlentry, *vinentry;   // nil: ventry's name
     id<MTLFunction> pfn, wlfn; int pfn_state, has_pull;
-    id<MTLLibrary> alib; id<MTLFunction> afn; int afn_state, has_alpha, has_bz;
+    id<MTLLibrary> alib; id<MTLFunction> afn; int afn_state, has_alpha, has_bz, has_pmark;
     id<MTLLibrary> llib; NSMutableDictionary<NSNumber *, id<MTLFunction>> *lfn; int lfn_state, has_logic;
 } @end
 @implementation NvShader
@@ -455,7 +455,7 @@ static id<MTLFunction> fn_dev(id<MTLFunction> f) {
         return dev->fn;
     }
 }
-// An entry point, specialized before it is noted when it declares constants (fn4_note); dm_blend_off = false, so the descriptors match the offline pair archive (pre_fn, pso_offline.py)
+// An entry point, specialized before it is noted when it declares constants (fn4_note); dm_blend_off = false, dm_mark_off = false by default (fn_off turns them on)
 static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e) {
     if (!lib || !name) return nil;
     id<MTLFunction> f = [lib newFunctionWithName:name];
@@ -463,6 +463,7 @@ static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e) 
     if (!f.functionConstantsDictionary.count) return fn4_note(f, lib, name, nil);
     MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
     if (f.functionConstantsDictionary[@"dm_blend_off"]) { BOOL no = NO; [cv setConstantValue:&no type:MTLDataTypeBool atIndex:DMSH_BLEND_OFF_FC]; }
+    if (f.functionConstantsDictionary[@"dm_mark_off"]) { BOOL no = NO; [cv setConstantValue:&no type:MTLDataTypeBool atIndex:DMSH_MARK_OFF_FC]; }
     return fn_spec(lib, name, cv, e);
 }
 // Metal hands out one MTLFunction per function content, device-wide, so a variant (no border corrections, etc.) has no function object of its own:
@@ -470,7 +471,7 @@ static id<MTLFunction> fn_load(id<MTLLibrary> lib, NSString *name, NSError **e) 
 @interface FnOff : NSObject { @public MTL4FunctionDescriptor *d4; MTLFunctionConstantValues *cv; id<MTLFunction> dev; int none, dev_failed; } @end
 @implementation FnOff @end
 // a mask whose constants f's entry point does not declare is none (it builds as on)
-enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_MASKS = 4 };
+enum { FN_OFF_BORDER = 1, FN_OFF_BLEND = 2, FN_OFF_MARK = 4, FN_MASKS = 8 };
 @interface FnOffSet : NSObject { @public FnOff *m[FN_MASKS]; } @end
 @implementation FnOffSet @end
 static os_unfair_lock g_fn_off_lock = OS_UNFAIR_LOCK_INIT;
@@ -502,11 +503,13 @@ static FnOff *fn_off(id<MTLFunction> f, int mask) {
         NSDictionary *fc = ld ? [ld.library newFunctionWithName:ld.name].functionConstantsDictionary : nil;   // the entry's, not f's: a specialized f lists no constants
         int border = (mask & FN_OFF_BORDER) && fc[@"dm_border_off"];
         int blend = (mask & FN_OFF_BLEND) && fc[@"dm_blend_off"];
-        if (!border && !blend) { o->none = 1; return nil; }
+        int mark = (mask & FN_OFF_MARK) && fc[@"dm_mark_off"];
+        if (!border && !blend && !mark) { o->none = 1; return nil; }
         if (!cv) { cv = [MTLFunctionConstantValues new]; fc_set_mwa(cv, fc); }
         BOOL yes = YES;
         if (border) [cv setConstantValue:&yes type:MTLDataTypeBool atIndex:DMSH_BORDER_FC];
         if (blend) [cv setConstantValue:&yes type:MTLDataTypeBool atIndex:DMSH_BLEND_OFF_FC];
+        if (mark) [cv setConstantValue:&yes type:MTLDataTypeBool atIndex:DMSH_MARK_OFF_FC];
         MTL4SpecializedFunctionDescriptor *sd = [MTL4SpecializedFunctionDescriptor new]; sd.functionDescriptor = ld; sd.constantValues = cv;
         o->cv = cv; o->d4 = sd;
         return o;
@@ -570,6 +573,7 @@ static NvShader *shader_load(NSString *pc, int stage) {
         if (o->mesh_kind == 2 && atomic_load(&g_depth_zero) && j[@"entry_z"]) entry = j[@"entry_z"];
     }
     NSError *fe = nil;
+    o->has_pmark = [lib newFunctionWithName:entry].functionConstantsDictionary[@"dm_mark_off"] != nil;
     o->fn = fn_load(lib, entry, &fe);
     if (!o->fn && fe) {
         MLOG("[RED] shader %s: specializing its function constants failed: %s", pc.UTF8String, fe.localizedDescription.UTF8String);

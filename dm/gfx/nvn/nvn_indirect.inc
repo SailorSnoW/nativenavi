@@ -63,7 +63,7 @@ static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
         }
     }
     if (na) { at_addr(at, ag + (uint64_t)n * 32, 0, "index conversion table slot", 0); [ce setComputePipelineState:ps[0]]; [ce dispatchThreadgroups:MTLSizeMake((NSUInteger)na, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; }
-    enc_c_end(ce);
+    enc_c_end_host(ce);
     args_dirty_all();
     if (g_ixc_wr == ~0ull) g_ixc_wr = g_vbuf_write_epoch;
     if (!g_ixc_runs++) MLOG("indirect draw conversion: first time, %d draws (records for quads / fans / 8-bit indices become indexed indirect arguments in a compute pass before the render pass)", n);
@@ -428,7 +428,7 @@ static void wide_run(const p_draw_idx *di) {
         [ce dispatchThreadgroups:MTLSizeMake(((NSUInteger)e->count + 63) / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         e->gpu = ob.gpuAddress + oo;
     }
-    enc_c_end(ce);
+    enc_c_end_host(ce);
     args_dirty_all();
     g_wide_draws += (uint64_t)n; if (g_wide_wr == ~0ull) g_wide_wr = g_vbuf_write_epoch;
     if (!g_wide_runs++) MLOG("8-bit index GPU expansion: first time, %d draws (the indices have GPU-side writes in this submission; a compute pass expands them to 16 bits before the render pass)", n);
@@ -631,8 +631,8 @@ static int mdi_live(uint64_t cnt, int i) { return (uint32_t)i < mdi_count(cnt); 
 // write (g_mdx_epoch, g_mdx_stop); copies are keyed by record and count address (a game may draw the same records with two counts).
 #define MDX_SLOTS 16384   // a power of two; a scan fills at most a quarter
 static const p_multi_draw *g_mdx_range;
-typedef struct { uint64_t ind, cnt, out, tag; } mdx_ent;   // out: 0 when the record or count is in no Metal buffer
-static mdx_ent g_mdx[MDX_SLOTS]; static int g_mdx_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_wr = ~0ull; static const uint8_t *g_mdx_stop;
+typedef struct { uint64_t ind, cnt, out, tag; uint32_t words; } mdx_ent;   // out: 0 when the record or count is in no Metal buffer
+static mdx_ent g_mdx[MDX_SLOTS]; static int g_mdx_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_wr = ~0ull, g_mdx_lo = ~0ull, g_mdx_hi; static const uint8_t *g_mdx_stop;
 // Draws can write records too, ordered by GAME_BARRIER_FULL: such a barrier after a shader write since g_mdx_wr ends the copies (a zero copy kept past it would hide
 // the draws after a depth prepass). Kernel: dm/gfx/msl/mdx.metal
 static int mdx_wanted(const p_draw *dw, const p_draw_idx *di) { return dw ? dw->mdi_cnt && !ixc_wanted(dw, NULL) : di->mdi_cnt && !ixc_wanted(NULL, di); }
@@ -644,6 +644,7 @@ static int mdx_find(uint64_t ind, uint64_t cnt, uint64_t *out) {
     const mdx_ent *e = mdx_slot(ind, cnt); if (e->tag != g_mdx_tag) return 0;
     *out = e->out; return 1;
 }
+static int csh_has(const uint8_t *p);
 static void mdx_run(const p_draw *dw, const p_draw_idx *di) {
     static id<MTLComputePipelineState> ps; static id<MTL4ArgumentTable> at; static int failed;
     if (failed) return;
@@ -651,12 +652,13 @@ static void mdx_run(const p_draw *dw, const p_draw_idx *di) {
         ps = f ? dev_cps(f, &e) : nil;
         MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxBufferBindCount = 1; at = ps ? rec_table([g_dev newArgumentTableWithDescriptor:ad error:&e]) : nil;
         if (!at) { failed = 1; MLOG("[RED] indirect-count multi-draw masking: cannot create the compute pipeline %s (those draws wait for the GPU)", e.localizedDescription.UTF8String); return; } }
-    if (g_mdx_ep != g_mdx_epoch || g_mdx_sub != g_sub_serial || g_mdx_n > MDX_SLOTS / 4) { g_mdx_tag++; g_mdx_n = 0; g_mdx_ep = g_mdx_epoch; g_mdx_sub = g_sub_serial; g_mdx_wr = ~0ull; }
+    if (g_mdx_ep != g_mdx_epoch || g_mdx_sub != g_sub_serial || g_mdx_n > MDX_SLOTS / 4) { g_mdx_tag++; g_mdx_n = 0; g_mdx_ep = g_mdx_epoch; g_mdx_sub = g_sub_serial; g_mdx_wr = ~0ull; g_mdx_lo = ~0ull; g_mdx_hi = 0; }
     enum { QMAX = MDX_SLOTS / 4 };
     static struct { mdx_ent *e; uint32_t i, words; } q[QMAX]; int nq = 0;
     uint64_t lo = ~0ull, hi = 0;   // for the uniform update check
-    #define MDX_TAKE(IND, CNT, I, W) do { mdx_ent *e_ = mdx_slot((IND), (CNT)); if (e_->tag != g_mdx_tag && nq < QMAX) { *e_ = (mdx_ent){(IND), (CNT), 0, g_mdx_tag}; g_mdx_n++; \
-        q[nq].e = e_; q[nq].i = (uint32_t)(I); q[nq++].words = (W); lo = MIN(lo, MIN((IND), (CNT))); hi = MAX(hi, MAX((IND) + 4 * (W), (CNT) + 4)); } } while (0)
+    #define MDX_TAKE(IND, CNT, I, W) do { mdx_ent *e_ = mdx_slot((IND), (CNT)); if (e_->tag != g_mdx_tag && nq < QMAX) { uint32_t w_ = (uint32_t)(W); *e_ = (mdx_ent){(IND), (CNT), 0, g_mdx_tag, w_}; g_mdx_n++; \
+        q[nq].e = e_; q[nq].i = (uint32_t)(I); q[nq++].words = w_; uint64_t e_lo_ = MIN((IND), (CNT)), e_hi_ = MAX((IND) + 4u * (w_ ? w_ : 2u), (CNT) + 4u); \
+        lo = MIN(lo, e_lo_); hi = MAX(hi, e_hi_); g_mdx_lo = MIN(g_mdx_lo, e_lo_); g_mdx_hi = MAX(g_mdx_hi, e_hi_); } } while (0)
     // words 0: an indirect mesh draw, keyed by its record alone; neither: mdx_prescan, only the draws after this one
     if (dw && dw->prim == DM_PRIM_MESH_TASKS) MDX_TAKE(dw->ind, dw->ind, DMSH_MESH_GRID, 0);
     else if (dw) MDX_TAKE(dw->ind, dw->mdi_cnt, dw->mdi_i, 4);
@@ -671,7 +673,8 @@ static void mdx_run(const p_draw *dw, const p_draw_idx *di) {
         op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n}; memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
         const uint8_t *p; op_hdr h; const void *a;
         for (int guard = 0; guard < 200000 && nq < QMAX && op_next(&cur, &p, &h, &a); guard++) {
-            if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B) break;
+            if (h.op == OP_DISPATCH) { if (csh_has(p)) continue; break; }
+            if (h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B) break;
             if (h.op == OP_UPDATE_UB) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8);
                 int hit = 0; for (int k = 0; d < hi && lo < d + n && k < nq && !hit; k++) { const mdx_ent *e = q[k].e; hit = (d < e->ind + 4 * q[k].words && e->ind < d + n) || (d < e->cnt + 4 && e->cnt < d + n); }
                 if (hit) { g_mdx_stop = p; break; } continue; }
@@ -695,7 +698,7 @@ static void mdx_run(const p_draw *dw, const p_draw_idx *di) {
         e->out = og + 32 * (uint64_t)k; j[k] = (mjob){rg, cg, e->out, q[k].i, q[k].words}; }
     id<MTL4ComputeCommandEncoder> ce = enc_c_begin(NULL); [ce setArgumentTable:at]; at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect table slot", 0); [ce setComputePipelineState:ps];
     [ce dispatchThreadgroups:MTLSizeMake((NSUInteger)nj / 64, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-    enc_c_end(ce);
+    enc_c_end_host(ce);
     args_dirty_all();
     g_mdx_draws += (uint64_t)nq; if (g_mdx_wr == ~0ull) g_mdx_wr = g_vbuf_write_epoch;
     if (!g_mdx_runs++) MLOG("indirect-count multi-draw masking: first time, %d draws (their records are copied on the GPU, zeros past the count, before the render pass)", nq);
@@ -722,6 +725,25 @@ static int mdx_next(const p_draw *dw, const p_draw_idx *di) {
     if (dw) enc_r_draw_indirect(g_enc, g_mdxc.mp, out); else enc_r_draw_indexed_indirect(g_enc, g_mdxc.mp, g_mdxc.it, g_mdxc.ig, g_mdxc.il, out);
     g_stat_draw++; g_mdx_fast++; g_mdxc.next = g_mdx_range ? g_exec_cur : g_exec_next; g_mdxc.i = i;
     return 1;
+}
+static int mdx_hits_pass_sw(void) {
+    if (g_mdx_ep != g_mdx_epoch || g_mdx_sub != g_sub_serial || !g_mdx_n) return 0;
+    if (g_pass_sw_unk) return 1;
+    int env = 0;
+    for (int i = 0; i < g_pass_sw_n && !env; i++) env = g_pass_sw[i].lo < g_mdx_hi && g_mdx_lo < g_pass_sw[i].hi;
+    if (!env) return 0;
+    for (int i = 0; i < MDX_SLOTS; i++) {
+        if (g_mdx[i].tag != g_mdx_tag) continue;
+        if (pass_sw_hits(g_mdx[i].ind, g_mdx[i].words ? 4u * g_mdx[i].words : 8u) || pass_sw_hits(g_mdx[i].cnt, 4)) return 1;
+    }
+    return 0;
+}
+static void pass_ind_check(uint64_t ind, uint64_t isz, uint64_t cnt) {
+    if (!g_enc || !g_pass_ind_bar) return;
+    if (pass_sw_hits(ind, isz) || pass_sw_hits(cnt, 4)) {
+        rp_end();
+        g_mdx_epoch++; g_ixc_n = 0; g_ixc_wr = ~0ull; g_wide_n = 0; g_wide_wr = ~0ull; g_mdi_epoch = ~0ull; g_mdi_wr = ~0ull;
+    }
 }
 
 static int skip_fs_draw(NvProg *pr);   // diagnostic

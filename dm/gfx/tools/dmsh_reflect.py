@@ -166,14 +166,16 @@ def c2_array(name, ty):
 POOL_MIN = 33   # arrays at least this long are pools: the vendored BindlessElimination keeps 32-entry slot arrays
 
 # A plain load: an atomic one goes to the shared cache every time, and a pass's pixels queue on a few words. A stale 0 costs an OR that changes nothing:
-# a bit only goes from 0 to 1 while a submission runs
-POOL_MARK = """template<typename P> static inline __attribute__((always_inline)) uint dm_pool_mark(constant P* p, uint i)
-{
+# a bit only goes from 0 to 1 while a submission runs. When dm_mark_off is true, Metal compiles the device atomic out so TBDR HSR / FPK stay enabled.
+POOL_MARK = f"""constant bool dm_mark_off [[function_constant({abi.MARK_OFF_FC})]];   // abi.MARK_OFF_FC: no deferred or unsettled pool textures (nvn_shader.inc fn_off)
+template<typename P> static inline __attribute__((always_inline)) uint dm_pool_mark(constant P* p, uint i)
+{{
+    if (is_function_constant_defined(dm_mark_off) && dm_mark_off) return i;
     device uint* w = reinterpret_cast<device uint*>(p->seen) + (i >> 5);
     uint b = 1u << (i & 31u);
     if (!(*w & b)) atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(w), b, memory_order_relaxed);
     return i;
-}
+}}
 
 """
 
