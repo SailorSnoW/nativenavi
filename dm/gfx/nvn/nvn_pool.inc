@@ -290,6 +290,7 @@ static int big_of(uint64_t addr) {
     return -1;
 }
 static void pool_table_room(void) {
+    if (g_npool < 0) MDIE("negative memory pool count");
     if (g_npool == g_cap) { g_cap = g_cap ? g_cap * 2 : 64; g_pools = dm_realloc(g_pools, g_cap * sizeof *g_pools, "the memory pool table"); }
 }
 static void pool_index_stale(void) {

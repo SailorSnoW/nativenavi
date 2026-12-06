@@ -22,11 +22,14 @@ static int cpu_pool_live_has(const tex_t *t) {
     pthread_mutex_unlock(&g_cpu_tex_mu);
     return r;
 }
-static int cpu_pool_present(const void *pool) {
+static int cpu_pool_key_present(uint64_t key) {
     pthread_mutex_lock(&g_cpu_tex_mu);
-    int r = cpu_pool_get(pool, 0) != NULL;
+    int r = nvn_hm_get(&g_cpu_pools, &key) != NULL;
     pthread_mutex_unlock(&g_cpu_tex_mu);
     return r;
+}
+static int cpu_pool_present(const void *pool) {
+    return cpu_pool_key_present(cpu_pool_key(pool));
 }
 static void retired_classification(void) {
     uint8_t mem[2]; pool_t pools[2] = {{.mem=&mem[0]}, {.mem=&mem[1]}};
@@ -237,14 +240,14 @@ static void pool_finalize_drops_registration(void) {
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)pool);
     CHECK(!nvn_ft_tracked(s_small) && !nvn_ft_tracked(s_large) && nvn_ft_tracked(s_keep), "the pool's Finalize unregisters its textures and keeps the other pool's");
     munmap(mem, len);   // as a game may do before it finalizes the texture objects
-    void *dead_pool = pool;
+    uint64_t dead_pool = cpu_pool_key(pool);
     memset(pool, 0xa5, sizeof *pool);
     free(pool);
     tex_t *tk = (tex_t *)&keep;
     dm_guest_write_prepare(tk->mem, tk->L.size); memset(tk->mem, 0x77, tk->L.size);
     nvn_ft_poll();
     CHECK(tex_cpu_written(tk) && !nvn_ft_tracked(s_keep), "the surviving pool's texture is still uploaded by the poll");
-    CHECK(!cpu_pool_present(dead_pool), "the poll does not make the finalized pool's cpu_pool again");
+    CHECK(!cpu_pool_key_present(dead_pool), "the poll does not make the finalized pool's cpu_pool again");
     h_nvnTextureFinalize(&small); h_nvnTextureFinalize(&large); h_nvnTextureFinalize(&keep);
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)&other);
     defer_drain(); munmap(other_mem, len);
