@@ -1168,6 +1168,13 @@ The replay of NVN on Metal (`dm/gfx/nvn/nvn_mtl.m`). Each entry: symptom, cause,
 - **Fix:** the builder's mode now goes to the texture (`tex_t.stencil`), whose sampling view is the `X32_Stencil8` one a stencil-mode texture view already got.
 - **Found on:** DRAGON QUEST VII Reimagined (the character occlusion mask, `edbfc7a088be545e`).
 
+### Stencil-mode reads expose stencil on each channel
+
+- **Symptom:** characters miss their fill lights even though nearby scenery is lit; stencil-derived masks read zero on non-red channels.
+- **Cause:** NVN stencil mode exposes the selected stencil plane on every texture component, whereas an identity Metal `X32_Stencil8` view returns stencil on red and zero on green.
+- **Fix:** general (`dm/gfx/nvn/nvn_descpool.inc`; upstream nxnative `5143888493f4`, `d15dcbfa6083`): `tex_by_id` maps component selectors to the stencil view's red channel while preserving explicit zero and one selectors, covering stencil mode from both the view and the texture builder. `t_stencil_view` verifies both depth-stencil formats and explicit swizzles under Metal validation.
+- **Found on:** JUMP FORCE Deluxe Edition (`0100183010F12000`), in Umbras Base.
+
 ### The provoking vertex is the first
 
 - **Symptom:** `[RED] NVN unimplemented function called: nvnCommandBufferSetProvokingVertexMode`, once.
