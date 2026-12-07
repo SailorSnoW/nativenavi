@@ -14,9 +14,12 @@ import tempfile
 import unittest
 from unittest import mock
 
+import lz4.block
+
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'dm/tools'))
 import nacp
+import romfs
 import romfs_image
 spec = importlib.util.spec_from_file_location('build_app', REPO / 'scripts/build_app.py')
 if spec is None or spec.loader is None: raise ImportError('scripts/build_app.py')
@@ -351,6 +354,60 @@ class Read(Base):
         self.assertEqual(nsp.nup_file(self.path), self.path)
         (self.dir / 'game.nsp').write_bytes(b'x')
         self.assertEqual(nsp.nup_file(self.dir), self.path)   # other files beside it do not matter
+
+
+class Lz4b(Base):
+    def setUp(self):
+        super().setUp()
+        self.first = b'A' * 4096
+        self.second = b'raw tail'
+        compressed = lz4.block.compress(self.first, store_size=False)
+        self.raw = self.first + self.second
+        self.payload = (
+            struct.pack('<4sIII3Q', b'LZ4B', 12, 2, 0, 40, 40 + len(compressed), 40 + len(compressed) + len(self.second))
+            + compressed + self.second
+        )
+
+    def archive(self, payload, digest):
+        control = npdm(TID)
+        exefs = {'main': b'code', 'main.npdm': (len(control), hashlib.sha256(control).digest(), control, 0)}
+        tree = {'exefs': exefs, 'romfs': {'lz4b.bin': (len(self.raw), digest, payload, 2)}}
+        write_nup(self.path, [(0, TID, 0, tree, b'')])
+        return pack_nup.Nup(self.path)
+
+    def test_verify_and_extract_mixed_blocks(self):
+        with self.archive(self.payload, hashlib.sha256(self.raw).digest()) as n:
+            app, base, _, _ = pack_nup.scan(n)
+            idx = n.child(base.romfs, b'lz4b.bin')
+            self.assertEqual(n.read(idx), self.raw)
+            with mock.patch.object(pack_nup, 'zstd', None):
+                self.assertEqual(pack_nup.verify(n, say=lambda _: None), 0)
+            out = self.dir / 'packed'
+            pack_nup.pack_version(n, base, base, app, out, say=lambda _: None)
+            self.assertEqual((romfs.Path(out / 'RomFS.img') / 'lz4b.bin').read_bytes(), self.raw)
+
+    def test_refuses_invalid_lz4b_members(self):
+        digest = hashlib.sha256(self.raw).digest()
+        invalid = [
+            (self.payload[:12], digest, 'truncated LZ4B header'),
+            (self.payload[:32], digest, 'truncated LZ4B offset table'),
+            (self.payload[:-1], digest, 'invalid LZ4B extent bounds'),
+            (self.payload, b'\0' * 32, 'SHA-256'),
+        ]
+        for fmt, offset, value, error in (
+            ('<I', 4, 17, 'invalid LZ4B header'),
+            ('<I', 8, 1, 'invalid LZ4B block count'),
+            ('<Q', 24, 40, 'invalid LZ4B block 0 bounds'),
+            ('<Q', 24, 41, 'LZ4 block'),
+        ):
+            payload = bytearray(self.payload)
+            struct.pack_into(fmt, payload, offset, value)
+            invalid.append((payload, digest, error))
+        for payload, sha, error in invalid:
+            with self.subTest(error=error), self.archive(payload, sha) as n:
+                idx = n.child(n.packages[0].romfs, b'lz4b.bin')
+                with self.assertRaisesRegex(pack_nup.Error, error):
+                    n.read(idx)
 
 
 NEW = 0x0400000000123000   # a title no profile has
