@@ -186,8 +186,10 @@ __attribute__((noinline)) static pc_tab *pc_tab_tl(void) { return &t_pc_tl; }   
 #define t_pc (*(pc_tp() == g_pc_rep_tp ? &g_pc_rep : pc_tab_tl()))
 static inline unsigned pc_slot(uint64_t addr) { return (unsigned)(((addr >> 12) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
 static inline unsigned pc_slot_w(uint64_t addr) { return (unsigned)(((addr >> 16) * 0x9E3779B97F4A7C15ull) >> (64 - PC_BITS)); }
-// a lookup of unknown length (1) may read on to its pool's end, so a short chunk does not answer it
-static inline int pc_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return len > 1 ? addr + len <= c->end : c->reach != REACH_SHORT; }
+// a lookup of unknown length (MTL_LEN_UNKNOWN) may read on to its pool's end, so a short chunk does not answer it
+static inline int pc_holds(const pc_ent *c, uint64_t addr, uint64_t len) {
+    return len == MTL_LEN_UNKNOWN ? c->reach != REACH_SHORT : (len <= UINT64_MAX - addr && addr + len <= c->end);
+}
 static inline const pc_ent *pc_get(uint64_t addr, uint64_t len) {
     pc_tab *T = &t_pc;
     if (T->gen != pool_gen_cur()) return NULL;
@@ -279,14 +281,33 @@ static void pool_res(int i) {
     g_pool_res_n++;
 }
 // Metal wires a resident zero-copy buffer whole: a pool of BIG_MIN or more gets chunks from the BIG_S stride to as far as a lookup asks, so only what is reached is wired
-// (docs/reference/memory.md). GPU addresses are not contiguous across chunks; a lookup of unknown length takes one buffer of the whole pool (big_full).
+// (docs/reference/memory.md). GPU addresses are not contiguous across chunks; a lookup of unknown length promotes to one buffer of the whole pool (big_promote).
 enum { BIG_MIN = 256u << 20, BIG_S = 16u << 20, BIG_MAX = 32 };
-typedef struct { uintptr_t lo, hi, a, b; const void *mem; int *chunk, full; NSMutableArray *old; } big_pool;   // chunk: stride → g_pools index + 1; full: the whole pool's entry + 1; old: replaced chunks, alive with the pool
+typedef struct { uintptr_t lo, hi, a, b; const void *mem; int *chunk, full, has_chunks; } big_pool;   // chunk: stride → g_pools index + 1; full: the whole pool's entry + 1; has_chunks: 1 while any stride chunk exists
 static big_pool g_big[BIG_MAX];
 static int g_nbig;
+static _Atomic unsigned g_big_chunked_n;   // entries in g_big with !full && has_chunks (guards pre-pass promotion checks)
+static os_unfair_lock g_big_retire_lk = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray<id<MTLBuffer>> *g_big_retire;   // replaced chunk buffers awaiting buffer-backed texture drop at next submission start
+static _Atomic unsigned g_big_retire_n;
+static void big_retire_chunks_note(NSArray<id<MTLBuffer>> *bufs) {
+    if (!bufs.count) return;
+    os_unfair_lock_lock(&g_big_retire_lk);
+    if (!g_big_retire) g_big_retire = [NSMutableArray array];
+    [g_big_retire addObjectsFromArray:bufs];
+    atomic_store_explicit(&g_big_retire_n, (unsigned)g_big_retire.count, memory_order_release);
+    os_unfair_lock_unlock(&g_big_retire_lk);
+}
+static void big_retired_chunks_flush(void);
+static void big_promote(const void *mem, const char *why);
+static int big_can_drain_now(void);
 static id<MTLBuffer> pool_buf(uintptr_t a, uintptr_t b);
 static int big_of(uint64_t addr) {
     for (int i = 0; i < g_nbig; i++) if (addr >= g_big[i].lo && addr < g_big[i].hi) return i;
+    return -1;
+}
+static int big_by_mem(const void *mem) {
+    for (int i = 0; i < g_nbig; i++) if (g_big[i].mem == mem) return i;
     return -1;
 }
 static void pool_table_room(void) {
@@ -346,7 +367,7 @@ static void pool_new_put(pool_new *n) {   // caller holds g_mu
     if (!n->buf) {
         int *ch = calloc(((n->b - n->a) >> 24) + 1, sizeof *ch);
         if (!ch) MDIE("pool chunk table");
-        g_big[g_nbig++] = (big_pool){n->lo, n->hi, n->a, n->b, n->mem, ch, 0, [NSMutableArray array]};
+        g_big[g_nbig++] = (big_pool){n->lo, n->hi, n->a, n->b, n->mem, ch, 0, 0};
         pool_index_stale();
         atomic_fetch_add(&g_big_n, 1);
         static int nl;
@@ -404,7 +425,7 @@ static void pool_take_out(const void *mem, NSMutableArray<id<MTLBuffer>> *gone) 
         i--;
     }
     if (bg >= 0) {
-        [gone addObjectsFromArray:g_big[bg].old];
+        if (g_big[bg].has_chunks) atomic_fetch_sub_explicit(&g_big_chunked_n, 1, memory_order_relaxed);
         free(g_big[bg].chunk);
         g_big[bg] = g_big[--g_nbig];
         pool_index_stale();
@@ -479,66 +500,109 @@ static int big_new(big_pool *b, uintptr_t lo, uintptr_t hi, uintptr_t end, int r
     [g_keep addObject:buf];
     return g_npool - 1;
 }
-// -1 past the pool's end. Chunks made before the whole pool's buffer stay resident: what was encoded with them still reads through them.
-static int big_full(big_pool *b, const char *why) {
+static void big_take_chunks_locked(big_pool *b, NSMutableArray<id<MTLBuffer>> *gone) {   // caller holds g_mu: removes every non-whole chunk entry of b from g_pools and g_keep
+    for (int i = 0; i < g_npool; i++) {
+        if (g_pools[i].key != b->mem || g_pools[i].reach == REACH_WHOLE) continue;
+        id<MTLBuffer> buf = g_pools[i].buf;
+        if (buf) {
+            [g_keep removeObject:buf];
+            if (gone) [gone addObject:buf];
+            if (g_pools[i].res) g_pool_res_n--;
+            if (!g_dead_pools) g_dead_pools = [NSHashTable weakObjectsHashTable];
+            [g_dead_pools addObject:buf];
+        }
+        g_pools[i] = g_pools[--g_npool];
+        pool_index_stale();
+        if (i < g_npool) big_moved(i);
+        i--;
+    }
+    memset(b->chunk, 0, (((b->b - b->a) >> 24) + 1) * sizeof *b->chunk);
+    if (b->has_chunks) { b->has_chunks = 0; atomic_fetch_sub_explicit(&g_big_chunked_n, 1, memory_order_relaxed); }
+}
+// Fallback in-place promotion (when no prior chunks exist, or called while an encoder is open / off the replay thread):
+// creates the whole-pool buffer and defer-retires any prior chunks + submission-boundary texture refresh.
+static int big_full_locked(big_pool *b, const char *why) {   // caller holds g_mu
     int n = big_new(b, b->a, b->b, b->b, REACH_WHOLE);
     if (n < 0) return -1;
     b->full = n + 1;
-    static int nl;
-    if (nl++ < 16) {
-        int c = 0;
-        uint64_t mb = 0;
-        for (int i = 0; i < g_npool; i++) if (i != n && g_pools[i].key == b->mem) { c++; mb += g_pools[i].buf.length; }
-        for (id<MTLBuffer> o in b->old) { c++; mb += o.length; }
-        MLOG("memory pool %p+%llu MB: one buffer of the whole pool (%s); the chunks made before it stay: %d, %llu MB", b->mem, (unsigned long long)((b->hi - b->lo) >> 20), why, c, (unsigned long long)(mb >> 20));
+    NSMutableArray<id<MTLBuffer>> *gone = [NSMutableArray array];
+    big_take_chunks_locked(b, gone);
+    uint64_t mb = 0;
+    for (id<MTLBuffer> o in gone) mb += o.length;
+    if (gone.count) {
+        big_retire_chunks_note(gone);
+        pool_gone_release(gone);
     }
-    return n;
+    static int nl;
+    if (nl++ < 16)
+        MLOG("memory pool %p+%llu MB: one buffer of the whole pool (%s); %s %lu prior chunks (%llu MB)", b->mem, (unsigned long long)((b->hi - b->lo) >> 20),
+             why ? why : "unknown length", gone.count ? "defer-retiring" : "no", (unsigned long)gone.count, (unsigned long long)(mb >> 20));
+    return b->full - 1;
 }
-static int big_lookup(big_pool *b, uint64_t addr, uint64_t len) {
-    if (addr + len > b->hi) return -1;
+// -1 past the pool's end; -2 with *promote_mem = b->mem when draining is safe right now so caller can drain and free prior chunks before allocating the whole-pool buffer.
+static int big_lookup(big_pool *b, uint64_t addr, uint64_t len, const char *why, const void **promote_mem) {
+    if (len == MTL_LEN_UNKNOWN) {
+        if (addr >= b->hi) return -1;
+        if (b->full) return b->full - 1;
+        if (promote_mem && b->has_chunks && big_can_drain_now()) { *promote_mem = b->mem; return -2; }
+        return big_full_locked(b, why);
+    }
+    uint64_t span = len ? len : 1;
+    if (span > UINT64_MAX - addr || addr + span > b->hi) return -1;
     if (b->full) return b->full - 1;
-    if (len <= 1) return big_full(b, "a lookup of unknown length");
     uintptr_t k = (addr - b->a) >> 24, lo = b->a + (k << 24);
-    uintptr_t end = (addr + len + BIG_S - 1) & ~(uintptr_t)(BIG_S - 1);
+    uintptr_t end = (addr + span + BIG_S - 1) & ~(uintptr_t)(BIG_S - 1);
     end += BIG_S;
     if (end > b->b || end < lo) end = b->b;
     int i = b->chunk[k] - 1;
     uintptr_t have = i >= 0 ? g_pools[i].end : 0;
-    if (i >= 0 && (have >= b->hi || have >= addr + len)) return i;
+    if (i >= 0 && (have >= b->hi || have >= addr + span)) return i;
     int n = big_new(b, lo, lo + BIG_S, end, end >= b->b ? REACH_END : REACH_SHORT);
     if (n < 0) return -1;
-    if (i >= 0) {   // what is encoded with the shorter chunk keeps it until the pool goes
-        [b->old addObject:g_pools[i].buf];
-        [g_keep removeObject:g_pools[i].buf];
-        g_pools[n].res = 0;
+    if (i >= 0) {   // lengthened: retire the shorter chunk once in-flight work finishes instead of pinning it until pool Finalize
+        id<MTLBuffer> old_buf = g_pools[i].buf;
+        [g_keep removeObject:old_buf];
         if (g_pools[i].res) g_pool_res_n--;
+        if (old_buf) {
+            if (!g_dead_pools) g_dead_pools = [NSHashTable weakObjectsHashTable];
+            [g_dead_pools addObject:old_buf];
+        }
+        g_pools[n].res = 0;
         g_pools[i] = g_pools[n];
         g_npool--;
         n = i;
+        if (old_buf) {
+            NSArray<id<MTLBuffer>> *one = @[old_buf];
+            big_retire_chunks_note(one);
+            pool_gone_release((NSMutableArray<id<MTLBuffer>> *)one);
+        }
     }
     b->chunk[k] = n + 1;
+    if (!b->has_chunks) { b->has_chunks = 1; atomic_fetch_add_explicit(&g_big_chunked_n, 1, memory_order_relaxed); }
     return n;
 }
 static int pool_held(uint64_t addr, uint64_t len) {
-    if (len > UINT64_MAX - addr) return -1;   // an overflowing exclusive end cannot lie in a pool
-    if (g_plast >= 0 && g_plast < g_npool && addr >= g_pools[g_plast].lo && addr + len <= g_pools[g_plast].hi) return g_plast;
+    uint64_t span = (len == MTL_LEN_UNKNOWN || !len) ? 1 : len;
+    if (span > UINT64_MAX - addr) return -1;   // an overflowing exclusive end cannot lie in a pool
+    if (g_plast >= 0 && g_plast < g_npool && addr >= g_pools[g_plast].lo && addr + span <= g_pools[g_plast].hi) return g_plast;
     pidx_sort();
     int lo = 0, hi = g_npool - 1, hit = -1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;
         if (g_pools[g_pidx[m]].lo <= addr) { hit = m; lo = m + 1; } else hi = m - 1;
     }
-    if (hit >= 0 && addr + len <= g_pools[g_pidx[hit]].hi) return g_plast = g_pidx[hit];
-    for (int i = 0; i < g_npool; i++) if (addr >= g_pools[i].lo && addr + len <= g_pools[i].hi) return g_plast = i;
+    if (hit >= 0 && addr + span <= g_pools[g_pidx[hit]].hi) return g_plast = g_pidx[hit];
+    for (int i = 0; i < g_npool; i++) if (addr >= g_pools[i].lo && addr + span <= g_pools[i].hi) return g_plast = i;
     return -1;
 }
-static int pool_find(uint64_t addr, uint64_t len) {
+static int pool_find_ex(uint64_t addr, uint64_t len, const char *why, const void **promote_mem) {
     if (g_nbig) {
         int b = big_of(addr);
-        if (b >= 0) return big_lookup(&g_big[b], addr, len);
+        if (b >= 0) return big_lookup(&g_big[b], addr, len, why, promote_mem);
     }
     return pool_held(addr, len);
 }
+static int pool_find(uint64_t addr, uint64_t len) { return pool_find_ex(addr, len, NULL, NULL); }
 // Makes no buffer, for questions no GPU use follows (a chunk per texture's stride would be counted by Metal). Caller holds g_mu.
 static int pool_peek(uint64_t addr) {
     if (g_nbig) {
@@ -553,7 +617,8 @@ static int pool_peek(uint64_t addr) {
 // No side effect (mtl_addr makes the pool resident); a large pool is answered from its range.
 int mtl_addr_known(uint64_t addr, uint64_t len) {
     pthread_mutex_lock(&g_mu);
-    int b = big_of(addr), ok = b >= 0 ? addr + len <= g_big[b].hi : pool_find(addr, len) >= 0;
+    int b = big_of(addr);
+    int ok = b >= 0 ? (len == MTL_LEN_UNKNOWN ? addr < g_big[b].hi : (len <= UINT64_MAX - addr && addr + len <= g_big[b].hi)) : pool_find(addr, len) >= 0;
     pthread_mutex_unlock(&g_mu);
     return ok;
 }
@@ -566,7 +631,7 @@ int mtl_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi) {   // The guest ra
     return ok;
 }
 // gpu and blen may be NULL
-static int pool_lookup(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) {
+static int pool_lookup_why(uint64_t addr, uint64_t len, const char *why, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) {
     const pc_ent *c = pc_get(addr, len);
     if (c) {
         *buf = (__bridge void *)c->buf;
@@ -575,21 +640,30 @@ static int pool_lookup(uint64_t addr, uint64_t len, void **buf, uint64_t *off, u
         if (blen) *blen = c->blen;
         return 1;
     }
-    int ok = 0;
-    pthread_mutex_lock(&g_mu);
-    int i = pool_find(addr, len);
-    if (i >= 0) {
-        if (t_tex_upload_lookup) g_pools[i].n_tex_reads++; else g_pools[i].n_other++;
-        pool_res(i);
-        pc_put(i, addr);
-        *buf = (__bridge void *)g_pools[i].buf;
-        *off = addr - g_pools[i].base;
-        if (gpu) *gpu = g_pools[i].gpu + *off;
-        if (blen) *blen = g_pools[i].blen;
-        ok = 1;
+    for (int pass = 0; pass < 2; pass++) {
+        const void *promote_mem = NULL;
+        pthread_mutex_lock(&g_mu);
+        int i = pool_find_ex(addr, len, why, pass == 0 ? &promote_mem : NULL);
+        if (i == -2 && promote_mem) {
+            pthread_mutex_unlock(&g_mu);
+            big_promote(promote_mem, why);
+            continue;
+        }
+        int ok = 0;
+        if (i >= 0) {
+            if (t_tex_upload_lookup) g_pools[i].n_tex_reads++; else g_pools[i].n_other++;
+            pool_res(i);
+            pc_put(i, addr);
+            *buf = (__bridge void *)g_pools[i].buf;
+            *off = addr - g_pools[i].base;
+            if (gpu) *gpu = g_pools[i].gpu + *off;
+            if (blen) *blen = g_pools[i].blen;
+            ok = 1;
+        }
+        pthread_mutex_unlock(&g_mu);
+        return ok;
     }
-    pthread_mutex_unlock(&g_mu);
-    return ok;
+    return 0;
 }
 static void pool_note_buftex(id<MTLBuffer> b) {
     if (!b) return;
@@ -618,6 +692,8 @@ static int pool_may_alias(uint64_t lo, uint64_t hi) {
     pthread_mutex_unlock(&g_mu);
     return r;
 }
-int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { return pool_lookup(addr, len, buf, off, NULL, NULL); }
-int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu) { return pool_lookup(addr, len, buf, off, gpu, NULL); }
-static int mtl_gpu_addr_len(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) { return pool_lookup(addr, len, buf, off, gpu, blen); }
+int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { return pool_lookup_why(addr, len, NULL, buf, off, NULL, NULL); }
+int mtl_gpu_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu) { return pool_lookup_why(addr, len, NULL, buf, off, gpu, NULL); }
+static int mtl_gpu_addr_why(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, const char *why) { return pool_lookup_why(addr, len, why, buf, off, gpu, NULL); }
+static int mtl_gpu_addr_len(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen) { return pool_lookup_why(addr, len, NULL, buf, off, gpu, blen); }
+static int mtl_gpu_addr_len_why(uint64_t addr, uint64_t len, void **buf, uint64_t *off, uint64_t *gpu, uint64_t *blen, const char *why) { return pool_lookup_why(addr, len, why, buf, off, gpu, blen); }

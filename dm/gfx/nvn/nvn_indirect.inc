@@ -39,6 +39,9 @@ static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
     if (g_enc) { g_ixc_splits++; PD("M %llu indirect draw conversion: render pass split here", g_stat_pass); rp_end(); }
     blit_close();
     int n = g_ixc_n - n0, na = 0; if (n <= 0) return;
+    if (__builtin_expect(atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0, 0)) {
+        for (int i = 0; i < n; i++) if (g_ixc[n0 + i].itype >= 0) big_prepare_addr(g_ixc[n0 + i].ibuf, "indirect index buffer (ixc)");
+    }
     typedef struct { uint64_t rec, args; uint32_t prim, cap; } ajob;
     typedef struct { uint64_t rec, ib, out, args; uint32_t prim, isz, ilen, cap; } ejob;
     id<MTLBuffer> ab; size_t ao = arena_alloc((size_t)n * (32 + sizeof(ajob)), &ab); uint64_t ag = ab.gpuAddress + ao;   // n argument records (32 bytes apart), then the arrays jobs
@@ -52,7 +55,7 @@ static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
             e->ixb = e->prim == 7 ? g_quad_gpu : g_fan_gpu; e->ixlen = (uint32_t)(e->prim == 7 ? g_quad_ib.length : g_fan_ib.length);
             aj[na++] = (ajob){rec, ag + 32 * (uint64_t)i, (uint32_t)e->prim, e->ixlen / 4}; e->args = ag + 32 * (uint64_t)i;
         } else {
-            if (!mtl_gpu_addr(e->ibuf, 1, &mb, &mo, &ib)) continue;
+            if (!mtl_gpu_addr_why(e->ibuf, MTL_LEN_UNKNOWN, &mb, &mo, &ib, "indirect index buffer (ixc)")) continue;
             id<MTLBuffer> ob; size_t oo = arena_alloc(IXC_CAP * 4 + sizeof(ejob), &ob);
             ejob *j = (ejob *)((uint8_t *)ob.contents + oo + IXC_CAP * 4);
             *j = (ejob){rec, ib, ob.gpuAddress + oo, ag + 32 * (uint64_t)i, (uint32_t)e->prim, e->itype == 0 ? 1u : e->itype == 1 ? 2u : 4u, (uint32_t)MIN(((__bridge id<MTLBuffer>)mb).length - mo, 0xffffffffull), IXC_CAP};

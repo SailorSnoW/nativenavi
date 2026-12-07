@@ -421,6 +421,7 @@ static void dispatch_(const p_dispatch *dp) {
     g_dispatch_dim[0] = (uint32_t)dp->x; g_dispatch_dim[1] = (uint32_t)dp->y; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0
     g_c0_dim_buf = nil;
     // The table is encoded before dispatch_enc's copy-to-dispatch barrier: a sampled format view may copy its texture's pixels, which would race the dispatch.
+    if (__builtin_expect(atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0, 0)) big_prepare_shader(cs, 5);
     encode_args(nil, cs, 5, 0);
     id<MTL4ComputeCommandEncoder> ce = dispatch_enc_cs(cs, dp->ind);
     enc_c_pso(ce, ps);

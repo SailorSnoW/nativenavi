@@ -868,14 +868,34 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
     uint32_t pf = 0; uint8_t swz[4]; int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     void *mb; uint64_t mo;
     if (!nvn_fmt_to_mtl(t->d.format, &pf, swz) || !pf || !bpb) { RED_ONCE(36, "buffer texture format %#x not mapped", t->d.format); return nil; }
-    if (!t->mem || !mtl_addr((uint64_t)t->mem, (uint64_t)t->d.width * bpb, &mb, &mo)) { RED_ONCE(37, "buffer texture storage is not in a memory pool"); return nil; }
+    NSUInteger tw = t->d.width;
+    uint64_t need = (uint64_t)t->d.width * (uint64_t)bpb;
+    if (t->mem && !mtl_addr((uint64_t)t->mem, need, &mb, &mo)) {
+        uint64_t plo = 0, phi = 0;
+        uint64_t clamped = mtl_pool_span((uint64_t)t->mem, &plo, &phi) && phi > (uint64_t)t->mem && need > phi - (uint64_t)t->mem ? phi - (uint64_t)t->mem : 1;
+        if (mtl_addr((uint64_t)t->mem, clamped, &mb, &mo) || (clamped > 1 && mtl_addr((uint64_t)t->mem, 1, &mb, &mo))) {
+            id<MTLBuffer> b_ = (__bridge id<MTLBuffer>)mb;
+            NSUInteger al_ = tbuf_view_align((MTLPixelFormat)pf), lead_ = (NSUInteger)(mo % al_);
+            uint64_t avail = b_.length > mo - lead_ ? ((b_.length - (mo - lead_)) / al_) * al_ : 0;
+            tw = avail > lead_ ? (NSUInteger)((avail - lead_) / (uint64_t)bpb) : 0;
+            static int once_;
+            if (!once_++) MLOG("buffer texture %p declared with %u elements of format %#x, past the buffer that holds it: viewed with the %lu that fit (later cases are not logged)", t->mem, t->d.width, t->d.format, (unsigned long)tw);
+            if (!tw) return nil;
+        } else {
+            RED_ONCE(37, "buffer texture storage is not in a memory pool");
+            return nil;
+        }
+    } else if (!t->mem) {
+        RED_ONCE(37, "buffer texture storage is not in a memory pool");
+        return nil;
+    }
     id<MTLBuffer> b = (__bridge id<MTLBuffer>)mb;
     NSUInteger al = tbuf_view_align((MTLPixelFormat)pf);
     // Metal makes a buffer texture only at an aligned offset, and a view made below it is addressed from the boundary below: the view starts there and shader accesses move
     // their coordinates by the lead (TranslationFlags.MetalBufferImageBias). An access with no table entry reads an aligned copy (tbuf_shadow).
     NSUInteger lead = (NSUInteger)(mo % al);
     if (lead % (NSUInteger)bpb) { RED_ONCE(38, "buffer texture offset %#llx not aligned to its %d-byte elements", (unsigned long long)mo, bpb); return nil; }
-    NSUInteger w = t->d.width + lead / (NSUInteger)bpb, row = (w * (NSUInteger)bpb + al - 1) / al * al;
+    NSUInteger w = tw + lead / (NSUInteger)bpb, row = (w * (NSUInteger)bpb + al - 1) / al * al;
     if (mo - lead + row > b.length) { RED_ONCE(166, "buffer texture at pool offset %#llx, %lu elements of format %#x, ends too near its pool buffer's end for a view from the %lu-byte boundary below: the slot reads 0",
                                               (unsigned long long)mo, (unsigned long)t->d.width, t->d.format, (unsigned long)al); return nil; }
     static int once;

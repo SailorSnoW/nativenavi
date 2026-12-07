@@ -982,6 +982,45 @@ static int defer_drain(void) { int back = 0; @autoreleasepool {
         d->object = nil;
     }
 } return back; }
+static void defer_drain_wait(void) {
+    while (defer_drain()) sched_yield();
+}
+static inline id<MTLBuffer> tex_root_buf(id o) {
+    if (!o || ![o conformsToProtocol:@protocol(MTLTexture)]) return nil;
+    id<MTLTexture> t = (id<MTLTexture>)o;
+    while (t.parentTexture) t = t.parentTexture;
+    return t.buffer;
+}
+// Immediately release deferred entries naming buffers in `bufs` or textures backed by them, after the GPU has been drained. Caller holds no locks.
+static void defer_drain_buffers(CFSetRef bufs) { @autoreleasepool {
+    if (!bufs || !CFSetGetCount(bufs)) return;
+    NSMutableArray<NvDeferredRelease *> *ready = [NSMutableArray array];
+    pthread_mutex_lock(&g_deferred_mu);
+    if (g_deferred.count) {
+        NSMutableArray<NvDeferredRelease *> *keep = [NSMutableArray arrayWithCapacity:g_deferred.count];
+        for (NvDeferredRelease *d in g_deferred) {
+            id obj = d->object;
+            id<MTLBuffer> rb = tex_root_buf(obj);
+            if ((obj && CFSetContainsValue(bufs, (__bridge const void *)obj)) || (rb && CFSetContainsValue(bufs, (__bridge const void *)rb))) [ready addObject:d];
+            else [keep addObject:d];
+        }
+        if (ready.count) g_deferred = keep;
+    }
+    pthread_mutex_unlock(&g_deferred_mu);
+    if (!ready.count) return;
+    pthread_mutex_lock(&g_smu);
+    for (NvDeferredRelease *d in ready) {
+        id obj = d->object;
+        if (obj && [obj conformsToProtocol:@protocol(MTLResource)] && !own_retire_locked(obj)) d->keep_resident = 1;
+        else if (obj && [obj conformsToProtocol:@protocol(MTLTexture)]) d->keep_resident = 0;
+    }
+    pthread_mutex_unlock(&g_smu);
+    for (NvDeferredRelease *d in ready) {
+        id obj = d->object;
+        if (!d->keep_resident && [obj conformsToProtocol:@protocol(MTLResource)]) res_remove((id<MTLResource>)obj);
+        d->object = nil;
+    }
+} }
 // A drain off the submit thread for entries whose fence passed when queued: between submissions no feedback handler comes. A serial queue at utility QoS (defer_settle waits for it)
 static dispatch_queue_t kick_q(void) {
     static dispatch_queue_t q;

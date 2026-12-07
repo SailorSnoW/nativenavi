@@ -134,7 +134,7 @@ static void shmap_read(void) {
     uint8_t up_mfx;   // 0 not decided, 1 drawn by MetalFX when DM_UPSCALER=metalfx, 2 not one or one its colour keeps
     uint8_t up_color;
     uint8_t up_chain;   // 0 not looked up, 1 one of the upscaler chain, 2 not one
-    uint8_t tex_n, tex_idx[NVN_REFL_MAXB], buf_n, buf_idx[NVN_REFL_MAXB]; int lists_nb;   // sh_lists_make; lists_nb: the rf.nb they were made for + 1, 0 not made
+    uint8_t tex_n, tex_idx[NVN_REFL_MAXB], buf_n, buf_idx[NVN_REFL_MAXB], has_unk_buf; int lists_nb;   // sh_lists_make; lists_nb: the rf.nb they were made for + 1, 0 not made; has_unk_buf: SBUFU, SBUFQ, or GMEM
     uint8_t ubd_nu, ubd_ix[23];   // rf.b's bindings that read a uniform slot (ubd_conflict_ubo): 0 not listed, n + 1, 0xff too many (the whole stage is scanned)
     // Negative caches of the per-draw scans, each valid for the generations it holds (g_fbc_gen and the stage's binding generations): ubd_conflict_textures (ubdt),
     // ubd_conflict_sh (ubsc, also at g_ubd_ver), fb_depth_rule (fbd, for depth serial fbd_dser) and fb_prepare's fast path within an open pass (fb_c)

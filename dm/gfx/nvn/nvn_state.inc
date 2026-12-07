@@ -223,7 +223,7 @@ static id<MTLBuffer> vertex_constants(void) {
 static struct { uint64_t addr, size, gpu, gen; pc_ent pc; } g_vbm[16];
 enum { VBP_N = 8, IBM_N = 8 };
 static struct { uint64_t gen; pc_ent pc; } g_vbp[VBP_N], g_ibm[IBM_N];
-static inline int pc_ent_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return addr >= c->lo && addr < c->hi && len <= UINT64_MAX - addr && pc_holds(c, addr, len); }
+static inline int pc_ent_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return addr >= c->lo && addr < c->hi && (len == MTL_LEN_UNKNOWN || len <= UINT64_MAX - addr) && pc_holds(c, addr, len); }
 static inline int vbp_lookup(uint64_t gen, uint64_t addr, uint64_t size, pc_ent *out, uint64_t *gpu) {
     for (int i = 0; i < VBP_N; i++) {
         if (g_vbp[i].gen != gen || !pc_ent_holds(&g_vbp[i].pc, addr, size)) continue;
@@ -239,9 +239,9 @@ static inline void vbp_insert(uint64_t gen, const pc_ent *c) {
     memmove(&g_vbp[1], &g_vbp[0], (size_t)i * sizeof g_vbp[0]);
     g_vbp[0].gen = gen; g_vbp[0].pc = *c;
 }
-static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t len, uint64_t gen, int memo, uint64_t *gpu, uint64_t *rem) {
+static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t len, uint64_t gen, int memo, uint64_t *gpu, uint64_t *rem, const char *why) {
     void *mb; uint64_t mo, blen = 0;
-    if (!mtl_gpu_addr_len(addr, len, &mb, &mo, gpu, &blen)) return 0;
+    if (!mtl_gpu_addr_len_why(addr, len, &mb, &mo, gpu, &blen, why)) return 0;
     if (memo) {
         const pc_ent *c = pc_get(addr, len);
         if (c && c->buf == (__bridge id<MTLBuffer>)mb) { memmove(&g_ibm[1], &g_ibm[0], (IBM_N - 1) * sizeof g_ibm[0]); g_ibm[0].gen = gen; g_ibm[0].pc = *c; }
@@ -250,8 +250,8 @@ static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t le
     return 1;
 }
 // an index buffer's GPU address and the bytes its buffer holds from there (mtl_gpu_addr_len)
-static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
-    if (__builtin_expect(pc_tp() != g_pc_rep_tp, 0)) return ib_gpu_addr_miss(addr, len, 0, 0, gpu, rem);
+static inline __attribute__((always_inline)) int ib_gpu_addr_why(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem, const char *why) {
+    if (__builtin_expect(pc_tp() != g_pc_rep_tp, 0)) return ib_gpu_addr_miss(addr, len, 0, 0, gpu, rem, why);
     uint64_t gen = pool_gen_cur();
     for (int i = 0; i < IBM_N; i++) {
         if (g_ibm[i].gen != gen || !pc_ent_holds(&g_ibm[i].pc, addr, len)) continue;
@@ -259,7 +259,10 @@ static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint
         if (i > 0) { __typeof__(g_ibm[0]) t = g_ibm[i]; memmove(&g_ibm[1], &g_ibm[0], (size_t)i * sizeof g_ibm[0]); g_ibm[0] = t; }
         return 1;
     }
-    return ib_gpu_addr_miss(addr, len, gen, 1, gpu, rem);
+    return ib_gpu_addr_miss(addr, len, gen, 1, gpu, rem, why);
+}
+static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
+    return ib_gpu_addr_why(addr, len, gpu, rem, NULL);
 }
 // a vertex stream's GPU address through g_vbm / g_vbp before a lookup; 0 when the address is in no pool. rng: on the replay thread, with the table cache on;
 // st: bind_vbufs, which counts its lookups

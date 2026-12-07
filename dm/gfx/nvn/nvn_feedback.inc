@@ -182,7 +182,7 @@ static os_unfair_lock g_sh_lists_lock = OS_UNFAIR_LOCK_INIT;
 static __attribute__((noinline)) void sh_lists_make(NvShader *sh) {
     os_unfair_lock_lock(&g_sh_lists_lock);
     if (__atomic_load_n(&sh->lists_nb, __ATOMIC_ACQUIRE) == sh->rf.nb + 1) { os_unfair_lock_unlock(&g_sh_lists_lock); return; }
-    int n = 0, m = 0;
+    int n = 0, m = 0, unk = 0;
     for (int i = 0; i < sh->rf.nb && i < NVN_REFL_MAXB; i++) {
         switch (sh->rf.b[i].kind) {   // every kind ubd_conflict_textures, fb_prepare and fb_depth_rule act on (t_binding_lists)
             case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_TEXU: case NVN_RB_TBUFU: case NVN_RB_IMG: case NVN_RB_IMGU:
@@ -194,13 +194,41 @@ static __attribute__((noinline)) void sh_lists_make(NvShader *sh) {
             case NVN_RB_TEXU: case NVN_RB_SAMPU: case NVN_RB_SBUFU: case NVN_RB_IMGU: case NVN_RB_TBUFU: sh->buf_idx[m++] = (uint8_t)i; break;
             default: break;
         }
+        if (sh->rf.b[i].kind == NVN_RB_SBUFU || sh->rf.b[i].kind == NVN_RB_SBUFQ || sh->rf.b[i].kind == NVN_RB_GMEM) unk = 1;
     }
-    sh->tex_n = (uint8_t)n; sh->buf_n = (uint8_t)m; __atomic_store_n(&sh->lists_nb, sh->rf.nb + 1, __ATOMIC_RELEASE);
+    sh->tex_n = (uint8_t)n; sh->buf_n = (uint8_t)m; sh->has_unk_buf = (uint8_t)unk; __atomic_store_n(&sh->lists_nb, sh->rf.nb + 1, __ATOMIC_RELEASE);
     os_unfair_lock_unlock(&g_sh_lists_lock);
 }
 static inline void sh_lists(NvShader *sh) { if (__builtin_expect(__atomic_load_n(&sh->lists_nb, __ATOMIC_ACQUIRE) != sh->rf.nb + 1, 0)) sh_lists_make(sh); }
 static inline int sh_tex_list(NvShader *sh, const uint8_t **l) { sh_lists(sh); *l = sh->tex_idx; return sh->tex_n; }
 static inline int sh_buf_list(NvShader *sh, const uint8_t **l) { sh_lists(sh); *l = sh->buf_idx; return sh->buf_n; }
+// Pre-promote any chunked large pool that a shader's unknown-length bindings (SBUFU / SBUFQ / GMEM) will touch, before a render or compute encoder opens, so old chunks are drained and freed first.
+static void big_prepare_shader(NvShader *sh, int nvn_stage) {
+    if (!sh || !atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed)) return;
+    sh_lists(sh);
+    if (!sh->has_unk_buf) return;
+    int gm = 0;
+    for (int i = 0; i < sh->rf.nb; i++) {
+        const nvn_rbind *b = &sh->rf.b[i];
+        if (b->kind == NVN_RB_SBUFU) {
+            uint64_t addr = 0; ubo_read(nvn_stage, b->reg, b->off, 8, &addr);
+            big_prepare_addr(ucb_handle_addr(addr), "SBUFU");
+        } else if (b->kind == NVN_RB_SBUFQ) {
+            uint64_t addr = 0; const uint8_t *pb = S.push[nvn_stage == 5 ? 1 : 0];
+            if (b->off + 8u <= sizeof S.push[0]) memcpy(&addr, pb + b->off, 8);
+            big_prepare_addr(ucb_handle_addr(addr), "SBUFQ");
+        } else if (b->kind == NVN_RB_GMEM) {
+            gm = 1;
+        }
+    }
+    if (gm) big_prepare_gmem();
+}
+static void big_prepare_draw(NvProg *pr, const p_draw_idx *di) {
+    if (!atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed)) return;
+    if (di && di->ind) big_prepare_addr(di->ibuf, "indirect index buffer");
+    if (!pr) return;
+    for (int st = 0; st < 5; st++) if (pr->sh[st]) big_prepare_shader(pr->sh[st], st);
+}
 // texture slots (bit per slot 0-255) read from the tile; 0 = none (then g_fb_tfn and the rest are not this draw's)
 static int fb_tile_plan(NvProg *pr, uint32_t wm, uint64_t tile[4]) {
     __unsafe_unretained NvShader *vs = pr->sh[0], *fs = pr->sh[1]; memset(tile, 0, 4 * sizeof *tile);

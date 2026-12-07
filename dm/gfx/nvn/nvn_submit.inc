@@ -72,6 +72,7 @@ void mtl_sub_begin(void) {
     mtl_init();
     g_sub_serial++; g_seg = 0; g_vis_need = 1;
     treg_sparse_notes();
+    big_retired_chunks_flush();   // buffer-backed textures over chunks retired by lengthening or fallback promotion
     if (g_pkg_kept) { g_pkg_kept = 0; nvn_dirty_touch(); }
     seg_clk_put(g_sclk);
     g_sclk = NULL;
