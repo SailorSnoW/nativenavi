@@ -67,6 +67,10 @@ static void sd_finish(void) {
         if (t->depth == 1) [g_enc setDepthStoreAction:sa];
         else if (t->depth == 2) [g_enc setStencilStoreAction:sa];
         else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
+        if (!dead) {
+            id<MTLTexture> wt = t->depth == 1 ? g_pass_unk_d : t->depth == 2 ? g_pass_unk_s : (t->idx < 8 ? g_pass_unk_c[t->idx] : nil);
+            if (wt) alias_att_scan(wt, NULL, 1);
+        }
         g_sd_n_all++; if (dead) { g_sd_n_dead++; g_sd_dead_bytes += t->bytes; g_bw_store -= t->bytes; if (udc_dead) g_udc_saved_bytes += t->bytes; }
         if (!t->state) t->why = 5;
         PD("Z %llu %s ser=%llu lv%u sl%u %s why=%d by=%s slot=%d", g_stat_pass, t->depth == 1 ? "d" : t->depth == 2 ? "s" : "c", (unsigned long long)t->ser, t->lv, t->sl, dead ? "dontcare" : "store", dead ? 0 : t->why, t->why == 1 && t->wkey ? t->wkey : "-", t->wslot);

@@ -171,12 +171,15 @@ static uint64_t g_bar_skip, g_bar_full;
 // this pass's fragments), so it is emitted only when an aliased write is pending or a different texture on a written image family heap is accessed.
 int nvn_sparse_alias(uint64_t lo, uint64_t hi);
 enum { ALIAS_HEAP_MAX = 16 };
-typedef struct { const void *heap, *tex; __strong NvImageHeap *owner; } alias_heap_ent;
+typedef struct { const void *heap, *tex; } alias_heap_ent;
 static alias_heap_ent g_alias_heaps[ALIAS_HEAP_MAX];
+static __weak NvImageHeap *g_alias_owners[ALIAS_HEAP_MAX];   // weak so alias tracking never pins destroyed image heaps
 static int g_alias_heap_n, g_alias_any_dirty, g_alias_from_prev, g_cs_tex_alias_hit, g_relaxed_swrite_pending;
 static uint64_t g_alias_pair_seen, g_alias_buftex_seen;
 static alias_heap_ent g_pass_heaps[10];
+static __weak NvImageHeap *g_pass_owners[10];
 static int g_pass_heap_n, g_pass_alias_any;
+static id<MTLTexture> g_pass_unk_c[8], g_pass_unk_d, g_pass_unk_s;   // MTLStoreActionUnknown attachments deferred until sd_finish() decides Store vs DontCare
 static int alias_track_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_ALIAS_TRACK", 1); return sw_on(m); }
 static int ind_bar_range_on(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_IND_BAR_RANGE", 1); return sw_on(m); }
 static inline int alias_need_flush(void) {
@@ -185,7 +188,7 @@ static inline int alias_need_flush(void) {
         atomic_load_explicit(&g_buftex_gen, memory_order_relaxed) != g_alias_buftex_seen;
 }
 static inline void alias_flushed(void) {
-    for (int i = 0; i < g_alias_heap_n; i++) g_alias_heaps[i].owner = nil;
+    for (int i = 0; i < g_alias_heap_n; i++) g_alias_owners[i] = nil;
     g_alias_heap_n = 0; g_alias_any_dirty = 0; g_alias_from_prev = 0; g_cs_tex_alias_hit = 0;
     g_alias_pair_seen = atomic_load_explicit(&g_pair_gen, memory_order_relaxed);
     g_alias_buftex_seen = atomic_load_explicit(&g_buftex_gen, memory_order_relaxed);
@@ -198,11 +201,18 @@ static inline void alias_buf_write(uint64_t lo, uint64_t size) {
     if (!g_alias_any_dirty && (resource_vis() & MTL4VisibilityOptionResourceAlias) && alias_buf_may_alias(lo, size)) g_alias_any_dirty = 1;
 }
 static inline void alias_heap_merge(const void *hp, const void *tp, NvImageHeap *o) {
-    for (int i = 0; i < g_alias_heap_n; i++) if (g_alias_heaps[i].heap == hp) {
-        if (g_alias_heaps[i].tex != tp) g_alias_heaps[i].tex = (const void *)1;
-        return;
+    if (!o) return;
+    int free_slot = -1;
+    for (int i = 0; i < g_alias_heap_n; i++) {
+        NvImageHeap *cur = g_alias_owners[i];
+        if (!cur) { if (free_slot < 0) free_slot = i; continue; }
+        if (g_alias_heaps[i].heap == hp) {
+            if (g_alias_heaps[i].tex != tp) g_alias_heaps[i].tex = (const void *)1;
+            return;
+        }
     }
-    if (g_alias_heap_n < ALIAS_HEAP_MAX) g_alias_heaps[g_alias_heap_n++] = (alias_heap_ent){hp, tp, o};
+    if (free_slot >= 0) { g_alias_heaps[free_slot] = (alias_heap_ent){hp, tp}; g_alias_owners[free_slot] = o; return; }
+    if (g_alias_heap_n < ALIAS_HEAP_MAX) { g_alias_heaps[g_alias_heap_n] = (alias_heap_ent){hp, tp}; g_alias_owners[g_alias_heap_n++] = o; }
     else g_alias_any_dirty = 1;
 }
 static inline void alias_tex_add_heap(id<MTLTexture> t) {
@@ -225,13 +235,15 @@ static inline int alias_tex_read_hits(id<MTLTexture> t) {
     if (!hp) return 0;
     const void *tp = (__bridge const void *)r;
     for (int i = 0; i < g_alias_heap_n; i++)
-        if (g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) return 1;
+        if (g_alias_owners[i] && g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) return 1;
     return 0;
 }
 static inline int alias_pool_read_hits(void) {
     if (__builtin_expect(!g_alias_heap_n, 1)) return 0;
-    for (int i = 0; i < g_alias_heap_n; i++)
-        if (atomic_load_explicit(&g_alias_heaps[i].owner->tex_n, memory_order_relaxed) > 1) return 1;
+    for (int i = 0; i < g_alias_heap_n; i++) {
+        NvImageHeap *o = g_alias_owners[i];
+        if (o && atomic_load_explicit(&o->tex_n, memory_order_relaxed) > 1) return 1;
+    }
     return 0;
 }
 static inline void alias_read_tex_pre(id<MTLTexture> t) {
@@ -248,14 +260,14 @@ static inline void alias_att_scan(id<MTLTexture> t, int *need_alias, int record)
         } else if (h && atomic_load_explicit(&g_image_heap_n, memory_order_relaxed)) {
             NvImageHeap *o = objc_getAssociatedObject(r, &g_image_heap_owner_key);
             if (o) {
-                if (g_pass_heap_n < 10) g_pass_heaps[g_pass_heap_n++] = (alias_heap_ent){(__bridge const void *)h, (__bridge const void *)r, o};
+                if (g_pass_heap_n < 10) { g_pass_heaps[g_pass_heap_n] = (alias_heap_ent){(__bridge const void *)h, (__bridge const void *)r}; g_pass_owners[g_pass_heap_n++] = o; }
                 else g_pass_alias_any = 1;
             }
         }
     }
     if (need_alias && !*need_alias && g_alias_heap_n > 0 && h) {
         const void *hp = (__bridge const void *)h, *tp = (__bridge const void *)r;
-        for (int i = 0; i < g_alias_heap_n; i++) if (g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) { *need_alias = 1; break; }
+        for (int i = 0; i < g_alias_heap_n; i++) if (g_alias_owners[i] && g_alias_heaps[i].heap == hp && g_alias_heaps[i].tex != tp) { *need_alias = 1; break; }
     }
 }
 static inline void alias_bind_tex(id<MTL4RenderCommandEncoder> en, int nvn_stage, id<MTLTexture> t) {
@@ -279,9 +291,12 @@ static inline void alias_pass_commit(void) {
     }
     if (g_pass_alias_any && (resource_vis() & MTL4VisibilityOptionResourceAlias)) g_alias_any_dirty = 1;
     for (int k = 0; k < g_pass_heap_n; k++) {
-        alias_heap_merge(g_pass_heaps[k].heap, g_pass_heaps[k].tex, g_pass_heaps[k].owner);
-        g_pass_heaps[k].owner = nil;
+        NvImageHeap *o = g_pass_owners[k];
+        if (o) alias_heap_merge(g_pass_heaps[k].heap, g_pass_heaps[k].tex, o);
+        g_pass_owners[k] = nil;
     }
+    for (int i = 0; i < 8; i++) g_pass_unk_c[i] = nil;
+    g_pass_unk_d = nil; g_pass_unk_s = nil;
     g_pass_heap_n = 0; g_pass_alias_any = 0;
     if (g_alias_heap_n || g_alias_any_dirty) g_alias_from_prev = 1;
 }
@@ -443,8 +458,14 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {
     uint64_t t0 = 0, t1 = 0, ld = 0, st = 0;
     int np = 0;
     // DM_NVN_GPUPROF_MIN=<ms> (with every:<n>): report only frames whose encoders took at least that long in all, and one frame in 600 below it for comparison
-    static double min_ms = -1; static uint64_t quiet;
-    if (min_ms < 0) { const char *e = getenv("DM_NVN_GPUPROF_MIN"); min_ms = e ? atof(e) : 0; if (min_ms > 0) MLOG("DM_NVN_GPUPROF_MIN: frames under %.1f ms of encoder time are not reported (one in 600 is)", min_ms); }
+    static int min_init; static double min_ms; static uint64_t quiet;
+    if (!min_init) {
+        min_init = 1;
+        const char *e = getenv("DM_NVN_GPUPROF_MIN");
+        min_ms = e ? atof(e) : 0;
+        if (min_ms < 0) min_ms = 0;
+        if (min_ms > 0) MLOG("DM_NVN_GPUPROF_MIN: frames under %.1f ms of encoder time are not reported (one in 600 is)", min_ms);
+    }
     if (min_ms > 0) {
         double sum = 0;
         for (int i = 0; i < n; i++) { uint64_t a = t[4 * i], b = t[4 * i + 1]; if (a && b && b >= a) sum += (b - a) * tick_ns / 1e6; }
@@ -473,7 +494,9 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
     cm_enc_mark(2);
     id<MTL4RenderCommandEncoder> e = [g_cb renderCommandEncoderWithDescriptor:d];
     cm_enc_mark(0);
-    for (int i = 0; i < g_pass_heap_n; i++) g_pass_heaps[i].owner = nil;
+    for (int i = 0; i < g_pass_heap_n; i++) g_pass_owners[i] = nil;
+    for (int i = 0; i < 8; i++) g_pass_unk_c[i] = nil;
+    g_pass_unk_d = nil; g_pass_unk_s = nil;
     g_pass_heap_n = 0; g_pass_alias_any = 0;
     int relaxed = g_last_end_relaxed && !(g_game_barrier & GAME_BARRIER_FULL) && barrier_game();
     int need_alias = alias_need_flush();
@@ -481,13 +504,30 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
         for (int i = 0; i < 8; i++) {
             MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
             id<MTLTexture> ct = c.texture;
-            if (ct) { alias_att_scan(ct, &need_alias, c.storeAction != MTLStoreActionDontCare); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
+            if (ct) {
+                MTLStoreAction sa = c.storeAction;
+                alias_att_scan(ct, &need_alias, sa != MTLStoreActionDontCare && sa != MTLStoreActionUnknown);
+                if (sa == MTLStoreActionUnknown) g_pass_unk_c[i] = ct;
+                id<MTLTexture> rt = c.resolveTexture;
+                if (rt) alias_att_scan(rt, &need_alias, 1);
+            }
         }
         id<MTLTexture> dt = d.depthAttachment.texture;
-        int dstore = d.depthAttachment.storeAction != MTLStoreActionDontCare;
-        if (dt) { alias_att_scan(dt, &need_alias, dstore); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
+        MTLStoreAction dsa = d.depthAttachment.storeAction;
+        int drec = dsa != MTLStoreActionDontCare && dsa != MTLStoreActionUnknown;
+        if (dt) {
+            alias_att_scan(dt, &need_alias, drec);
+            if (dsa == MTLStoreActionUnknown) g_pass_unk_d = dt;
+            id<MTLTexture> dr = d.depthAttachment.resolveTexture;
+            if (dr) alias_att_scan(dr, &need_alias, 1);
+        }
         id<MTLTexture> st = d.stencilAttachment.texture;
-        if (st && (st != dt || !dstore)) alias_att_scan(st, &need_alias, d.stencilAttachment.storeAction != MTLStoreActionDontCare);
+        if (st) {
+            MTLStoreAction ssa = d.stencilAttachment.storeAction;
+            if (st != dt) alias_att_scan(st, &need_alias, 0);
+            if (ssa == MTLStoreActionUnknown) g_pass_unk_s = st;
+            else if (ssa != MTLStoreActionDontCare && (st != dt || !drec)) alias_att_scan(st, NULL, 1);
+        }
         id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
         if (sr && sr != d.depthAttachment.resolveTexture) alias_att_scan(sr, &need_alias, 1);
     }
