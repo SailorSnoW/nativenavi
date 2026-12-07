@@ -716,7 +716,7 @@ fff2edee96c9	2026-11-28	no-op	renames the geometry CPU phase; the fork has no ge
 3ea0dd137bea	2026-11-29	skip	-	gfx/gl: eliminate overlapping translation jobs for untyped and typed sources	OpenGL removed
 3facc519db55	2026-11-29	skip	another game's port or profile; no shared code this fork keeps	games/0100005027A18000: add Graveyard Keeper 2 1.0.5 profile	
 3fcdf18f6299	2026-11-29	skip	-	nvn/gpuarchiver: extract Metal compiler cache cleanup	refactor of the Metal compiler cache cleanup; its identity checks come from 00904635 (skipped)
-40b4cbdb0b23	2026-11-29	no-op	-	host/fs: release save mount names on unmount	the game mounts save/savt once and never unmounts; reset rebuilds the mounts
+40b4cbdb0b23	2026-11-29	partial	59d10f5	host/fs: release save mount names on unmount	save mount name release, slot reuse, and stale handle invalidation ported as prerequisite for de7d5318 (AOC/cache-storage omitted)
 42323eaf705b	2026-11-29	ported	423139a	tools/regress: fail list with exit 2 when --games-dir has no Mac builds	regress list exits 2 without games; local_games() also for --build
 424b8f5bcd4c	2026-11-29	skip	-	game: port Romancing SaGa 2: Revenge of the Seven 1.1.0	another game's port or profile; no shared code this fork keeps
 42cb28551afc	2026-11-29	skip	Night in the Woods; its .eh_frame walk without a search table is a no-op for the game's modules and would rerun the rewrite	game: port Night in the Woods 1.0.2	
