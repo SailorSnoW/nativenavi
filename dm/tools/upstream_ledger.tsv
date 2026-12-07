@@ -1242,12 +1242,16 @@ f944546b6ab1	2026-12-03	skip	-	game/xcde: run at 60 fps with native engine timin
 06ae23e6cc6f	2026-12-04	partial	ab3b68e3	host/input: add radial stick deadzone at controller decoders (PR #2101)	DM_PAD_DEADZONE (radial) in pad_pro.h and switch2_proto.h only; single setting, default 0; no L/R split, no 10 % default, no pad_steam
 0a65866433a8	2026-12-04	skip	-	host/hid: map sideways buttons and SL/SR in horizontal single-Joy-Con fallback	builds on 4381b10c (single_joy_fold, not here); the game supports FullKey (styles 0x7 / 0x1f)
 0d9d84b03324	2026-12-04	skip	-	game: port Dragon Quest Monsters The Withered World 1.0.1	encrypted IoStore shader libraries: uepak absent
+1603397c0361	2026-12-04	skip	-	game: port Another Crab's Treasure 2.0.001.6	another game's profile; no host, graphics or tool file this tree keeps
 178e21c71698	2026-12-04	no-op	-	game: port The Game of Life 2	tex_fit already binds typed zero textures for 3D in 2D/array/cube slots
 1d51e8a727ea	2026-12-04	partial	db4a20ad	ci/build: fix recent tests, lint-c, and lint-python failures	tool_lock refuses a missing tool; hle_codec/t_shmap_warm guards have no target here; lock/header, t_pfv, gone files skipped
+200a6b654f1a	2026-12-04	skip	-	gfx/gl: answer blend, depth and stencil state queries (#3688)	OpenGL backend removed in this fork
 22b576068702	2026-12-04	deferred	-	nvn/memory: bound macOS startup prewarm and small-RAM GPU caches (#3689)	small-RAM parts gated to Metal working set < 6 GB (this M2 Pro: 12,124 MiB): no effect here; RH_CAP_SMALL + upload idle default portable for 8 GB Macs; warm skip/pbase trim need c3ff3e79
 230a4668aaf6	2026-12-04	skip	-	ios/input: add physical keyboard support via GCKeyboard (PR #179)	iOS keyboard; development.md line is iOS-only
 242f11eecafe	2026-12-04	skip	-	game: port NINJA GAIDEN 3 Razor's Edge 1.0.1	NINJA GAIDEN 3 profile and docs for absent readers / audio entry
+319eac32d9f5	2026-12-04	skip	-	game: default Shadowrun Dragonfall to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
 3aa4450879b6	2026-12-04	skip	-	nvn/prewarm: keep memory guard and user-list priority active at DM_PSO_WARM_MAX=0	builds on c3ff3e79's memory guard, not in this tree; on macOS it fires only at critical pressure, never seen here
+42d571a97cb2	2026-12-04	skip	-	game: port Untitled Goose Game 1.1.2	another game's profile; no host, graphics or tool file this tree keeps
 44d99efba20a	2026-12-04	skip	-	game: port Shadowrun Returns 1.3.0	another game's profile; no host, graphics or tool file this tree keeps
 45e374c534fa	2026-12-04	docs	8bfbb250	docs/ocarina: record 43e816d81 all-inline pass and M1 Pro #2909 reports	M2 Air all-inline causal pass, M1 Pro crater reports: note + shaders.md open line; vertex noinline is the lead
 461381c8fa30	2026-12-04	skip	-	game/star-ocean: select 60 Hz updates and presents together	another game's profile; no host, graphics or tool file this tree keeps
@@ -1272,6 +1276,7 @@ f944546b6ab1	2026-12-03	skip	-	game/xcde: run at 60 fps with native engine timin
 7413c4bf1165	2026-12-04	skip	-	game: port Dispatch 1.0.19657	Unreal framed-Oodle candidate guard: uepak/ue_inline absent
 7c21310b3379	2026-12-04	skip	-	games/profiles: drop re-committed shader split tables and guard against regressions	the fork keeps 1.1.1's split tables committed by design (fa07c09f skipped); the guard test would fail here
 883f724c435c	2026-12-04	skip	-	docs/games: list only frame-rate patches in the games table	games table and docs_games.py not in this tree
+90d577afaf2b	2026-12-04	deferred	-	chain/ampere: translate 64-bit float ALU instructions (#3696)	Ampere 64-bit float ALU translation; OoT shaders do not use FP64
 9a1243970cd0	2026-12-04	skip	-	host/svc: probe-expand iOS alias region to 16 GiB when VA headroom allows	iOS only; the Mac reserves 64 GiB (hle_svc.c:48)
 9b1d34a8098a	2026-12-04	skip	-	game: port ENDER MAGNOLIA 1.1.1	another game's profile; no host, graphics or tool file this tree keeps
 9d1b9753b3aa	2026-12-04	skip	-	game: port Kingdom Hearts HD 1.5 + 2.5 ReMIX 1.0.0	another game's profile; no host, graphics or tool file this tree keeps
@@ -1282,8 +1287,10 @@ a536739f4daa	2026-12-04	skip	-	docs/memory: update Fire Emblem iOS VA entitlemen
 a84a5a733312	2026-12-04	no-op	-	nvn/pso: size constant streams and use dynamic stride for overflowing vertex attributes (#3690)	0 of 26,115 manifest layouts overflow a stride; this Mac's prewarm captures are native
 aa1996f41096	2026-12-04	partial	8d1a2396,a3d11162	host/crash: add focus-aware freeze observer (DM_STALL_LOG)	suspend-safe thread dumps (also the reset dump), DM_STALL_LOG on crash.c, wait dump fields here; watchdog in awake time (own fix)
 aa79f9d1a0ff	2026-12-04	no-op	-	tools/prewarm: import inbox seed lists	its one Ocarina of Time seed row is in this tree's list already
+ac96dd6fdfd9	2026-12-04	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
 b0f7262ae5da	2026-12-04	skip	-	ci/checks: repair host test fixtures	t_err.c, t_err_dialog_mac.m, t_fs_archive.c, t_ssl.m are not in the fork
 b2e357f6f877	2026-12-04	skip	-	gfx/nvn: switch active owner on duplicate colour render-target slots	RED 79 never logged: the game writes no omitted duplicate slot
+b8604e3ce128	2026-12-04	partial	3bb61fd2	nvn/pool: retire superseded chunks on promotion and split MTL_LEN_UNKNOWN (#3693)	retire superseded chunks on promotion and split MTL_LEN_UNKNOWN; skipped absent nvn_geometry.inc
 b9191435240c	2026-12-04	skip	-	game: port NINJA GAIDEN Σ 1.0.4	hle_audio.c part: GetAudioOutPlayedSampleCount not imported by main/subsdk0; the game's output is OutputStream + renderer
 ba0e9631ccf5	2026-12-04	no-op	-	tools/prewarm: import inbox seed lists	its 8 Ocarina of Time seed rows are all in this tree's list already
 bacfe5239bf1	2026-12-04	skip	-	rewriter/taiko: use function matching for both 60 fps cuts	Taiko doc wording
@@ -1300,6 +1307,7 @@ d62f0d43921e	2026-12-04	deferred	-	nvn/memory: log per-pool residency use on mem
 d75d5dce4a95	2026-12-04	skip	-	game: default Shadowrun Returns to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
 d9ae7471afd0	2026-12-04	skip	-	game: Mario Strikers: Battle League 1.3.2 profile	another game's profile; no host, graphics or tool file this tree keeps
 d9bc478fb4f0	2026-12-04	skip	-	tools/tests: pass typed keyword args to sora_words in test_patches	test typing for f37d8552
+db26e777dd5e	2026-12-04	skip	-	game: port Trails from Zero 1.5.8 on Mac	another game's profile; no host, graphics or tool file this tree keeps
 de89aa1370f1	2026-12-04	skip	-	game: port Borderlands 3 1.0.3	sparse-layout textures in CPU pools: OoT has no sparse pool
 e370d7097ef4	2026-12-04	skip	-	tools/shaders: close dead Oodle server host immediately (PR #3652)	dead DM_OODLE_SERVE host teardown: the fork's split has no Oodle reader
 e3f73525826b	2026-12-04	ported	1b053b17	nvn/dirty: protect overlapping ranges together and rescan racing releases	protect every range on a shared host page, rescan racing releases; sparse tiles marked before the protect
@@ -1315,3 +1323,202 @@ f37d8552c2b5	2026-12-04	skip	-	rewriter/sora: anchor allocator cut on import and
 f4bb09b18593	2026-12-04	skip	-	game: port NINJA GAIDEN Σ2 1.0.2	Team Ninja compact databin index: KTGL reader absent
 fdeb84af83ed	2026-12-04	skip	-	games/settings: add Mac Controllers in the background setting for DM_PAD_BACKGROUND (PR #3588)	builds on f0eea779 (skipped: DM_PAD_BACKGROUND / front_mac_input.h not here)
 fed17fe75e27	2026-12-04	skip	-	chain/shaders: move sparse storage fallbacks into plain-static helpers	sparse helpers; builds on skipped 58394982
+05855df14e19	2026-12-05	skip	-	gfx/shaders: prove c2-only dynamic buffer-texture slot arrays per shader	c2-only dynamic buffer-texture slot arrays for another game; OoT has no dynamic buffer-texture slot arrays
+0dfd81e44fbd	2026-12-05	skip	-	game: port Plants vs. Zombies: Replanted 1.5.1	another game's profile; no host, graphics or tool file this tree keeps
+13d3962e7979	2026-12-05	skip	-	ios/launcher: size info popover to wrapped text (PR #3726)	iOS support removed in this fork
+19d41a7656e4	2026-12-05	skip	-	opengl: preserve explicit uniform block bindings	OpenGL backend removed in this fork
+1ecba679caac	2026-12-05	skip	-	packing/shader-split: port Crash Team Racing Nitro-Fueled 1.0.15	Crash Team Racing port and archive reader
+22dd3354e69a	2026-12-05	skip	-	packing/idcl: port DOOM Eternal 1.15	DOOM Eternal port and idcl archive reader
+2a0dddc7c853	2026-12-05	partial	eb3c49e6	host/mac: pause guest, audio, and graphics when unfocused	Mac DM_PAUSE_ON_FOCUS_LOSS pause on focus loss; skipped other-game README
+395dcdae19a9	2026-12-05	ported	ae835f6c	nvn/owner: idle sharing takeovers by frames and drop evicted ghosts	idle sharing takeovers by frames and drop evicted ghosts
+3af95f598bd9	2026-12-05	ported	3324378c	nvn/pools: accept a full-size texture pool and guard refused pools	accept full-size texture pool and guard refused pools
+3bc9ab14c63c	2026-12-05	skip	-	game: port Fitness Boxing 2: Rhythm & Exercise 1.2.0	another game's profile; no host, graphics or tool file this tree keeps
+3c2793edca5f	2026-12-05	deferred	-	chain/dmsh_fetch: treat divisions by varying-derived values as screen-space reads	dmsh_fetch division screen-space reads; no known OoT shader needs it
+43daa6c7427a	2026-12-05	ported	d32c0697	gfx/nvn: reuse live depth snapshots for read-only same-pass draws	reuse live depth snapshots for read-only same-pass draws
+49406fa83a24	2026-12-05	deferred	-	gfx/chain: order Slot B before Slot A and skip task/mesh raw coalescing	Slot B/A raw coalescing & task/mesh split; requires M1/M2 A/B and chain rebuild; upstream noted M1 hang still open
+49cc3e8e4777	2026-12-05	skip	-	gui/mac: add minimal SwiftUI macOS GUI and DMG auto-release	upstream SwiftUI NxNative GUI app absent in this fork
+4cc8560db97e	2026-12-05	skip	-	gfx/vk: fix pyright errors in vk_shaders.py and test_vk_shaders.py	Vulkan backend removed in this fork
+5180ebe006d5	2026-12-05	ported	ae835f6c	nvn/owner: pack alias seen timestamps and sync treg_ep in pool_walk	pack alias seen timestamps and sync treg_ep in pool_walk
+571ad9cea4cb	2026-12-05	skip	-	rewriter: narrow the FINAL FANTASY VII path case patch	FINAL FANTASY VII profile patch
+5a47ad7e93af	2026-12-05	skip	-	game: port Yakuza Kiwami 1.01	another game's profile; no host, graphics or tool file this tree keeps
+5b42b6d369ac	2026-12-05	deferred	-	host/mac: add Reassign Players (⌘⇧P) to Controls menu (#3702)	Reassign Players Controls menu (PR #3702); single-player OoT and depends on deferred kbd_hid_mac.h
+5c614f26cdb8	2026-12-05	ported	de7d5318	host/fs: refuse duplicate writable save mount names	refuse duplicate writable save mount names
+5d486fa18c60	2026-12-05	skip	-	packing/nro: run heap check before NRO capture and pass DM_NVN_SHMAP	NRO capture packing (build_ipa_from_nsp.py / test_nro_pack.py) absent in this fork
+60ea395db4c3	2026-12-05	skip	-	tools/engine_patches: generalize Snowdrop unused slot-pool cut	Snowdrop engine_patches.py absent in this fork
+67682b9f531a	2026-12-05	skip	-	game: enable native 60 fps in Beyond Good & Evil	another game's profile; no host, graphics or tool file this tree keeps
+6b215103c68d	2026-12-05	deferred	-	ci: document DM_NVN_B2T_SNAP and fix B023 in capture_nro	documents deferred DM_NVN_B2T_SNAP; capture_nro is absent
+6cb79b295b9f	2026-12-05	skip	-	game: port FINAL FANTASY VII 1.0.3_5	another game's profile; no host, graphics or tool file this tree keeps
+77ed752071ff	2026-12-05	ported	d32c0697	gfx/tests: advance fence via a real submission in t_feedback reuse_tables_case	advance fence via real submission in t_feedback reuse_tables_case
+7de3a84206d8	2026-12-05	deferred	-	nvn/present: expose Metal 4 frames to the Steam overlay	expose Metal 4 frames to Steam overlay; optional third-party overlay support
+81b7c05cd313	2026-12-05	skip	-	ci/gui: use UTC datetime build numbers and cancel superseded releases	upstream SwiftUI NxNative GUI app absent in this fork
+83bfe40d373d	2026-12-05	skip	-	nvn/present: keep the GPU clock up at the shortest hold after a relapse (PR #3613)	nvn_gpu_keep.h (GPU clock keeper) is absent in this fork
+86077cd354bd	2026-12-05	skip	-	host/hid: serve hid HIPC commands for statically linked JCMS	statically linked JCMS hid HIPC service (hle_hid_sv.c); OoT uses standard SDK hid
+8684313e225a	2026-12-05	skip	-	gfx/pso_offline: pass iOS f16 ROP rounding override to prewarm host (PR #3674)	iOS f16 ROP rounding override; iOS removed in this fork
+8996f2297352	2026-12-05	skip	-	game: default Another Crab's Treasure to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+89db2fb596c0	2026-12-05	ported	d1368893	host/time: anchor steady clock to a fixed epoch across launches (PR #3713)	anchor steady clock to a fixed epoch across launches
+8bc5b057b8d5	2026-12-05	skip	-	game: port BLUE REFLECTION Quartet	another game's profile; no host, graphics or tool file this tree keeps
+8c00c4511e57	2026-12-05	skip	-	game: target 60 fps in Horizon Chase 2	another game's profile; no host, graphics or tool file this tree keeps
+91e6b3da3e7e	2026-12-05	deferred	-	host/mac: add separate and per-keyboard player modes (DM_KBD_PLAYER) (#3699)	separate/per-keyboard player modes (DM_KBD_PLAYER); single-player OoT does not need multi-keyboard split
+98b805617181	2026-12-05	partial	66b8072c	ci: fix Bash 3.2 empty SWIFT_ARGS expansion in gui/build_app.sh and t_stall_log ASan timing race	fix t_stall_log ASan timing race; skipped absent gui/build_app.sh
+9c250d407c65	2026-12-05	skip	-	game: target 60 fps in GRID Autosport's Graphics preset	another game's profile; no host, graphics or tool file this tree keeps
+9f9598f677c7	2026-12-05	ported	92db4734	gfx/nvn: report only GPU profiler frames over a threshold (DM_NVN_GPUPROF_MIN, PR #3681)	add DM_NVN_GPUPROF_MIN threshold for GPU profiler reporting
+a94107477f35	2026-12-05	skip	-	game: port INSIDE 1.0.3	another game's profile; no host, graphics or tool file this tree keeps
+b8b4eefdfa94	2026-12-05	skip	-	ci/lint: fix pyright narrowing in shader_split and CF_RETURNS_RETAINED in t_kbd_hid_mac	lint fix for skipped MVGL shader_split and deferred t_kbd_hid_mac
+babca361bb49	2026-12-05	skip	-	game: port MIO: Memories in Orbit 1.2.0.0	another game's profile; no host, graphics or tool file this tree keeps
+bb86c4b6f7c0	2026-12-05	skip	-	game: port Yoku's Island Express 1.0.2	another game's profile; no host, graphics or tool file this tree keeps
+bc569425ae13	2026-12-05	deferred	-	gfx/shaders: chain same-predicate phis and inspect nested phi handles	same-predicate phi chaining / nested phi handles; no known OoT shader needs it
+c224b61b631c	2026-12-05	skip	-	game: run BLUE REFLECTION Quartet Second Light at 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+ca492dba8c56	2026-12-05	skip	-	game: port Beyond Good & Evil - 20th Anniversary Edition 1.0.1	another game's profile; no host, graphics or tool file this tree keeps
+cbb889fe3e81	2026-12-05	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+d025c31d157f	2026-12-05	skip	-	tools/check_ci: add diff-aware local CI runner and pre-push hook	upstream scripts/check_ci.py runner; not used in this fork
+d11487401023	2026-12-05	skip	-	tools/check_ci: pass GAME env to iOS compile_check and build_smoke	upstream scripts/check_ci.py iOS env; absent in this fork
+d3e1807f3c49	2026-12-05	partial	6d4eabb2	nvn/replay: cut mesh draw overhead for DOOM Eternal at 60 fps	inline vis_post and enc_r_mesh_table; skipped DOOM Eternal profile and absent nvn_geometry.inc
+d432e804256e	2026-12-05	skip	-	game: run Yakuza Kiwami gameplay at 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+d44c608a65a9	2026-12-05	deferred	-	nvn/sampler: use unnormalized Metal samplers for rectangle textures	unnormalized Metal samplers for rectangle textures; OoT does not use rectangle textures
+d47fc6a31cf3	2026-12-05	deferred	-	nvn/texture: snapshot CPU-written buffer-to-texture uploads at submit	DM_NVN_B2T_SNAP CPU-written buffer-to-texture upload snapshot; no known OoT tearing/corruption
+d7a32c04b969	2026-12-05	skip	-	game: port GRID Autosport 1.10.1_70328	another game's profile; no host, graphics or tool file this tree keeps
+d9aa68715c1b	2026-12-05	skip	-	game: port Super Monkey Ball Banana Mania 1.0.4	another game's profile; no host, graphics or tool file this tree keeps
+dcd75fdb0389	2026-12-05	skip	-	tools: prepare FINAL FANTASY VII at 60 fps on Mac	FINAL FANTASY VII 60 fps prep script
+def52fb6a059	2026-12-05	skip	-	game: port Horizon Chase 2 1.6.9	another game's profile; no host, graphics or tool file this tree keeps
+e2d61942aa54	2026-12-05	skip	-	game: run INSIDE at 60 fps by default	another game's profile; no host, graphics or tool file this tree keeps
+e4effbdbb0fd	2026-12-05	partial	2fba71c5	host/svc: give Mac and large-VA iOS Horizon's 2 GiB stack region	give Mac builds Horizon 2 GiB stack region VA (DM_SWITCH_STACK); skipped iOS VA probes
+e537f112ba70	2026-12-05	skip	-	game: MIYAMOTO 1.0.0 port	another game's profile; no host, graphics or tool file this tree keeps
+efd78be71e15	2026-12-05	skip	-	game: port SANABI 1.0.11	another game's profile; no host, graphics or tool file this tree keeps
+f1d0d4a70959	2026-12-05	skip	-	chain/split: port Chrono Cross: The Radical Dreamers Edition 1.0.3	Chrono Cross port and archive reader
+f3ae22648e38	2026-12-05	skip	-	game: default Crash Team Racing Nitro-Fueled to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+f7176ceb1e85	2026-12-05	skip	-	game: default MIO: Memories in Orbit to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+fb00bee1fe30	2026-12-05	skip	-	gfx/shader_split: pair MVGL _vp/_fp shaders by archive stem	MVGL _vp/_fp archive shader pairing for another game; OoT uses Nintendo agl/sead
+fd4d438acbc2	2026-12-05	skip	-	opengl: honor shader clip-distance enables	OpenGL backend removed in this fork
+0dd4ba2570ef	2026-12-06	partial	31d756e5,afcc79df	gfx/shaders: fail closed on mid-build cache reset and harden network FS	fail closed on mid-build cache reset and harden network FS; Mac-only, skipped iOS
+0e997af41d1c	2026-12-06	skip	-	gui/mac: use nxnative wordmark on app icon instead of NX	upstream SwiftUI NxNative GUI app absent in this fork
+0eb0a19a1d9f	2026-12-06	skip	-	host/ssl: strip upper 16-bit API version tag in SslVersion mask	hle_ssl_apple.m removed in this fork (OoT does not import SSL)
+1005f7ef3825	2026-12-06	ported	3c7779b9	host/nfc: auto-lift virtual amiibo taps and enforce Horizon Mount state	auto-lift virtual amiibo taps and enforce Horizon Mount state
+100a5f2fe9e5	2026-12-06	skip	-	mac/gui: queue builds and rebuilds	upstream SwiftUI NxNative GUI app absent in this fork
+12fb561a4f3d	2026-12-06	skip	-	game: default Little Nightmares III to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+1678ec7ad1b6	2026-12-06	ported	d94c0112	gfx/nvn: keep integer attachments off readable-tile pipelines	keep integer attachments off readable-tile pipelines
+272ebd9915a4	2026-12-06	skip	-	game: default DREDGE to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+2accad1cd20b	2026-12-06	skip	-	docs/games: mark Bayonetta 2 #2844 verified on M1 Pro	another game's profile; no host, graphics or tool file this tree keeps
+2dc37c2b9fe8	2026-12-06	skip	-	packing/nro: skip AppleDouble files when reading the NRO capture (#3737)	NRO capture packing (build_ipa_from_nsp.py / test_nro_pack.py) absent in this fork
+32c222791f45	2026-12-06	skip	-	host/tests: isolate save sync launcher calls before forking	t_save_sync.c (iCloud save sync) removed in this fork
+32f246a63df0	2026-12-06	deferred	-	host/audio: re-signal AudioOut event while buffers remain (PR #3760)	re-signal AudioOut event while buffers remain (#3760); OoT audio uses AudioRenderer, not AudioOut
+3627cfe025e7	2026-12-06	ported	b6be0363	nvn/timing: honor DM_SLOWFRAME=0 and DM_SLOWFRAME=off	honor DM_SLOWFRAME=0 and DM_SLOWFRAME=off
+39f77b6966eb	2026-12-06	skip	-	game: port Little Nightmares II 1.4	another game's profile; no host, graphics or tool file this tree keeps
+3aa687c2380c	2026-12-06	skip	-	game: default JUMP FORCE to 60 FPS	another game's profile; no host, graphics or tool file this tree keeps
+3b1e6820174c	2026-12-06	skip	-	game: port JoJo's Bizarre Adventure All-Star Battle R 2.3.3	another game's profile; no host, graphics or tool file this tree keeps
+3d7cb5c09254	2026-12-06	skip	-	game/040012F028BC2000: rename MAIN_501 helper in patches.py	another game's profile; no host, graphics or tool file this tree keeps
+5143888493f4	2026-12-06	ported	35813344	nvn/textures: restore stencil on every selected component	restore stencil on every selected component
+52f772374cf0	2026-12-06	deferred	-	gfx/nvn: support 2D-array views and skip dummy mismatches in depth feedback	2D-array views and dummy mismatches in depth feedback; OoT uses 2D depth feedback
+53e7109e382f	2026-12-06	skip	-	game: run JoJo's Bizarre Adventure at 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+5e76f31a9b74	2026-12-06	ported	89742be4	nvn: retain render targets that share a placement heap	retain render targets that share a placement heap
+5ffafcc0e4bf	2026-12-06	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+603eeb0ff03c	2026-12-06	skip	-	game: port Little Nightmares 1.0.4	another game's profile; no host, graphics or tool file this tree keeps
+625606ffe696	2026-12-06	skip	-	mac/gui: update prewarm list and set upload from GUI (#3756)	upstream SwiftUI NxNative GUI app absent in this fork
+690d0d573809	2026-12-06	skip	-	mac/gui: separate game, build and app folders; rebuild and compare apps (#3753)	upstream SwiftUI NxNative GUI app absent in this fork
+6a1025319a8e	2026-12-06	skip	-	game: default Little Nightmares II to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+6a3fe5bd1362	2026-12-06	ported	c18d204f	nvn/pso: validate pso_skey padding, clear blend_st pad, and clean manifests	validate pso_skey padding, clear blend_st pad, and clean OoT manifest
+77502dc6e159	2026-12-06	skip	-	game: port Darkest Dungeon 1.3.0	another game's profile; no host, graphics or tool file this tree keeps
+7c00eae1f801	2026-12-06	deferred	-	games/ocarina: keep Vert+ per view with LRU and shade menus to edges (PR #3769)	OoT Vert+ LRU and menu shading (PR #3769); builds on deferred DM_SCREEN_ASPECT / shape_anchor.c series
+82bf71f7a29f	2026-12-06	skip	-	nvn/shaders: fix bindless family flicker and optimize tessellation, sparse storage, and mid-pass copies	Witcher 3 bindless/tessellation/sparse storage/mid-pass copies; OoT has no sparse pools or tessellation
+83ab6824c23d	2026-12-06	skip	-	gfx/tests: compare uniform uploads with their staging bytes	t_draw_upload.m absent in this fork
+8526ddfc97e6	2026-12-06	deferred	-	ci/lint-c: shrink resolved nvn_mtl memory-comparison baseline	upstream lint_c_baseline.tsv shrink for nvn_mtl; fork's lint_c_baseline.tsv differs
+8c7df14ba93c	2026-12-06	partial	d050f8e4	tools: recover from poisoned xcrun_db Metal toolchain cache	recover from poisoned xcrun_db Metal toolchain cache
+9502719d5224	2026-12-06	skip	-	nvn/present: re-arm GPU clock sustain on next won probe after a lapse (PR #3754)	nvn_gpu_keep.h (GPU clock keeper) is absent in this fork
+987972fea454	2026-12-06	skip	-	game: default Darkest Dungeon II to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+99417aacfc89	2026-12-06	skip	-	game: port The Witcher 3 Switch 2 Edition 5.01	another game's profile; no host, graphics or tool file this tree keeps
+9b551912ff96	2026-12-06	ported	de7d5318	host/tests: expect RES_MOUNT_NAME_EXISTS on duplicate save mount in t_account_save	expect RES_MOUNT_NAME_EXISTS on duplicate save mount in t_account_save
+9e426a379ed7	2026-12-06	ported	31d756e5	packing: read 64-bit free space via statfs64 on macOS	read 64-bit free space via statfs64 on macOS
+a43533b04bbd	2026-12-06	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+a7d0850fb623	2026-12-06	skip	-	host/memory: back giant module .bss with guest files	file-backed giant module .bss for Switch 2 multi-GB modules; OoT .bss is small
+a886c5a19464	2026-12-06	partial	31d756e5,afcc79df	packing/work: keep shader scratch and in-flight staging off exFAT drives	keep shader scratch and in-flight staging in WORK off exFAT; Mac-only, skipped iOS
+abfded254e28	2026-12-06	partial	3c7779b9	host/nfc: use dm_system_dir return value in nfp_area_path	check dm_system_dir return value with warn_unused_result and reject empty DM_SYSTEM_DIR
+b2961806a802	2026-12-06	skip	-	host/uemalloc: separate delayed-free rings by size class (PR #3761)	hle_uemalloc.c (Unreal allocator) removed in this fork
+c146b8edd973	2026-12-06	skip	-	game: keep JUMP FORCE combat at normal speed at 60 FPS	another game's profile; no host, graphics or tool file this tree keeps
+c90e6483cd52	2026-12-06	skip	-	game: port DREDGE 1.5.3	another game's profile; no host, graphics or tool file this tree keeps
+cde91746edf2	2026-12-06	skip	-	gfx/tests: update pso_pad references after sparse_off addition	test follow-up to skipped 82bf71f7a29f sparse_off addition
+cee9ce6b3cb8	2026-12-06	ported	c1332345,208141c1	nvn/mtl: report guilty errors in merged Metal 4 commits (#3747)	report guilty errors in merged Metal 4 commits and record #3747 in OoT README
+d15dcbfa6083	2026-12-06	ported	35813344	gfx/tests: guard stencil shader lookup before pipeline creation	guard stencil shader lookup before pipeline creation in t_stencil_view
+d1ef5d7b83c2	2026-12-06	ported	8f92e8be	nvn/sampler: match Maxwell LOD clamp precedence when lod_min > lod_max	match Maxwell LOD clamp precedence when lod_min > lod_max
+d22f1f67baa9	2026-12-06	skip	-	host/memory: size Snowdrop three-pool allocator at run time	Snowdrop three-pool allocator; OoT uses sead/agl
+d589b0f25d07	2026-12-06	partial	9bfd6114	mac/pack_app: read signed data bundles directly without Resources symlinks (PR #3765)	read signed data bundles directly without Resources symlinks on Mac
+d62b08ef508f	2026-12-06	skip	-	game: register Darkest Dungeon II 1.1.0	another game's profile; no host, graphics or tool file this tree keeps
+e110976e7dfc	2026-12-06	ported	e4d374dd	nvn: order vertex-stage writes after earlier draws in a pass (PR #3758)	order vertex-stage writes after earlier draws in a pass
+e1296b0695c2	2026-12-06	ported	73f5ead4	chain/compute: outline the loop guard's atomic abort read	outline compute loop guard atomic abort read
+e32990aeacbc	2026-12-06	skip	-	host/swkbd: answer inline keyboard Appear with the starting text	hle_swkbd.c removed in this fork (OoT does not import swkbd)
+f05c38619574	2026-12-06	deferred	-	gfx/pso_offline: split oversized pipeline archives into uniformly numbered parts (#3739)	split oversized pipeline archives into numbered parts (#3739); OoT archive is well under 2 GiB
+fa9cdc43936f	2026-12-06	skip	-	game: port Little Nightmares III 1.2.2	another game's profile; no host, graphics or tool file this tree keeps
+fdb99ccd9d8c	2026-12-06	skip	-	game: port JUMP FORCE Deluxe Edition 1.08	another game's profile; no host, graphics or tool file this tree keeps
+05bdd9ef314c	2026-12-07	skip	-	game: The Wolf Among Us Remastered 1.0.1 port	another game's profile; no host, graphics or tool file this tree keeps
+08bc51d23cfe	2026-12-07	skip	-	packing/shader_split: read loose .nvn program files (PR #2669)	loose .nvn program files splitter; OoT shaders are in bfsha/bnsh
+0b88bef31c8e	2026-12-07	skip	-	games/04009570209F8000: add Hogwarts Legacy (Switch 2) profile and general fixes	Hogwarts Legacy Switch 2 port and UE/chain additions
+1285f45dcb41	2026-12-07	skip	-	packing/probe: mount staged DLC in address-region checks	NRO capture / IPA packing absent in this fork
+12c5b262617e	2026-12-07	skip	-	ios/input: add in-game Touch controls customization menu	iOS support removed in this fork
+14d55c16a190	2026-12-07	deferred	-	packing/nup: recover a program's unindexed RomFS	recover unindexed RomFS in pack_nup.py; OoT NUP RomFS is indexed
+19d782eeee28	2026-12-07	deferred	-	host/audio: complete virtual output discovery and polling open	virtual audio output discovery and polling open; OoT uses AudioRenderer
+19db5937bdaf	2026-12-07	skip	-	game: record Tales of Eternia Remastered Mac verification	another game's profile; no host, graphics or tool file this tree keeps
+19fc0b20e540	2026-12-07	skip	-	games/dungeons4: add Dungeons 4 profile and allow narrow/unscaled loads in padded tail calls	another game's profile; no host, graphics or tool file this tree keeps
+1d4838df8318	2026-12-07	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+1d74ab7d6894	2026-12-07	partial	eed54361	nvn/mtl: skip trimmed bases in prediction and cap GPU clock keeper	cap speculative qb background base lookups to PSO_PREDICT_BUDGET; skipped absent nvn_gpu_keep.h
+24eace2cd30c	2026-12-07	ported	ded2ba33	gfx/chain: order device memory on LDSM subgroup barriers	order device memory on LDSM subgroup barriers for AGX1 (M1/M2)
+2d953578b005	2026-12-07	skip	-	packing/trinity: sync Scarlet and Violet movement at 60 fps	Trinity engine 60 fps patch for Pokemon Scarlet/Violet
+2f40dd1a8cf2	2026-12-07	docs	208141c1	docs/ocarina: record #3790 M1 Air Crater hang on efdac60a0a3c	record upstream #3790 M1 Air Crater hang observation in OoT README
+35307a05bb19	2026-12-07	skip	-	host/fpslock: support FromSoftware CSFlipper frame-time table and enable 60 fps on Elden Ring	FromSoftware CSFlipper frame-time table for Elden Ring
+3e15eba340f4	2026-12-07	ported	43d45abb	packing/nup: read LZ4B codec 2 extents	read LZ4B codec 2 extents in pack_nup.py
+3e59c1665d59	2026-12-07	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+3ffac5712e47	2026-12-07	partial	66b8072c	ci/tests: fix portable Linux tool test bucket and t_audio_device race	fix t_audio_device timing race; skipped absent run_tool_tests.py
+4a1d37560854	2026-12-07	skip	-	game: port Assassin's Creed The Ezio Collection 1.3	another game's profile; no host, graphics or tool file this tree keeps
+4f360a5eeeb8	2026-12-07	partial	c5de5538	tools/tests: disable MSBuild build servers in parallel test runs	disable MSBuild build servers in parallel test runs; skipped absent tests
+5479748debe5	2026-12-07	docs	208141c1	docs/ocarina: record b0c7928b8 all-inline fail and #2909 A/B	record upstream b0c7928b8 all-inline fail and #2909 A/B in OoT README
+55890106b10c	2026-12-07	skip	-	tools/ci: skip pre-push checks for pso_manifest.tsv.gz	upstream scripts/check_ci.py pre-push filter; absent in this fork
+55a25056893e	2026-12-07	skip	-	chain/split: read Unity Switch 2 shader programs	Unity Switch 2 shader program splitter; OoT is Nintendo sead/agl
+5ea7fdd9d788	2026-12-07	skip	-	game: port StarVaders 1.0.3	another game's profile; no host, graphics or tool file this tree keeps
+622f58fea514	2026-12-07	deferred	-	chain/ampere: support 64-bit I2F non-register sources and unbounded shadow registers (PR #3789)	Ampere 64-bit I2F non-register sources and unbounded shadow regs (TotK Switch 2); OoT shaders clean
+64e919d5e382	2026-12-07	skip	-	host/ldn: resolve AutoLocalCommunicationId from control.nacp (#3807)	hle_ldn.c removed in this fork (OoT has no LDN multiplayer)
+70ff819752a6	2026-12-07	skip	-	gui/mac: fix top-right update button toolbar layout and startup check	upstream SwiftUI NxNative GUI app absent in this fork
+7479b1d38898	2026-12-07	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+7cffd9666d46	2026-12-07	partial	c7285609	host/front_mac: DM_SCREEN picks the screen the window opens on (#3230)	Mac DM_SCREEN startup screen selection and fitDrawable sync; skipped absent GUI files
+7e6c9c2b9302	2026-12-07	deferred	-	packing/prewarm: export descriptors directly and cache metal-tt batches	direct descriptor prewarm export and metal-tt batch caching; large prewarm overhaul, revisit when prewarm speed matters
+7f791a84152a	2026-12-07	skip	-	game: port ELDEN RING Tarnished Edition 1.0.1	another game's profile; no host, graphics or tool file this tree keeps
+82d2c79fb93e	2026-12-07	skip	-	docs/readme: list Native Tactics as a community front end	upstream nxnative README community front ends list
+8d9be6a6ff21	2026-12-07	skip	-	gui/mac: end update sheet before terminating for relaunch	upstream SwiftUI NxNative GUI app absent in this fork
+8efc673d2780	2026-12-07	skip	-	game: port Resident Evil 7 Biohazard Gold Edition	another game's profile; no host, graphics or tool file this tree keeps
+95029698f649	2026-12-07	deferred	-	ci/workflows: speed up tests, lint-c, and gui-release without reducing coverage	upstream GitHub Actions CI workflow speedups; fork does not mirror upstream CI layout
+9ad6b1e9ccf3	2026-12-07	skip	-	host/cheats: follow a front end's toggles while the game runs (#3732)	hle_cheats.c (cheat engine) removed in this fork
+a474d884e862	2026-12-07	skip	-	game: Pokémon Legends: Z-A records Switch 2 Edition validation	another game's profile; no host, graphics or tool file this tree keeps
+a87b321e9db2	2026-12-07	skip	-	docs/readme: list Cartouche, nxCompile, nxLaunch and Console as community front ends	upstream nxnative README community front ends list
+abf383b4a822	2026-12-07	skip	-	game/0100A7C01B792000: guard null player controller on lobby disconnect (PR #3779)	another game's profile; no host, graphics or tool file this tree keeps
+aeabaa757524	2026-12-07	skip	-	game: Dicevaders defaults to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+b34fd0980e4d	2026-12-07	skip	-	nvn/pso: default dm_sparse_off to true in archives and prewarm keys	dm_sparse_off default follow-up to skipped 82bf71f7a29f
+b4e003303744	2026-12-07	skip	-	tools/decomp: share zstd and lz4 block decompression helpers	shared zstd/lz4 helpers for other games' archive readers (cra/shn/etc.) absent in this fork
+b8a8382f10dd	2026-12-07	skip	-	gui/mac: add in-app self-update from GitHub Releases with DMG fallback	upstream SwiftUI NxNative GUI app absent in this fork
+ba97cd07c1fa	2026-12-07	partial	764b2f7c	host/input: map non-Nintendo face buttons by Xbox letters (DM_PAD_LETTERS)	Mac DM_PAD_LETTERS face-button mapping and launcher setting; skipped iOS frontend
+be4c5dc1cbab	2026-12-07	ported	c5de5538	tools/tests: isolate disposable regress test repo from global gitignore	isolate disposable regress test repo from global gitignore
+c1ee242c04ac	2026-12-07	skip	-	game: port Xenoblade Chronicles 3 Switch 2 Edition 3.0.0	another game's profile; no host, graphics or tool file this tree keeps
+c6523f33573e	2026-12-07	skip	-	game/shaders: port Tears of the Kingdom Switch 2 Edition 1.4.3 and read bare roulibr networks	Tears of the Kingdom Switch 2 port and bare roulibr reader
+c718f7ea7e76	2026-12-07	partial	3e338957	nvn/memory: tighten iOS prewarm reserve and critical-pressure eviction	atomic g_res_alloc_bytes snapshot and 5s critical-pressure eviction; skipped iOS prewarm reserve
+c9b656d46cbd	2026-12-07	skip	-	game: port Hollow Knight: Silksong for Switch 2	another game's profile; no host, graphics or tool file this tree keeps
+ca2bfd1efad3	2026-12-07	skip	-	game: Dicevaders 1.0.1 profile	another game's profile; no host, graphics or tool file this tree keeps
+cc72698b02c9	2026-12-07	skip	-	tools/nro_collect: collect dictionary-compressed .nro.zs modules	dictionary-compressed .nro.zs collector for TotK; OoT has no NROs
+d129e251500c	2026-12-07	skip	-	chain/feedback: read NVN2 single-buffer capture layouts	NVN2 single-buffer transform-feedback capture layouts; OoT does not use transform feedback
+d2f9ddea91fa	2026-12-07	skip	-	host/oodle: silence Oodle default printf plugin in tool mode	hle_oodle.c removed in this fork
+da369ef9ada7	2026-12-07	skip	-	game/fps: default the Ezio Collection's tested programs to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+da89e4388502	2026-12-07	skip	-	gui/mac: give the GUI the privacy strings of the games it starts (PR #3802)	upstream SwiftUI NxNative GUI app absent in this fork
+e230a129a878	2026-12-07	skip	-	tools/unity_fps: support Unity 2022.3 offset icall tables and enable 60 fps on Dungeons 4	Unity 2022.3 offset icall fps tool for Dungeons 4
+e5dc59d87e46	2026-12-07	docs	208141c1	docs/threads: clarify #872 ArbitrateLock 0x40000000 snapshot misread	clarify #872 ArbitrateLock 0x40000000 snapshot misread in docs and hle_thread.c comment
+e602e5cf0393	2026-12-07	partial	1f449cb9	tools/prewarm: import inbox seed lists	merged validated OoT 1.1.1 prewarm rows from upstream inbox; skipped other games
+e9a107d7c660	2026-12-07	skip	-	game: port Sayonara Wild Hearts 1.3.3	another game's profile; no host, graphics or tool file this tree keeps
+eaa6f5c32511	2026-12-07	skip	-	tools/rewriter: order HAL Basil BaseSystem before Info setup	HAL Basil rewriter patch for Kirby; not OoT
+ee1b9860cd19	2026-12-07	skip	-	gui/mac: bundle build files in NxNative.app and update gui-release triggers	upstream SwiftUI NxNative GUI app absent in this fork
+efdac60a0a3c	2026-12-07	deferred	-	gfx/chain: copy 2-entry raw cache refs to helper locals on entry (G13/G14)	G13/G14 raw cache ref copies; upstream recorded M1 Air Crater hang (#3790) still occurring on this commit
+f0c66cb1874e	2026-12-07	skip	-	host/lan: pair discovery peers that share a LocalCommunicationId (#3815)	LAN/LDN peer discovery for Pokemon; OoT has no LAN/LDN
+f219bf758e62	2026-12-07	skip	-	gui/mac: share last_build.json across CLI/GUI, prompt for source on Rebuild, and add Rebuild All	upstream SwiftUI NxNative GUI app absent in this fork
+f2c233c1b274	2026-12-07	ported	abfea73c	tools/tbdr: share pass-dump parsing across tbdr scripts (PR #3518)	share DM_NVN_PASSDUMP parsing across tbdr scripts
+fb830dc35bc4	2026-12-07	skip	-	games/010062E01FE0C000: keep PoseManager mutex_A held across main_cv signal and enqueue threshold	another game's profile; no host, graphics or tool file this tree keeps
+fbc16fb603f6	2026-12-07	skip	-	game: port Devil May Cry 5	another game's profile; no host, graphics or tool file this tree keeps
+fc1f242ea389	2026-12-07	skip	-	game: default StarVaders to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
+ff30f40881f9	2026-12-07	deferred	-	ci/tests: isolate OutputStream reclaim signal assertions	test follow-up to deferred AudioOut/OutputStream changes
+2aa4c1ecc618	2026-12-08	deferred	-	nvn/texture: share shorter mip chains of uncompressed colour textures (PR #3821)	share shorter mip chains of uncompressed colour textures (PR #3821); no OoT profile need observed
+31c4b2020153	2026-12-08	partial	4198fcba	gfx/nvn: flush aliases only where a relaxed draw pass touches aliased writes	skip DontCare attachments when noting pass-written heaps; relaxed alias-flush path not used in fork
+4ebc66d8b7e3	2026-12-08	skip	-	gui/cheats: show and copy the game's build ID in NxNative.app and Mac host	cheat build-ID UI in NxNative.app and Mac host; cheats and GUI removed in this fork
+5c88cf9a6285	2026-12-08	skip	-	game: port Tony Hawk's Pro Skater 3 + 4	Tony Hawk's Pro Skater 3 + 4 port
+e5bbf028f1d3	2026-12-08	deferred	-	gfx/nvn: log runtime shader-map upscaler key count in DM_UPSCALER banner	log runtime shader-map upscaler key count in DM_UPSCALER banner; minor diagnostic
+f15d0f2b9572	2026-12-08	skip	-	games: default Tony Hawk's Pro Skater 3 + 4 to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
