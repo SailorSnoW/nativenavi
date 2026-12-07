@@ -1037,6 +1037,15 @@ static MTLSamplerAddressMode wrapm(int w) {
         case 6: return MTLSamplerAddressModeMirrorRepeat; }
     return MTLSamplerAddressModeRepeat;
 }
+// Maxwell / D3D11–12 clamps LOD as max(min, min(max, lod)), so lod_min takes precedence when lod_min > lod_max.
+// Metal evaluates min(max(lod, lodMinClamp), lodMaxClamp), where lodMaxClamp wins instead (measured on Apple M4 Pro:
+// lodMinClamp=2.3, lodMaxClamp=0.0 samples mip 0.0). Raising lodMaxClamp to at least lodMinClamp matches Maxwell.
+static inline void samp_lod_clamp(float raw_min, float raw_max, float *out_min, float *out_max) {
+    float lo = raw_min > 0.f ? raw_min : 0.f;
+    float hi = raw_max > lo ? raw_max : lo;
+    *out_min = lo;
+    *out_max = hi;
+}
 static id<MTLSamplerState> samp_by_id(int sid) {
     if (g_spool_n && sid >= g_spool_n) { if (!g_stat_samp_oob++) MLOG("sampler ID %d outside the pool (capacity %d) treated as an empty slot", sid, g_spool_n); return nil; }
     if (sid < 0 || sid >= g_nsreg || !g_sreg_ok[sid]) { RED_ONCE(12, "sampler ID %d not registered", sid); return nil; }
@@ -1047,7 +1056,8 @@ static id<MTLSamplerState> samp_by_id(int sid) {
     d.minFilter = (p.minf == 1 || p.minf == 3 || p.minf == 5) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     d.mipFilter = p.minf <= 1 ? MTLSamplerMipFilterNotMipmapped : (p.minf == 2 || p.minf == 3) ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
     d.sAddressMode = wrapm(p.ws); d.tAddressMode = wrapm(p.wt); d.rAddressMode = wrapm(p.wr);
-    d.lodMinClamp = p.lod_min < 0 ? 0 : p.lod_min; d.lodMaxClamp = p.lod_max;
+    float lod_min, lod_max; samp_lod_clamp(p.lod_min, p.lod_max, &lod_min, &lod_max);
+    d.lodMinClamp = lod_min; d.lodMaxClamp = lod_max;
     d.lodBias = p.lod_bias < -16 ? -16 : p.lod_bias > 15.99f ? 15.99f : p.lod_bias;   // Metal 26's range [-16, 15.99]
     d.maxAnisotropy = p.aniso < 1 ? 1 : p.aniso > 16 ? 16 : (NSUInteger)p.aniso;
     if (p.cmp_mode) d.compareFunction = (MTLCompareFunction)(p.cmp_func - 1);

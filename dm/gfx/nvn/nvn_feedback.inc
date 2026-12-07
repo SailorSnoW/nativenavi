@@ -319,8 +319,9 @@ static int fb_reach(const NvShader *fs, unsigned reg, int sid, int n, int *lo, i
     os_unfair_lock_lock(&g_rmu); int ok = sid < g_nsreg && g_sreg_ok[sid]; samp_par sp = ok ? g_sreg[sid] : (samp_par){0}; os_unfair_lock_unlock(&g_rmu);
     if (!ok) return 0;
     if (sp.minf < 2) { *lo = *hs = *hi = 0; return 1; }   // minf 0, 1: no mip filter
-    float a = fminf(fmaxf(sp.lod_min, 0), 16), b = fminf(fmaxf(sp.lod_max, 0), 16);
-    if (!(a <= b)) return 0;   // an inverted (or NaN) clamp: what the GPU reads is not defined here
+    if (isnan(sp.lod_min) || isnan(sp.lod_max)) return 0;
+    float lod_min, lod_max; samp_lod_clamp(sp.lod_min, sp.lod_max, &lod_min, &lod_max);
+    float a = fminf(lod_min, 16.f), b = fminf(lod_max, 16.f);
     int l = (int)floorf(a), s = (int)ceilf(b), h = sp.minf >= 4 ? (int)floorf(b) + 1 : s;   // minf 4, 5: linear mip filter
     *lo = MIN(l, n - 1); *hs = MIN(s, n - 1); *hi = MIN(MAX(h, s), n - 1);
     return 1;

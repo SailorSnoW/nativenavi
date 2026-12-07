@@ -385,6 +385,14 @@ The replay of NVN on Metal (`dm/gfx/nvn/nvn_mtl.m`). Each entry: symptom, cause,
 - **Fix:** `samp_by_id` sets it, clamped to that range.
 - **Found on:** Super Mario Galaxy (a red line of nxnative's Vulkan layer, `sampler LOD bias … not implemented`). MacNativeGames uses the property for its own MetalFX bias, which pointed to it.
 
+### Inverted sampler LOD clamps (`lod_min > lod_max`)
+
+- **Symptom:** textures sampled through a sampler whose minimum LOD clamp exceeds its maximum LOD clamp render from mip 0 instead of the pinned minimum level: in Super Mario Odyssey's Luncheon Kingdom, the pink lava surface appears smeared with blocky square-grid contour markings ([seedds/nxnative#3749](https://github.com/seedds/nxnative/issues/3749)). No `[RED]` line.
+- **Cause:** Maxwell (and Direct3D 11/12) clamps texture LOD as `max(lod_min, min(lod_max, lod))`, so `lod_min` takes precedence when `lod_min > lod_max`. Apple Metal evaluates `min(max(lod, lodMinClamp), lodMaxClamp)`, where `lodMaxClamp` wins instead (measured on an Apple M4 Pro: `lodMinClamp = 2.3`, `lodMaxClamp = 0.0` silently creates a sampler that reads mip `0.0`).
+- **Fix:** `samp_lod_clamp` in `dm/gfx/nvn/nvn_descpool.inc` clamps `lod_min = max(0, lod_min)` and `lod_max = max(lod_min, lod_max)` (with NaN guarded) when populating `MTLSamplerDescriptor` in `samp_by_id`, and `fb_reach` in `dm/gfx/nvn/nvn_feedback.inc` uses the same clamp so same-pass feedback mip-range checks match what Metal reads (while still returning unknown on NaN). `samp_par` retains the guest's raw values for `nvnSamplerBuilderGetLodClamp`, `nvnSamplerGetLodClamp`, and `nvnSamplerCompare`.
+- **Check:** `make -C dm/gfx/tests check_t_lod_clamp` (runs under `MTL_DEBUG_LAYER=1`, verifying `samp_lod_clamp` edge cases, a raw Metal positive control that `(2.3, 0.0)` samples mip 0, GPU sampling of `(2.3, 0.0) → mip 2.3`, `(2.5, -1.0) → mip 2.5`, `(-5.0, -2.0) → mip 0.0`, preserved normal ranges, and `fb_reach`).
+- **Found on:** Super Mario Odyssey (1.4.1, Luncheon Kingdom `LavaHot` `_r0` sampler, in nxnative).
+
 ### Border colours Metal has no sampler state for
 
 - **Symptom:** whatever a game keeps in a texture that it samples past its edge with clamp-to-border reads the wrong value there: grass flattened along Link's path in Tears of the Kingdom, its bend map filled with "bent" wherever the window scrolled.
