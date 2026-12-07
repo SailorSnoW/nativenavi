@@ -434,6 +434,7 @@ static void swrite_note(NvProg *pr) {
     if (!pr || !prog_swrites(pr)) return;
     g_pass_swrite = 1; g_vbuf_write_epoch++;
     if (g_pass_sw_unk) return;
+    int tracked = 0;
     for (int st = 0; st < 6 && !g_pass_sw_unk; st++) {
         __unsafe_unretained NvShader *sh = pr->sh[st];
         if (!sh) continue;
@@ -442,6 +443,7 @@ static void swrite_note(NvProg *pr) {
             if (!b->rw) continue;
             if (b->kind == NVN_RB_SBUFP) {
                 if (b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
+                tracked = 1;
                 if (b->reg >= 16) { g_pass_sw_unk = 1; break; }
                 const p_bind_buf *u = &S.ssbo[st][b->reg];
                 if (!u->addr) continue;
@@ -458,6 +460,7 @@ static void swrite_note(NvProg *pr) {
             }
         }
     }
+    if (!tracked && !g_pass_sw_unk) g_pass_sw_unk = 1;
 }
 static int pass_sw_hits(uint64_t addr, uint64_t sz) {
     if (!addr) return 0;

@@ -741,9 +741,15 @@ static int mdx_hits_pass_sw(void) {
     }
     return 0;
 }
-static void pass_ind_check(uint64_t ind, uint64_t isz, uint64_t cnt) {
+static int pass_sw_hits_tail(uint64_t addr) {
+    if (!addr) return 0;
+    uint64_t plo = 0, phi = 0;
+    uint64_t span = mtl_pool_span(addr, &plo, &phi) && phi > addr ? phi - addr : 0;
+    return pass_sw_hits(addr, span);
+}
+static void pass_ind_check(uint64_t ind, uint64_t isz, uint64_t cnt, uint64_t ibuf) {
     if (!g_enc || !g_pass_ind_bar) return;
-    if (pass_sw_hits(ind, isz) || pass_sw_hits(cnt, 4)) {
+    if (pass_sw_hits(ind, isz) || pass_sw_hits(cnt, 4) || (ibuf && pass_sw_hits_tail(ibuf))) {
         rp_end();
         g_mdx_epoch++; g_ixc_n = 0; g_ixc_wr = ~0ull; g_wide_n = 0; g_wide_wr = ~0ull; g_mdi_epoch = ~0ull; g_mdi_wr = ~0ull;
     }

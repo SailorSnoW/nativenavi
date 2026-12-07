@@ -559,7 +559,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di) {
     if (g_enc && g_fsp_pass) rp_end();
     if (g_enc && !g_mtk_raster) pass_split_try();
     if (g_enc && g_pass_ind_bar && (ia || (dw && dw->mdi_cnt) || (di && di->mdi_cnt)))
-        pass_ind_check(ia, di ? 20 : 16, dw ? dw->mdi_cnt : di->mdi_cnt);
+        pass_ind_check(ia, di ? 20 : 16, dw ? dw->mdi_cnt : di->mdi_cnt, di ? di->ibuf : 0);
     int mdx_on = (dw && dw->mdi_cnt) || (di && di->mdi_cnt) ? mdx_wanted(dw, di) : 0;
     if (!mdx_on && ((di && di->mdi_cnt && !mdi_live(di->mdi_cnt, di->mdi_i)) || (dw && dw->mdi_cnt && !mdi_live(dw->mdi_cnt, dw->mdi_i)))) return;
     if (mdx_on && mdx_next(dw, di)) return;

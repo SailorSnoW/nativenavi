@@ -336,6 +336,7 @@ static void clear_color_tri(const p_clear_color *c) {
     uint32_t v[4];
     for (int i = 0; i < 4; i++) v[i] = clr_word(c->rgba[i], kind);
     clr_tri(en, ps, ds, sc, v, 0, 0, g_pass.tw, g_pass.th); clr_note(at, 0, 0);
+    if (R.rt.color[at]) fb_snap_invalidate(R.rt.color[at]->serial);
     if (!g_clr_tri[0]++) MLOG("mid-pass / partial-mask / partial-scissor color clear: drawn as a full-pass triangle (first case pass %llu slot %d mask %#x scissor %lu,%lu %lux%lu)", g_stat_pass, at, mask,
                               (unsigned long)sc.x, (unsigned long)sc.y, (unsigned long)sc.width, (unsigned long)sc.height);
     PD("c %llu color clear drawn as a triangle slot%d ser=%llu mask=%#x scissor=%lu,%lu,%lu,%lu color=%g,%g,%g,%g", g_stat_pass, at, (unsigned long long)R.rt.color[at]->serial, mask,
@@ -521,6 +522,7 @@ void mtl_exec(const uint8_t *p) {
                         (unsigned long long)R.rt.color[c->index]->serial, R.rt.color[c->index]->d.width, R.rt.color[c->index]->d.height, g_enc != nil, c->mask, R.sc.x, R.sc.y, R.sc.w, R.sc.h, c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3]);
                     clear_color_tri(c); break;
                 }
+                fb_snap_invalidate(R.rt.color[c->index]->serial);
                 R.clear_c[c->index] = 1; R.cc[c->index] = MTLClearColorMake(c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3]);
                 PD("c %llu color clear recorded slot%d ser=%llu mask=%#x scissor=%d:%d,%d,%d,%d", g_stat_pass, c->index, (unsigned long long)R.rt.color[c->index]->serial, c->mask, R.has_sc, R.sc.x, R.sc.y, R.sc.w, R.sc.h);
                 break;
@@ -551,7 +553,7 @@ void mtl_exec(const uint8_t *p) {
                 if (g_enc && g_pass_ind_bar) {
                     const p_multi_draw *m = a;
                     uint64_t isz = m->max > 0 && m->stride >= 0 ? (uint64_t)(m->max - 1) * (uint64_t)m->stride + (m->itype >= 0 ? 20u : 16u) : 0;
-                    pass_ind_check(m->ind, isz, m->cnt);
+                    pass_ind_check(m->ind, isz, m->cnt, m->itype >= 0 ? m->ibuf : 0);
                 }
                 g_mdx_epoch++; g_mdx_stop = NULL;
                 if (!g_rc_skip) draw_multi(a);

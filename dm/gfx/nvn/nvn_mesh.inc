@@ -196,7 +196,7 @@ static void mesh_tasks_draw(const p_draw *dw) {
     }
     uint64_t ind = 0, ind_rec = 0;
     if (dw->ind) {
-        pass_ind_check(dw->ind, 8, 0);
+        pass_ind_check(dw->ind, 8, 0, 0);
         void *mb;
         uint64_t mo;
         if (!mdx_find(dw->ind, dw->ind, &ind)) { mdx_run(dw, NULL); if (!mdx_find(dw->ind, dw->ind, &ind)) ind = 0; }
