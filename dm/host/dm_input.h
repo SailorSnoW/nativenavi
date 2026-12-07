@@ -1,6 +1,7 @@
 // Front end (keyboard and controllers) -> nn::hid input state.
 #pragma once
 #include <math.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 // nn::hid::NpadButton bit order (DM_KEYS key names follow it)
@@ -12,6 +13,32 @@ enum {
     DM_BTN_LSL = 1u << 24, DM_BTN_LSR = 1u << 25, DM_BTN_RSL = 1u << 26, DM_BTN_RSR = 1u << 27,
 };
 #define DM_BTN_SHAKE (1ull << 63)   // not an NpadButton: shakes the six-axis sensor while set
+// Face buttons by position (the default): right A, bottom B, top X, left Y, as on a Switch controller, so the game's prompts point at the right place but an Xbox pad's letters
+// differ. DM_PAD_LETTERS=1 (the Buttons by letter setting): a pad with an Xbox pad's letters (A bottom, B right, X left, Y top) presses the Switch button of the letter it shows.
+// Nintendo's pads have the Switch's letters at the Switch's places and do not change. Cached atomically (0 uncached, 1 off, 2 on; dm_pad_letters_reset clears it for tests).
+// dm_face_by_letter turns the buttons of the positions into those of the letters (A and B, X and Y trade places); the non-Nintendo pad readers call it:
+// GameController (pad_apple.h), raw HID (pad_hid.h), USB Xbox One GIP (pad_gip.h), and USB Xbox 360 XUSB (pad_xusb.h).
+static inline _Atomic int *dm_pad_letters_cache_(void) {
+    static _Atomic int cached;
+    return &cached;
+}
+static inline int dm_pad_letters(void) {
+    _Atomic int *cached = dm_pad_letters_cache_();
+    int raw = atomic_load_explicit(cached, memory_order_relaxed);
+    if (!raw) {
+        const char *e = getenv("DM_PAD_LETTERS");
+        raw = (e && atoi(e) > 0) ? 2 : 1;
+        atomic_store_explicit(cached, raw, memory_order_relaxed);
+    }
+    return raw == 2;
+}
+static inline void dm_pad_letters_reset(void) {
+    atomic_store_explicit(dm_pad_letters_cache_(), 0, memory_order_relaxed);
+}
+static inline uint64_t dm_face_by_letter(uint64_t m) {
+    return (m & ~(uint64_t)(DM_BTN_A | DM_BTN_B | DM_BTN_X | DM_BTN_Y)) |
+           ((m & (DM_BTN_A | DM_BTN_X)) << 1) | ((m & (DM_BTN_B | DM_BTN_Y)) >> 1);
+}
 #define DM_STICK_MAX 32767
 // A round dead zone of `dead` (a share of the full deflection) around the stick's centre, the rest rescaled to start at 0,
 // each axis clamped after, so square gates reach their corners

@@ -77,6 +77,7 @@ static int pad_gip_decode(pad_gip *g, const uint8_t *r, size_t n, uint8_t ack[GI
     };
     uint64_t m = 0;
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (r[map[i].byte] >> map[i].bit & 1) m |= map[i].to;
+    if (dm_pad_letters()) m = dm_face_by_letter(m);   // Xbox letters: A bottom, B right, X left, Y top
     if (((r[6] | r[7] << 8) & 0x3ff) > 255) m |= DM_BTN_ZL;   // triggers 0..1023, actuate above 25% (as front_mac.m, PR #2504)
     if (((r[8] | r[9] << 8) & 0x3ff) > 255) m |= DM_BTN_ZR;
     int32_t s[4];

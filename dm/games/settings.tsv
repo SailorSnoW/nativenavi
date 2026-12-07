@@ -29,6 +29,7 @@ DM_UPSCALER_SHARPNESS	range	0.0:1.0:0.05	DM_GAME_UPSCALER_SHARPNESS	DM_GAME_UPSC
 DM_HDR	choice	0=Off,2=Game's HDR	0	vi-hdr	Graphics	HDR	Shows the game's own HDR picture on an HDR (EDR) screen. A brighter screen uses more power.	group=Picture
 DM_SW2	toggle	-	0	always	Controls	Switch 2 controllers	Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it. macOS asks once for Bluetooth access.	group=Controllers
 DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	Press a button to join		group=Controllers
+DM_PAD_LETTERS	toggle	-	0	always	Controls	Buttons by letter		group=Controllers
 DM_PAD_DEADZONE	range	0:0.5:0.01	0	always	Controls	Stick dead zone	Inside the ring a stick reads as centred; past it the input grows from zero, with no jump at the edge. 0 % (default): the controller's own dead zone. The sticks below show when the game receives input.	level=basic; test=sticks; group=Controllers
 DM_RUMBLE	toggle	-	1	always	Controls	Game rumble		level=basic; group=Rumble
 DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	Rumble strength		needs=DM_RUMBLE=1; group=Rumble

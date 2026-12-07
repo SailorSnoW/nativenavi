@@ -314,6 +314,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_pad_xusb` (pure decoder, filters and deduplication) and `t_pad_gip_mac` (synthetic `IOUSBHost` attach, claim skip, wireless receiver skip, detach races and slot ownership).
 - **Found on:** upstream (upstream nxnative `ef0b5be3`, [PR #2436](https://github.com/seedds/nxnative/pull/2436)): Mario Kart 8 Deluxe 4.0.1 on macOS 27.2 (Apple M5), with a PDP Xbox 360 pad (`0e6f:0301`) beside a Turtle Beach REACT-R (`10f5:7024`); upstream's hardware retest on this shared `IOUSBHost` path is pending. Not on a pad here.
 
+### Face buttons by position, not by an Xbox pad's letters
+
+- **Symptom:** with a controller lettered as an Xbox pad (an Xbox pad, a wired USB Xbox One / Xbox 360 pad, Steam's virtual pad), A and B act swapped, and X and Y: the button marked X does what the game shows for Y. In The Legend of Zelda: Ocarina of Time, X swung the sword instead of jumping and Y jumped.
+- **Cause:** by design. The host maps face buttons by position, as on a Switch controller (right A, bottom B, top X, left Y), on every pad but Nintendo's, whose letters are the Switch's (`dm_pad_face` in `pad_apple.h`, PR #650; the raw HID maps in `pad_hid.h`; `pad_gip.h`; `pad_xusb.h`). The game's prompts then point at the right place, not the right letter.
+- **Fix:** a setting, **Buttons by letter** (`DM_PAD_LETTERS=1`, off by default): pads with an Xbox pad's letters press the Switch button of the letter they show (`dm_pad_letters` cached atomically and `dm_face_by_letter`, `dm_input.h`). GameController pads other than Nintendo's go by the names GameController gives their buttons (`pad_apple.h`), raw HID pads in the default and Xbox 360 maps by usage (1 A, 2 B; `DM_HID_MAP`'s entries still replace them, `pad_hid.h`), and wired USB Xbox One / Xbox 360 pads by their Xbox letters (`pad_gip.h`, `pad_xusb.h`). Nintendo's report `0x3F`, the Switch wired layout (`PAD_HID_SWITCH_WIRED`) and Nintendo's controllers do not change. Turned on together with the swap in the Mac's Game Controllers settings, the two undo each other.
+- **Check:** `t_pad_apple`, `t_pad_hid`, `t_pad_gip`, and `t_pad_xusb` (`dm/host/tests`).
+- **Open:** physical Xbox, DualSense, and wired USB GIP/XUSB controllers were not run on this Mac with `DM_PAD_LETTERS=1`; the decoders are verified by unit tests.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (v131072), reported upstream in nxnative ([PR #3387](https://github.com/seedds/nxnative/pull/3387)).
+
 ### Joy-Cons as dual or single npads
 
 - **Symptom:** a pair of Joy-Cons is one Pro-style controller: the game cannot see a dual controller with two sensors, one Joy-Con cannot be a sideways player with its rail buttons; a game that wants two players from one pair (its controller screen) gets one.

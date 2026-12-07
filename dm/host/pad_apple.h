@@ -1,5 +1,5 @@
 // Face buttons and player lights. GameController names most pads' face buttons by position (Xbox), a Nintendo pad's by label: Nintendo pads
-// map name for name, others by position (right A, bottom B, top X, left Y). Open: a single Joy-Con held sideways is untested.
+// map name for name, others by position (right A, bottom B, top X, left Y), or name for name too with DM_PAD_LETTERS (dm_input.h). Open: a single Joy-Con held sideways is untested.
 #pragma once
 #import <GameController/GameController.h>
 #include <stdint.h>
@@ -11,7 +11,8 @@ static inline int dm_pad_labelled(GCController *c) {
 }
 static inline uint64_t dm_pad_face(GCExtendedGamepad *g) {
     GCControllerButtonInput *a = g.buttonA, *b = g.buttonB, *x = g.buttonX, *y = g.buttonY;
-    if (!dm_pad_labelled(g.controller)) {   // by position
+    // by position: right A, bottom B, top X, left Y; with DM_PAD_LETTERS, by the letters GameController names them by, as an Xbox pad's (dm_input.h)
+    if (!dm_pad_labelled(g.controller) && !dm_pad_letters()) {
         GCControllerButtonInput *t = a; a = b; b = t;
         t = x; x = y; y = t;
     }

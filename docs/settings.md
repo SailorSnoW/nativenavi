@@ -4,7 +4,7 @@ The Mac app shows the game's settings in a [window](#the-mac-settings-window) be
 
 - [Tested defaults](#tested-defaults)
 - [Graphics](#graphics): [Display mode](#display-mode), [Console mode](#console-mode), [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Render scale](#render-scale), [Dynamic resolution](#dynamic-resolution), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr)
-- [Controls](#controls): [Switch 2 controllers](#switch-2-controllers), [Press a button to join](#press-a-button-to-join), [Stick dead zone](#stick-dead-zone), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Microphone](#microphone), [Microphone gain](#microphone-gain)
+- [Controls](#controls): [Switch 2 controllers](#switch-2-controllers), [Press a button to join](#press-a-button-to-join), [Buttons by letter](#buttons-by-letter), [Stick dead zone](#stick-dead-zone), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Speedrun](#speedrun): [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay), [Practice tools](#practice-tools), [Practice save](#practice-save)
 - [General](#general): [Game language](#game-language), [Discord status](#discord-status), [Reset to tested defaults](#reset-to-tested-defaults)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud)
@@ -109,6 +109,10 @@ For a screen that shows HDR (Apple calls it EDR: a MacBook Pro's XDR screen, an 
 ### Press a button to join
 
 Off by default: each controller is a player as soon as it connects, in the order the system lists them. On: a controller becomes a player only when you press one of its buttons, as the lowest player free, so the players choose their order and how many play. That press also reaches the game. When a game asks for more players than have joined, a prompt over the game waits for the others to press a button; B closes it.
+
+### Buttons by letter
+
+Off by default: the face buttons work by position, as on a Switch controller, where A is the right-hand button, B the bottom one, X the top one and Y the left one, so on an Xbox controller the right-hand B presses the game's A. On: a controller lettered as an Xbox controller is (A bottom, B right, X left, Y top) presses the game's button of the letter it shows, so the game's prompts match the letters: an Xbox or PlayStation controller (cross as A, circle as B, square as X, triangle as Y), a controller read as raw HID or wired USB Xbox One / Xbox 360 on the Mac, and Steam's virtual controller. Nintendo's controllers already have the Switch's letters in the Switch's places and do not change. Do not also swap A and B or X and Y in the Mac's Game Controllers settings: the two swaps undo each other.
 
 ### Stick dead zone
 
@@ -299,6 +303,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Rumble strength | `DM_RUMBLE_GAIN` | `0` to `16` |
 | Rumble cutoff | `DM_RUMBLE_MIN` | `0` to `0.9` |
 | Press a button to join | `DM_PAD_PRESS_TO_JOIN` | `1`, `0` |
+| Buttons by letter | `DM_PAD_LETTERS` | `1`, `0` |
 | Switch 2 controllers | `DM_SW2` | `1`, `0` |
 | Stick dead zone | `DM_PAD_DEADZONE` | `0` to `0.5` |
 | Microphone | `DM_MIC` | `1`, `0` |
