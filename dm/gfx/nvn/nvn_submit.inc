@@ -442,6 +442,14 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {
     double tick_ns = 1e9 / (double)[g_dev queryTimestampFrequency], tot[2] = {0}, span = 0;
     uint64_t t0 = 0, t1 = 0, ld = 0, st = 0;
     int np = 0;
+    // DM_NVN_GPUPROF_MIN=<ms> (with every:<n>): report only frames whose encoders took at least that long in all, and one frame in 600 below it for comparison
+    static double min_ms = -1; static uint64_t quiet;
+    if (min_ms < 0) { const char *e = getenv("DM_NVN_GPUPROF_MIN"); min_ms = e ? atof(e) : 0; if (min_ms > 0) MLOG("DM_NVN_GPUPROF_MIN: frames under %.1f ms of encoder time are not reported (one in 600 is)", min_ms); }
+    if (min_ms > 0) {
+        double sum = 0;
+        for (int i = 0; i < n; i++) { uint64_t a = t[4 * i], b = t[4 * i + 1]; if (a && b && b >= a) sum += (b - a) * tick_ns / 1e6; }
+        if (sum < min_ms && quiet++ % 600) { free(lab); atomic_store(&g_gp_busy, 0); return; }
+    }
     for (int i = 0; i < n; i++) {
         uint64_t a = t[4 * i], b = t[4 * i + 1], ve = t[4 * i + 2], fb = t[4 * i + 3];
         if (!a || !b || b < a) continue;
