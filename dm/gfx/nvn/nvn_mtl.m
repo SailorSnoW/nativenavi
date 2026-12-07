@@ -212,6 +212,7 @@ typedef struct { CFTypeRef o; int add; } res_op;
 static res_op *g_res_q;   // under g_res_mu
 static size_t g_res_qn, g_res_qcap;
 static pthread_mutex_t g_res_commit_mu = PTHREAD_MUTEX_INITIALIZER;   // taken before g_res_mu, never inside it
+static _Atomic uint64_t g_res_alloc_bytes;   // last committed g_res.allocatedSize (safe to read outside g_res_commit_mu)
 // Residency by command buffer, no set on a queue: a workaround, cause open (docs/reference/frame-rate.md#the-driver-wires-memory-tens-of-thousands-of-times-a-second-with-residency-sets-on-the-queues).
 // Metal 4 command buffers name the sets in cb_end (a begin drops them), classic ones in cl_cb. Each naming holds g_res_commit_mu, apart from a set's commit
 static _Atomic uint64_t g_res_names, g_res_name_ns, g_res_name_max;
@@ -706,7 +707,7 @@ static sys_mem_t sys_mem(void) {
     return m;
 }
 // Memory pressure: each event asks for a trim at the next submission's start (mem_trim), no GPU wait there. The Mac trims at critical only, since it can swap
-static _Atomic int g_mp_want;   // 1 warn, 2 critical; taken by mem_trim
+static _Atomic int g_mp_want, g_mp_cur;   // 1 warn, 2 critical; want taken by mem_trim, cur tracks current OS level
 static _Atomic uint64_t g_mp_n[3], g_mp_trims, g_mp_freed;
 static _Atomic uint64_t g_sweep_n, g_sweep_bytes;
 static int mp_act_level(void) {
@@ -725,11 +726,12 @@ static void mem_pressure_said(char *b, size_t n) {
              (unsigned long long)atomic_load(&g_sweep_n), (unsigned long long)(atomic_load(&g_sweep_bytes) >> 20));
 }
 static void mem_pressure_event(int lv) {   // 0 normal, 1 warn, 2 critical
+    atomic_store_explicit(&g_mp_cur, lv, memory_order_relaxed);
     atomic_fetch_add(&g_mp_n[lv], 1);
     sys_mem_t m = sys_mem();
     int act = lv && mp_act_level() && lv >= mp_act_level();
     MLOG("[mem] memory pressure %s: system free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB; residency set %llu MB; %s", lv == 2 ? "critical" : lv ? "warn" : "back to normal",
-         (unsigned long long)m.free, (unsigned long long)m.wired, (unsigned long long)m.compressed, (unsigned long long)m.file, (unsigned long long)(g_res ? g_res.allocatedSize >> 20 : 0),
+         (unsigned long long)m.free, (unsigned long long)m.wired, (unsigned long long)m.compressed, (unsigned long long)m.file, (unsigned long long)(atomic_load_explicit(&g_res_alloc_bytes, memory_order_relaxed) >> 20),
          act ? "trimming at the next submission" : lv ? "no trim at this level here" : "");
     if (act) {
         int cur = atomic_load(&g_mp_want);
@@ -817,6 +819,7 @@ static void res_commit(void) { @autoreleasepool {
             else [g_res removeAllocation:(__bridge id<MTLAllocation>)q[i].o];
         }
         [g_res commit];
+        atomic_store_explicit(&g_res_alloc_bytes, (uint64_t)g_res.allocatedSize, memory_order_relaxed);
         uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
         pthread_mutex_lock(&g_res_mu);
         g_rs_commits++;

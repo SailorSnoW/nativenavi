@@ -700,9 +700,8 @@ static void seen_stamp_used(uint32_t now, int clear) {
         }
     }
 }
-// Idle uploaded textures' Metal copies go after PKG_IDLE_DS (docs/reference/memory.md#idle-uploaded-textures-re-upload-spares-and-memory-pressure-trims); everything naming
+// Idle uploaded textures' Metal copies go after PKG_IDLE_DS (PKG_IDLE_CRIT_DS on critical pressure; docs/reference/memory.md#idle-uploaded-textures-re-upload-spares-and-memory-pressure-trims); everything naming
 // a copy lets go together. Submit thread.
-enum { PKG_IDLE_DS = 300, PKG_SWEEP_DS = 100 };   // deciseconds
 // DM_NVN_POOL_MARK_OFF=0 (measurement): always keep dm_pool_mark active; ab alternates it with DM_AB.
 // Adaptive (default 1): compile dm_pool_mark and its device atomic out once seen-bit discovery settles,
 // keeping marking on while stand-ins are queued (g_stand_todo_n), for 8 frames after any new seen bit or new stand-in,
@@ -727,7 +726,7 @@ static int pool_mark_off_now(void) {
     return 1;
 }
 static _Atomic uint64_t g_evict_n, g_evict_bytes;
-static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
+static uint64_t pkg_evict_idle(uint32_t idle_ds, unsigned *n_out) { @autoreleasepool {
     unsigned n = 0; uint64_t bytes = 0; uint32_t now = g_tu_now;
     if (n_out) *n_out = 0;
     NSMutableArray<NvPkg *> *pkgs = [NSMutableArray array];
@@ -759,7 +758,7 @@ static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
     for (NvPkg *pk in pkgs) {
         uintptr_t k = (uintptr_t)(__bridge void *)pk, u = (uintptr_t)nvn_hm_get(&last, &k);
         uint32_t last_use = u ? (uint32_t)(u - 1) : 0;
-        if (!u || now < last_use || now - last_use < PKG_IDLE_DS) { g_evict_why[1]++; continue; }
+        if (!u || now < last_use || now - last_use < idle_ds) { g_evict_why[1]++; continue; }
         if (pk->sparse || pk->ps || pk->view || !pk->tex || pk->tex.heap || !pk->mem || !pk->size) { g_evict_why[2]++; continue; }
         if (pk->stored || gws_owned(pk->mem, pk->mem + pk->size)) { g_evict_why[3]++; continue; }
         [victims addObject:pk];
@@ -807,17 +806,24 @@ static uint64_t pkg_evict_idle(unsigned *n_out) { @autoreleasepool {
 // under 6 GB of working set (8 GB Macs) sweep without waiting for memory pressure
 static int small_working_set(uint64_t working_set) { return working_set && working_set < (6ull << 30); }
 static int g_sweep_on = -1;
-static uint32_t g_sweep_last;
 static void pkg_sweep(void) {
     if (g_sweep_on < 0) {
         const char *e = getenv("DM_NVN_TEX_EVICT_IDLE"); g_sweep_on = e && *e ? atoi(e) > 0 : small_working_set(g_dev ? g_dev.recommendedMaxWorkingSetSize : 0);
         if (g_sweep_on) MLOG("uploaded textures nothing used for %d s are freed every %d s, not only at memory pressure (%s)", PKG_IDLE_DS / 10, PKG_SWEEP_DS / 10, e && *e ? "DM_NVN_TEX_EVICT_IDLE" : "Metal's working set under 6 GB");
     }
-    if (!g_sweep_on || (g_sweep_last && g_tu_now >= g_sweep_last && g_tu_now - g_sweep_last < PKG_SWEEP_DS)) return;
+    int mp_lv = mp_act_level();
+    int mp_cur = atomic_load_explicit(&g_mp_cur, memory_order_relaxed);
+    int under_pressure = mp_lv && mp_cur >= mp_lv;
+    if ((!g_sweep_on && !under_pressure) || (g_sweep_last && g_tu_now >= g_sweep_last && g_tu_now - g_sweep_last < PKG_SWEEP_DS)) return;
     g_sweep_last = g_tu_now;
-    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); unsigned n = 0; uint64_t b = pkg_evict_idle(&n);
+    uint32_t idle_ds = (under_pressure && mp_cur >= 2) ? PKG_IDLE_CRIT_DS : PKG_IDLE_DS;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); unsigned n = 0; uint64_t b = pkg_evict_idle(idle_ds, &n);
     if (!n) return;
-    atomic_fetch_add(&g_sweep_n, n); atomic_fetch_add(&g_sweep_bytes, b);
+    if (!g_sweep_on) {
+        atomic_fetch_add(&g_mp_trims, 1); atomic_fetch_add(&g_mp_freed, b);
+    } else {
+        atomic_fetch_add(&g_sweep_n, n); atomic_fetch_add(&g_sweep_bytes, b);
+    }
     static int nl; if (nl++ < 8) MLOG("[mem] idle uploaded textures freed: %u, %llu MB, %.1f ms (in all %llu, %llu MB)", n, (unsigned long long)(b >> 20), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6,
                                      (unsigned long long)atomic_load(&g_sweep_n), (unsigned long long)(atomic_load(&g_sweep_bytes) >> 20));
 }
