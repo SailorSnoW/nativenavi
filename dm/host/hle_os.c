@@ -123,9 +123,11 @@ static _Atomic unsigned g_gfz_wait;
 // A run of yields that read the clock is a timed wait: the yield back-off sleeps from its start.
 __thread uint64_t dm_clock_reads;
 static void guest_wait_for(unsigned mask) {
+    dm_thread_native_wait(1);
     pthread_mutex_lock(&g_gfz_mu);
     while ((g_gfz_reasons & mask) && !atomic_load(&dm_reset_stop)) pthread_cond_wait(&g_gfz_cv, &g_gfz_mu);   // reset: go on to the gate's end
     pthread_mutex_unlock(&g_gfz_mu);
+    dm_thread_native_wait(0);
 }
 void guest_clock_read_wait(void) {
     dm_clock_reads++;
@@ -134,9 +136,7 @@ void guest_clock_read_wait(void) {
 }
 void guest_pause_wait(void) {
     if (!(atomic_load_explicit(&g_gfz_wait, memory_order_relaxed) & GFZ_MAC_FOCUS) || atomic_load_explicit(&dm_host_work, memory_order_relaxed)) return;
-    dm_thread_native_wait(1);
     guest_wait_for(GFZ_MAC_FOCUS);
-    dm_thread_native_wait(0);
 }
 int guest_clock_frozen_for(int reason) {
     pthread_mutex_lock(&g_gfz_mu);

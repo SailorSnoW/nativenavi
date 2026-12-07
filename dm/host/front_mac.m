@@ -1950,7 +1950,11 @@ void front_run(void (*guest)(void)) {
             dm_focus_set(g_focus_keep || win.isKeyWindow ? 1 : 2);
         }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (v.pauseOnFocusLoss && !win.isKeyWindow && !g_focus_keep) dm_focus_set(win.miniaturized ? 3 : 2);
+            if (v.pauseOnFocusLoss && !win.isKeyWindow && !g_focus_keep) {
+                input_release();
+                dm_haptics_apple_active(0);
+                dm_focus_set(win.miniaturized ? 3 : 2);
+            }
             sync_hold(v.pauseOnFocusLoss, win.isKeyWindow, win.miniaturized);
         });
         display_awake(win.isKeyWindow);   // the window may have become key before these observers
