@@ -392,22 +392,42 @@ static void order_note(NvProg *pr) {
         }
     }
 }
-// Metal has no barrier from the fragment stage back to the vertex stage inside a pass: an in-pass barrier only serves earlier draws that read memory in their vertex stage alone,
-// or a barrier that orders only primitives; otherwise the pass ends first.
-static void order_draw(NvProg *pr, int merged) {   // merged: readable-tile, slice-merged or deferred pass
-    int w = g_enc && g_pass_order ? prog_swrites(pr) : 0;
+// A draw that writes:
+// 1. After an ordering barrier in a pass whose earlier draws did not write (g_pass_order): when those draws read memory only in their vertex stage, or the barrier orders only primitives
+//    (whose fragments NVN leaves unordered too), an in-pass barrier from the vertex stage to the writing stages keeps the pass; otherwise, or in a slice-merged, task/mesh or deferred pass,
+//    the pass ends first (Metal has no barrier from the fragment stage back to the vertex stage inside a pass, and MTLStageVertex does not order task/mesh stages).
+// 2. With no game barrier, after earlier draws of the pass since its last vertex-stage barrier (g_pass_vdraws): on NVIDIA GPUs a draw's vertex work runs after earlier draws' vertex fetch,
+//    whereas inside a Metal render pass vertex stages overlap. An in-pass vertex-to-vertex barrier before a vertex-stage write keeps that order (or ends the pass for task/mesh or slice-merge).
+static void order_draw(NvProg *pr, int merged) {   // merged: slice-merged, task/mesh or deferred pass
+    int w = g_enc ? prog_swrites(pr) : 0;
     if (!w) return;
-    if (!(w & 4) && !((g_pass_order & 2) && g_pass_late_res) && !merged) {
-        [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:(w & 1 ? MTLStageVertex : 0) | (w & 2 ? MTLStageFragment : 0) visibilityOptions:resource_vis()];
-        g_pass_order = 0; g_order_vbar++;
+    if (g_pass_order) {
+        if (!(w & 4) && !((g_pass_order & 2) && g_pass_late_res) && !merged && !(g_pass_vdraws & 2)) {
+            [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:(w & 1 ? MTLStageVertex : 0) | (w & 2 ? MTLStageFragment : 0) visibilityOptions:resource_vis()];
+            g_pass_order = 0; if (w & 1) g_pass_vdraws = 0; g_order_vbar++;
+            static int once;
+            if (!once++) MLOG("a shader write after a game barrier in a draw pass: a barrier from the vertex stage in the pass (first case pass %llu)", g_stat_pass);
+            PD("M %llu a shader write after an ordering barrier; barrier from the vertex stage in the pass", g_stat_pass);
+            return;
+        }
         static int once;
-        if (!once++) MLOG("a shader write after a game barrier in a draw pass: a barrier from the vertex stage in the pass (first case pass %llu)", g_stat_pass);
-        PD("M %llu a shader write after an ordering barrier; barrier from the vertex stage in the pass", g_stat_pass);
+        if (!once++) MLOG("a draw with shader writes after a game barrier in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
+        PD("M %llu a draw with shader writes after an ordering barrier; split here", g_stat_pass);
+        rp_end();
+        return;
+    }
+    if (!(g_pass_vdraws && (w & 1))) return;
+    if (!(w & 4) && !merged && !(g_pass_vdraws & 2)) {
+        [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:MTLStageVertex visibilityOptions:resource_vis()];
+        g_pass_vdraws = 0; g_order_vbar++;
+        static int once;
+        if (!once++) MLOG("a vertex-stage shader write after other draws in a draw pass: a barrier from their vertex stage before it (first case pass %llu)", g_stat_pass);
+        PD("M %llu a vertex-stage write after draws of the pass: barrier from the vertex stage before it", g_stat_pass);
         return;
     }
     static int once;
-    if (!once++) MLOG("a draw with shader writes after a game barrier in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
-    PD("M %llu a draw with shader writes after an ordering barrier; split here", g_stat_pass);
+    if (!once++) MLOG("a vertex-stage shader write after other draws in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
+    PD("M %llu a vertex-stage write after draws of the pass; split here", g_stat_pass);
     rp_end();
 }
 static void swrite_note(NvProg *pr) {

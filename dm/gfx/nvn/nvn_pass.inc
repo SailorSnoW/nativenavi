@@ -628,7 +628,7 @@ static uint8_t udc_unwritten_load_mask(void);
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
     if (g_nlc && !g_lc_landing) lc_take_rt();
-    g_enc_mode = clear_only; g_pass_swrite = g_pass_order = g_pass_late_res = g_pass_sw_n = g_pass_sw_unk = g_pass_ind_bar = 0; g_pass_wr0 = g_vbuf_write_epoch; g_sm_pass = 0; g_fsp_pass = 0;
+    g_enc_mode = clear_only; g_pass_swrite = g_pass_order = g_pass_late_res = g_pass_vdraws = g_pass_sw_n = g_pass_sw_unk = g_pass_ind_bar = 0; g_pass_wr0 = g_vbuf_write_epoch; g_sm_pass = 0; g_fsp_pass = 0;
     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return NULL; }
     if (g_imfit_npend) img_fit_upgrade();   // no pass is open here: the upgrade's copy may run
     rt_view_upgrade_all(clear_only);   // before any slot is attached

@@ -159,6 +159,7 @@ static int g_pass_sw_n, g_pass_sw_unk, g_pass_ind_bar;
 static uint64_t g_vbuf_write_epoch, g_pass_wr0;   // g_pass_wr0: g_vbuf_write_epoch when g_enc opened
 static int g_pass_order;    // ordering barriers after draws none of which wrote (1 primitives, 2 fragments): the next draw that writes is ordered after them first
 static int g_pass_late_res;
+static int g_pass_vdraws;   // draws of the open pass since its last vertex-stage barrier (bit 0 vertex, bit 1 task/mesh; order_draw): a vertex-stage write after them is ordered after their work
 static uint64_t g_order_vbar;
 static void img_fit_upgrade(void);
 static int g_imfit_npend;   // upgraded before the next draw pass opens
