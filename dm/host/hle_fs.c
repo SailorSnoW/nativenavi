@@ -29,7 +29,7 @@ enum { DIRMODE_DIR = 1, DIRMODE_FILE = 2 };
 typedef struct { char name[0x301]; uint8_t pad0[3]; int8_t type; uint8_t pad1[3]; int64_t size; } DirectoryEntry;
 _Static_assert(sizeof(DirectoryEntry) == 0x310, "DirectoryEntry layout");
 
-#define MAX_MOUNT 512   // permanent (Unmount frees nothing), so sized far above a game's names
+#define MAX_MOUNT 512   // sized far above a game's names; released save entries are reused
 // Save transactions: the mount is a clonefile'd <commit>.work; Commit clones it to <commit>.new and swaps it in (RENAME_SWAP), so a kill leaves the old or new save, never a mix.
 // DM_ROMFS may name a RomFS image (dm/tools/romfs_image.py): a handle is then an entry (bit 58, never a valid fd), read with pread from one descriptor.
 #define IMG_HANDLE(mi, k) ((1ull << 58) | ((uint64_t)(mi) << 32) | (uint64_t)(k))
@@ -44,13 +44,16 @@ typedef struct {
     romfs_img *img;                  // non-NULL: dir is a RomFS image file
     int ro;
     int romfs;                       // reads look in the overlay folders first
+    int releasable;                  // save mounts release their names at Unmount
+    int released;                    // after Unmount: matched by no name (mnt_is), reused on remount
     int txn_root;                    // canonical mount of this backing transaction, or -1
     _Atomic int poison;              // per backing, not per process
+    _Atomic uint64_t work_gen;       // bumped on fresh transaction and when the last writable alias unmounts
     _Atomic uint64_t first_write_ns;
 } mount_t;
 static mount_t g_mnt[MAX_MOUNT];   // commit non-empty = transactional save mount
 static int g_nmnt;
-static int mnt_is(const mount_t *m, const char *s, size_t n) { return strlen(m->name) == n && !strncmp(m->name, s, n); }
+static int mnt_is(const mount_t *m, const char *s, size_t n) { return !m->released && strlen(m->name) == n && !strncmp(m->name, s, n); }
 static int mnt_named(const mount_t *m, const char *name) { return mnt_is(m, name, strlen(name)); }
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_path_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -58,6 +61,7 @@ static void path_unlock(pthread_mutex_t **m) { pthread_mutex_unlock(*m); }
 #define PATH_LOCK() pthread_mutex_t *path_guard __attribute__((cleanup(path_unlock))) = &g_path_lock; pthread_mutex_lock(path_guard)
 static uint8_t g_fmode[65536];
 static _Atomic uint16_t g_ftxn[65536];       // fd → 1-based canonical transaction, or 0
+static _Atomic uint64_t g_fgen[65536];       // fd → g_mnt[txn].work_gen when opened
 static _Atomic int g_save_writes;
 static pthread_once_t g_save_test_once = PTHREAD_ONCE_INIT;
 static int g_save_kill_n, g_save_fail_n, g_save_fail_e;
@@ -83,7 +87,7 @@ static void save_poison_txn(int txn, int e) {
     atomic_compare_exchange_strong(&g_mnt[txn].poison, &z, e ? e : EIO);
 }
 static void __attribute__((unused)) save_poison(int e) {   // test helper (t_fs)
-    for (int i = 0; i < g_nmnt; i++) if (g_mnt[i].txn_root == i) { save_poison_txn(i, e); return; }
+    for (int i = 0; i < g_nmnt; i++) if (!g_mnt[i].released && g_mnt[i].txn_root == i) { save_poison_txn(i, e); return; }
 }
 // Weak: a front end may define its own. Game thread.
 __attribute__((weak)) void front_save_failed(int err) { LOG("front_save_failed(errno=%d): no front end attached (default weak implementation)", err); }
@@ -217,31 +221,38 @@ static int img_path(const char *p, int *mi, int64_t *k) {
 static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
     pthread_once(&g_txn_lock_once, txn_locks_init);
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_nmnt; i++)
-        if (mnt_named(&g_mnt[i], name)) {
+    int back = -1, root = -1;
+    for (int i = 0; i < g_nmnt; i++) {
+        const mount_t *m = &g_mnt[i];
+        const char *backing = m->commit[0] ? m->commit : m->dir;
+        if (mnt_named(m, name)) {
             // A second save caller does not own the first caller's mount.
             // Returning success would let either caller unmount the active transaction.
-            const char *backing = g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir;
             Result r = RES_MOUNT_NAME_EXISTS;
-            if (!txn) r = !strcmp(backing, dir) && g_mnt[i].ro == ro ? RES_OK : RES_PATH_EXISTS;
+            if (!txn) r = !strcmp(backing, dir) && m->ro == ro ? RES_OK : RES_PATH_EXISTS;
             pthread_mutex_unlock(&g_lock); return r;
         }
-    if (g_nmnt >= MAX_MOUNT) die("mount table full");
-    strlcpy(g_mnt[g_nmnt].name, name, sizeof g_mnt[0].name);
-    g_mnt[g_nmnt].ro = ro; g_mnt[g_nmnt].overlay[0] = 0; g_mnt[g_nmnt].commit[0] = 0;
-    g_mnt[g_nmnt].txn_root = -1;
-    atomic_store(&g_mnt[g_nmnt].poison, 0);
-    atomic_store(&g_mnt[g_nmnt].first_write_ns, 0);
-    g_mnt[g_nmnt].romfs = !strcmp(name, "rom");
-    const char *overlay = g_mnt[g_nmnt].romfs ? overlay_now() : NULL;
-    if (overlay) strlcpy(g_mnt[g_nmnt].overlay, overlay, sizeof g_mnt[0].overlay);
+        if (!txn || strcmp(backing, dir)) continue;
+        if (!m->released && m->txn_root >= 0) root = m->txn_root;
+        if (!m->releasable || !m->released) continue;
+        if (m->txn_root >= 0 && (back < 0 || i == m->txn_root)) back = i;
+        else if (back < 0 && m->ro) back = i;
+    }
+    if (back < 0 && g_nmnt >= MAX_MOUNT) die("mount table full");
+    int slot = back >= 0 ? back : g_nmnt++;
+    mount_t *m = &g_mnt[slot];
+    strlcpy(m->name, name, sizeof m->name);
+    m->ro = ro; m->releasable = txn != 0; m->released = 0; m->overlay[0] = 0;
+    m->romfs = !strcmp(name, "rom");
+    const char *overlay = m->romfs ? overlay_now() : NULL;
+    if (overlay) strlcpy(m->overlay, overlay, sizeof m->overlay);
     // The transaction cannot be set up (full disk): mount the committed directory read-only instead of exiting; writes fail and the front end is told.
-    int txn_err = 0, k = 0;
-    while (txn && k < g_nmnt && strcmp(g_mnt[k].commit, dir)) k++;
-    if (txn && k < g_nmnt) {   // a second name for a mounted save shares its transaction (a new clone would drop pending writes)
-        strlcpy(g_mnt[g_nmnt].commit, g_mnt[k].commit, sizeof g_mnt[0].commit); strlcpy(g_mnt[g_nmnt].dir, g_mnt[k].dir, sizeof g_mnt[0].dir);
-        g_mnt[g_nmnt].txn_root = g_mnt[k].txn_root;
+    int txn_err = 0;
+    if (root >= 0) {   // a second writable name shares the live transaction, including its pending writes
+        if (slot != root) { strlcpy(m->commit, g_mnt[root].commit, sizeof m->commit); strlcpy(m->dir, g_mnt[root].dir, sizeof m->dir); }
+        m->txn_root = root;
     } else if (txn) {
+        m->commit[0] = 0; m->txn_root = -1;
         char work[1100], neu[1100];
         snprintf(work, sizeof work, "%s.work", dir);
         snprintf(neu, sizeof neu, "%s.new", dir);
@@ -251,31 +262,63 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
         else if (!access(neu, F_OK) && rm_tree(neu)) why = "cannot clear the .new left over from last time";
         else if (dm_fs_test_fail("mountclone") || clonefile(dir, work, 0))   // ENOTSUP: HFS+ and exFAT can neither clone nor RENAME_SWAP
             why = errno == ENOTSUP ? "the save folder's filesystem cannot clone directories (save transactions need APFS: set DM_SAVE to a folder on an APFS volume)" : "cloning the work directory failed";
-        if (why) { txn_err = errno ? errno : EIO; g_mnt[g_nmnt].ro = 1; strlcpy(g_mnt[g_nmnt].dir, dir, sizeof g_mnt[0].dir);
+        if (why) { txn_err = errno ? errno : EIO; m->ro = 1; strlcpy(m->dir, dir, sizeof m->dir);
             LOG("[RED] save transaction: %s (%s, errno=%d) -- mounting the committed directory %s read-only instead: saves cannot be written this session, the committed version is unchanged", why, work, txn_err, dir); }
         else {
-            strlcpy(g_mnt[g_nmnt].commit, dir, sizeof g_mnt[0].commit);
-            g_mnt[g_nmnt].txn_root = g_nmnt;
-            atomic_store(&g_mnt[g_nmnt].poison, 0);
-            atomic_store(&g_mnt[g_nmnt].first_write_ns, 0);
-            strlcpy(g_mnt[g_nmnt].dir, work, sizeof g_mnt[0].dir); }
-    } else strlcpy(g_mnt[g_nmnt].dir, dir, sizeof g_mnt[0].dir);
-    g_mnt[g_nmnt].img = NULL;
+            strlcpy(m->commit, dir, sizeof m->commit);
+            m->txn_root = slot;
+            atomic_store(&m->poison, 0);
+            atomic_fetch_add(&m->work_gen, 1);
+            atomic_store(&m->first_write_ns, 0);
+            strlcpy(m->dir, work, sizeof m->dir); }
+    } else { m->commit[0] = 0; m->txn_root = -1; strlcpy(m->dir, dir, sizeof m->dir); }
+    m->img = NULL;
     struct stat ist;
     if (ro && !txn) {
         // a stale path (an old command naming a replaced RomFS folder): stop here, not at the game's first read
         if (stat(dir, &ist) || !(S_ISDIR(ist.st_mode) || S_ISREG(ist.st_mode)))
             die("the game files %s (%s:) are missing: neither a folder nor a RomFS image (the rom mount is DM_ROMFS, or $DM_ROOT/romfs when DM_ROMFS is unset)", dir, name);
-        if (S_ISREG(ist.st_mode) && !(g_mnt[g_nmnt].img = img_open(dir))) die("the game files %s are not a complete RomFS image", dir);
+        if (S_ISREG(ist.st_mode) && !(m->img = img_open(dir))) die("the game files %s are not a complete RomFS image", dir);
     }
-    g_nmnt++;
+    char mdir[sizeof m->dir]; int has_overlay = m->overlay[0] != 0;
+    strlcpy(mdir, m->dir, sizeof mdir);
     pthread_mutex_unlock(&g_lock);
     if (txn_err) front_save_failed(txn_err);
     if (!ro && !txn) mkdir(dir, 0755);
-    LOG("fs mount %s: → %s%s%s", name, txn ? g_mnt[g_nmnt - 1].dir : dir, ro || txn_err ? " (read-only)" : txn ? " (transactional save: work directory, swapped in atomically on Commit)" : "", g_mnt[g_nmnt - 1].overlay[0] ? " (overlay first)" : "");
+    LOG("fs mount %s: → %s%s%s", name, mdir, ro || txn_err ? " (read-only)" : txn ? " (transactional save: work directory, swapped in atomically on Commit)" : "", has_overlay ? " (overlay first)" : "");
     return RES_OK;
 }
 static Result mount(const char *name, const char *dir, int ro) { return mount_ex(name, dir, ro, 0); }
+static int host_unmount(const char *name) {
+    char released_dir[sizeof g_mnt[0].dir] = "";
+    int found = 0;
+    {
+        PATH_LOCK(); pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < g_nmnt; i++)
+            if (mnt_named(&g_mnt[i], name)) {
+                found = 1;
+                if (g_mnt[i].releasable) {
+                    g_mnt[i].released = 1;
+                    strlcpy(released_dir, g_mnt[i].dir, sizeof released_dir);
+                    int txn = g_mnt[i].txn_root;
+                    if (txn >= 0) {
+                        int j = 0;
+                        while (j < g_nmnt && (g_mnt[j].released || g_mnt[j].txn_root != txn)) j++;
+                        if (j == g_nmnt) {
+                            // The next writable mount clones the committed save; invalidate handles from the ended transaction.
+                            pthread_rwlock_wrlock(&g_txn_lock[txn]);
+                            atomic_fetch_add(&g_mnt[txn].work_gen, 1);
+                            pthread_rwlock_unlock(&g_txn_lock[txn]);
+                        }
+                    }
+                }
+                break;
+            }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (released_dir[0]) LOG("fs unmount %s: released (%s)", name, released_dir);
+    return found;
+}
 
 // APFS is case-insensitive, Horizon is not: components match by exact guest name; a host collision gets another physical name, the guest name in an xattr (clonefile keeps it).
 #define FS_GUEST_NAME "org.d2rmobile.guest-name"   // existing saves carry this name
@@ -767,7 +810,8 @@ static Result commit_mount_locked(int i, int *notify_error) {
     int perr = atomic_exchange(&g_mnt[txn].poison, 0);
     // Probe (open): Horizon is believed to refuse a commit with a file open for writing; the host commits, and a handle into a recloned tree loses its writes.
     int nopen = 0, nwrite = 0; uint16_t token = (uint16_t)(txn + 1);
-    for (int k = 0; k < 65536; k++) if (atomic_load(&g_ftxn[k]) == token) { nopen++; nwrite += (g_fmode[k] & (MODE_WRITE | MODE_APPEND)) != 0; }
+    uint64_t gen = atomic_load(&g_mnt[txn].work_gen);
+    for (int k = 0; k < 65536; k++) if (atomic_load(&g_ftxn[k]) == token && atomic_load(&g_fgen[k]) == gen) { nopen++; nwrite += (g_fmode[k] & (MODE_WRITE | MODE_APPEND)) != 0; }
     if (nwrite) {
         static int red;
         if (red++ < 8) LOG("[RED] save commit with %d file(s) open for writing in this transaction (%d open in all); Horizon refuses such a commit, the host goes on", nwrite, nopen);
@@ -832,10 +876,10 @@ HLE_FORCE("_ZN2nn2fs6CommitEPKc", "fsp-srv; transactional save: the whole work d
     if (notify_error) front_save_failed(notify_error);
     return r;
 }
-// Host mounts are permanent. An SDK mount (MountRamDisk) is released by the SDK, after IsMounted (its Unmount aborts on unknown names). No host lock across.
-HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; host mounts are permanent, a no-op; a mount in the SDK's own table (RAM disk) is released there", void, h_fs_Unmount, const char *name) {
-    if (!name) return;
-    if (host_mounted(name)) return;
+// Save mounts release their name on Unmount so the guest can remount them. Permanent host mounts (RomFS, temp) stay mounted.
+// An SDK mount (MountRamDisk) is released by the SDK, after IsMounted (its Unmount aborts on unknown names). No host lock across.
+HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; releases save mount names; permanent host mounts are a no-op; SDK mounts (RAM disk) are released in the SDK", void, h_fs_Unmount, const char *name) {
+    if (!name || host_unmount(name)) return;
     int (*sdk_is_mounted)(const char *) = guest_sym("_ZN2nn2fs9IsMountedEPKc");
     void (*sdk_unmount)(const char *) = guest_sym("_ZN2nn2fs7UnmountEPKc");
     if (!sdk_is_mounted || !sdk_unmount || !sdk_is_mounted(name)) return;
@@ -864,8 +908,14 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
     if (S_ISDIR(st.st_mode)) { close(fd); return RES_PATH_NOT_FOUND; }
     if (fd >= (int)sizeof g_fmode) die("fd beyond the table");
     g_fmode[fd] = (uint8_t)mode; *out = FH_OUT(fd);
-    { const char *c = strchr(path, ':'); size_t ln = c ? (size_t)(c - path) : 0; uint16_t token = 0;
-      for (int i = 0; c && i < g_nmnt; i++) if (mnt_is(&g_mnt[i], path, ln) && g_mnt[i].txn_root >= 0) { token = (uint16_t)(g_mnt[i].txn_root + 1); break; }
+    { const char *c = strchr(path, ':'); size_t ln = c ? (size_t)(c - path) : 0; uint16_t token = 0; uint64_t gen = 0;
+      for (int i = 0; c && i < g_nmnt; i++) if (mnt_is(&g_mnt[i], path, ln) && g_mnt[i].txn_root >= 0) {
+          int root = g_mnt[i].txn_root;
+          token = (uint16_t)(root + 1);
+          gen = atomic_load(&g_mnt[root].work_gen);
+          break;
+      }
+      atomic_store(&g_fgen[fd], gen);
       atomic_store(&g_ftxn[fd], token); }
     fslog_open((uint64_t)fd, path);
     if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → fd %d", (now_ns() - g_t0_ns) / 1e9, path, mode, fd);
@@ -930,7 +980,10 @@ HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp
     uint16_t token = atomic_load(&g_ftxn[fd]);
     int txn = token ? token - 1 : -1;
     pthread_rwlock_t *txn_guard __attribute__((cleanup(txn_unlock))) = NULL;
-    if (txn >= 0) { txn_guard = &g_txn_lock[txn]; pthread_rwlock_rdlock(txn_guard); }
+    if (txn >= 0) {
+        txn_guard = &g_txn_lock[txn]; pthread_rwlock_rdlock(txn_guard);
+        if (atomic_load(&g_fgen[fd]) != atomic_load(&g_mnt[txn].work_gen)) return RES_FAIL;
+    }
     (void)opt; size_t put = 0;
     if (txn >= 0) {
         pthread_once(&g_save_test_once, save_test_init);
@@ -976,7 +1029,10 @@ HLE_FORCE("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", "fsp-srv → ftruncate(2)
     uint16_t token = atomic_load(&g_ftxn[fd]);
     int txn = token ? token - 1 : -1;
     pthread_rwlock_t *txn_guard __attribute__((cleanup(txn_unlock))) = NULL;
-    if (txn >= 0) { txn_guard = &g_txn_lock[txn]; pthread_rwlock_rdlock(txn_guard); }
+    if (txn >= 0) {
+        txn_guard = &g_txn_lock[txn]; pthread_rwlock_rdlock(txn_guard);
+        if (atomic_load(&g_fgen[fd]) != atomic_load(&g_mnt[txn].work_gen)) return RES_FAIL;
+    }
     if (!ftruncate((int)h, sz)) return RES_OK;
     if (txn >= 0) save_poison_txn(txn, errno);
     return err_res("ftruncate", "fd");
@@ -993,7 +1049,7 @@ HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void,
     }
     h = FH_IN(h);
     if (!h || IMG_H(h)) return;   // the null handle after a failed open; an image entry holds no descriptor
-    g_fmode[(int)h & 0xffff] = 0; atomic_store(&g_ftxn[(int)h & 0xffff], 0);
+    g_fmode[(int)h & 0xffff] = 0; atomic_store(&g_ftxn[(int)h & 0xffff], 0); atomic_store(&g_fgen[(int)h & 0xffff], 0);
     close((int)h); }
 HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) {
     SDK_HANDLE(h, "_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", int (*)(uint64_t), 0, h);
@@ -1314,6 +1370,7 @@ void dm_fs_reset(void) {
         close(fd);
         g_fmode[fd] = 0;
         atomic_store(&g_ftxn[fd], 0);
+        atomic_store(&g_fgen[fd], 0);
         nf++;
     }
     pthread_mutex_lock(&g_dirs_mu);

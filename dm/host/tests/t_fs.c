@@ -415,12 +415,12 @@ int main(void) {
         CHECK(rm_tree(lnk) == -1 && errno == ENOTDIR && same(vf, "keep"), "rm_tree of a symlink to a directory refuses it (ENOTDIR) and leaves the target alone");
     }
 
-    {   // Unmount follows the mount's owner: the host's table is permanent, the SDK's entry is released in the SDK
+    {   // Unmount releases a host save locally, leaves permanent host mounts (rom) alone, and releases SDK-owned RAM disks in the SDK.
         CHECK(host_mounted("save"), "the host holds save");
         h_fs_Unmount("cache"); CHECK(1, "Unmount with no SDK in the process is a no-op");
         t_guest_sym = sdk_sym; g_sdk_cache_mounted = 1;
         h_fs_Unmount("save");
-        CHECK(!g_sdk_asked && !g_sdk_unmounts && host_mounted("save"), "a host mount stays and the SDK is not asked");
+        CHECK(!g_sdk_asked && !g_sdk_unmounts && !host_mounted("save"), "a host save is unmounted without asking the SDK");
         h_fs_Unmount("nowhere");
         CHECK(g_sdk_asked == 1 && !g_sdk_unmounts, "a name in neither table is a no-op (the SDK's Unmount would abort on it)");
         h_fs_Unmount(NULL);
@@ -432,6 +432,24 @@ int main(void) {
         g_sdk_cache_mounted = 1; g_sdk_no_is_mounted = 1; h_fs_Unmount("cache");
         CHECK(g_sdk_unmounts == 1 && g_sdk_cache_mounted, "an SDK without an IsMounted symbol: no blind Unmount");
         t_guest_sym = NULL;
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK, "the host can mount the save again under the released name");
+        // Alias lifetime, rollback on last unmount, stale handle invalidation, and slot reuse across remounts
+        uint64_t stale = 0;
+        CHECK(h_fs_MountSave("alias", k_user1) == RES_OK && write_save("alias:/a", "pending") == RES_OK, "a second writable name shares the transaction");
+        h_fs_Unmount("save");
+        CHECK(!host_mounted("save") && read_fs("alias:/a", got, sizeof got) && !strcmp(got, "pending"), "unmount one name keeps the other name's pending writes");
+        CHECK(h_fs_OpenFile(&stale, "alias:/a", MODE_WRITE) == RES_OK, "open writable handle before last unmount");
+        h_fs_Unmount("alias");
+        CHECK(h_fs_MountSave("save", k_user1) == RES_OK && read_fs("save:/a", got, sizeof got) && !strcmp(got, "ok3"), "remount after last writable unmount discards pending writes");
+        CHECK(h_fs_WriteFile(stale, 0, "stale", 5, NULL) != RES_OK, "a handle from the previous transaction cannot write after remount");
+        CHECK(h_fs_SetFileSize(stale, 1) != RES_OK, "a handle from the previous transaction cannot resize after remount");
+        h_fs_CloseFile(stale);
+        int slots = g_nmnt, reused = 1;
+        for (int i = 0; i < 64; i++) {
+            h_fs_Unmount("save");
+            reused &= h_fs_MountSave("save", k_user1) == RES_OK;
+        }
+        CHECK(reused && g_nmnt == slots, "repeated save remounts reuse their mount slot");
     }
 
     printf("⑩ paths and handles on a mount in the SDK's own table (a RAM disk) go to the SDK\n");
