@@ -1191,7 +1191,7 @@ int svc_thread(int num, uint64_t *regs) {
     if (me) { me->yield_pending = 0; me->hand_epoch++; }   // the handoff is complete
     return r;
 }
-// The first eight lock words whose owner names no thread (what writes one is not known: nxnative issue #872); without G
+// Log the first eight lock words whose owner names no thread; called without G
 static void lock_owner_red(const char *svc, uint64_t addr, uint32_t word, uint32_t owner, const char *role, uint32_t thread, const char *from, uint64_t lr, const char *answer) {
     static _Atomic int n;
     if (atomic_load_explicit(&n, memory_order_relaxed) >= 8) return;   // first, so the counter never wraps
