@@ -362,7 +362,7 @@ static void blocked_stop(void) {
     pthread_mutex_lock(&g_aos_lock); au_reopen(a, dm_audio_output_channels()); pthread_mutex_unlock(&g_aos_lock);
     assert(unit.disposals == disposed);
     dispatch_semaphore_signal(stop_allowed);
-    assert(signaled(device_stopped, 2) && signaled(start_entered, 2) && unit.disposals == disposed + 1);
+    assert(signaled(device_stopped, 2) && signaled(device_disposed, 2) && signaled(start_entered, 2) && unit.disposals == disposed + 1);
 
     // Close while Stop blocks returns at once; the stop's worker frees the output
     dispatch_semaphore_signal(start_allowed);
