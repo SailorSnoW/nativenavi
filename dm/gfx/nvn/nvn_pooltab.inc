@@ -706,8 +706,9 @@ static void seen_stamp_used(uint32_t now, int clear) {
 // Adaptive (default 1): compile dm_pool_mark and its device atomic out once seen-bit discovery settles,
 // keeping marking on while stand-ins are queued (g_stand_todo_n), for 8 frames after any new seen bit or new stand-in,
 // and periodically for 1 probe frame (every 30 frames while stand-ins/evicted/deferred textures exist so newly visible
-// ones upgrade promptly, or every 10 s for idle-eviction LRU stamping when all pool textures are materialized).
-enum { MARK_SETTLE_FRAMES = 8, MARK_PROBE_FRAMES = 30 };
+// ones upgrade promptly, every 1.5 s under critical memory pressure so PKG_IDLE_CRIT_DS sees live textures, or every 10 s otherwise).
+enum { MARK_SETTLE_FRAMES = 8, MARK_PROBE_FRAMES = 30, MARK_LRU_CRIT_DS = 15 };
+static int g_mark_off_active;
 static int pool_mark_off_now(void) {
     static int m = -1;
     if (m < 0) m = sw_mode("DM_NVN_POOL_MARK_OFF", 1);
@@ -719,9 +720,11 @@ static int pool_mark_off_now(void) {
     if (deferred) {
         if (f % MARK_PROBE_FRAMES == 15) return 0;
     } else {
-        if (g_tu_now >= g_mark_lru_ds + PKG_SWEEP_DS) { g_mark_lru_ds = g_tu_now; g_mark_lru_frame = f; }
+        uint32_t lru_ds = atomic_load_explicit(&g_mp_cur, memory_order_relaxed) >= 2 ? MARK_LRU_CRIT_DS : PKG_SWEEP_DS;
+        if (g_tu_now >= g_mark_lru_ds + lru_ds) { g_mark_lru_ds = g_tu_now; g_mark_lru_frame = f; }
         if (f == g_mark_lru_frame) return 0;
     }
+    g_mark_off_active = 1;
     static int once; if (!once++) MLOG("pool texture-read marking: adaptive dm_mark_off active from frame %llu (deferred=%d; DM_NVN_POOL_MARK_OFF=0 keeps it always on)", (unsigned long long)f, deferred);
     return 1;
 }
@@ -729,6 +732,11 @@ static _Atomic uint64_t g_evict_n, g_evict_bytes;
 static uint64_t pkg_evict_idle(uint32_t idle_ds, unsigned *n_out) { @autoreleasepool {
     unsigned n = 0; uint64_t bytes = 0; uint32_t now = g_tu_now;
     if (n_out) *n_out = 0;
+    // If adaptive dm_mark_off skipped marking since g_mark_lru_ds (e.g. first critical spike after a 10 s quiet window), keep the cutoff above that gap so live textures are not falsely evicted.
+    if (g_mark_off_active && g_mark_lru_ds && now > g_mark_lru_ds) {
+        uint32_t gap = now - g_mark_lru_ds + 10;
+        if (gap > idle_ds) idle_ds = gap;
+    }
     NSMutableArray<NvPkg *> *pkgs = [NSMutableArray array];
     NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
     nvn_hmap last = {.klen = sizeof(uintptr_t)};
@@ -819,13 +827,16 @@ static void pkg_sweep(void) {
     uint32_t idle_ds = (under_pressure && mp_cur >= 2) ? PKG_IDLE_CRIT_DS : PKG_IDLE_DS;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); unsigned n = 0; uint64_t b = pkg_evict_idle(idle_ds, &n);
     if (!n) return;
+    static int nl;
     if (!g_sweep_on) {
         atomic_fetch_add(&g_mp_trims, 1); atomic_fetch_add(&g_mp_freed, b);
+        if (nl++ < 8) MLOG("[mem] pressure sweep freed idle uploaded textures: %u, %llu MB, %.1f ms (trims %llu, %llu MB)", n, (unsigned long long)(b >> 20), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6,
+                           (unsigned long long)atomic_load(&g_mp_trims), (unsigned long long)(atomic_load(&g_mp_freed) >> 20));
     } else {
         atomic_fetch_add(&g_sweep_n, n); atomic_fetch_add(&g_sweep_bytes, b);
+        if (nl++ < 8) MLOG("[mem] idle uploaded textures freed: %u, %llu MB, %.1f ms (in all %llu, %llu MB)", n, (unsigned long long)(b >> 20), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6,
+                           (unsigned long long)atomic_load(&g_sweep_n), (unsigned long long)(atomic_load(&g_sweep_bytes) >> 20));
     }
-    static int nl; if (nl++ < 8) MLOG("[mem] idle uploaded textures freed: %u, %llu MB, %.1f ms (in all %llu, %llu MB)", n, (unsigned long long)(b >> 20), (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6,
-                                     (unsigned long long)atomic_load(&g_sweep_n), (unsigned long long)(atomic_load(&g_sweep_bytes) >> 20));
 }
 static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretained id<MTLBuffer> *out);
 static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretained id<MTLBuffer> *out) {

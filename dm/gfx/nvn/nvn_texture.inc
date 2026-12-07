@@ -707,7 +707,7 @@ static id<MTLBuffer> up_alloc(size_t n, size_t *off) {
     return g_up_block;
 }
 // On the submit thread at a submission's start, which owns the upload slots: only what no frame needs and nothing waits for goes.
-enum { PKG_IDLE_DS = 300, PKG_IDLE_CRIT_DS = 50, PKG_SWEEP_DS = 100 };   // deciseconds: 30 s normal/warn, 5 s on critical pressure (> 3x 1.5 s pool-mark probe interval), 10 s sweep
+enum { PKG_IDLE_DS = 300, PKG_IDLE_CRIT_DS = 50, PKG_SWEEP_DS = 100 };   // deciseconds: 30 s normal/warn, 5 s on critical pressure (> 3x MARK_LRU_CRIT_DS = 1.5 s), 10 s sweep
 static uint32_t g_sweep_last;
 static uint64_t pkg_evict_idle(uint32_t idle_ds, unsigned *n_out);
 static void mem_trim(void) {
