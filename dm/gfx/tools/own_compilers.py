@@ -18,6 +18,8 @@ def allowed(): return os.environ.get(ALLOW) == '1'
 
 def metal_version(sdk):   # as tool_lock.tools_now records it
     r = subprocess.run(['xcrun', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout:
+        r = subprocess.run(['xcrun', '--kill-cache', '-sdk', sdk, 'metal', '--version'], capture_output=True, text=True)
     return (r.stdout.splitlines() or ['missing'])[0]
 
 def selected_xcode():   # both tools follow DEVELOPER_DIR as xcrun does

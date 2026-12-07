@@ -710,6 +710,8 @@ def check_prereqs(env, xlate, rust=None):
     if gone: raise BuildError('tools not found: ' + ', '.join(gone))
     if rust: check_rust(env, rust)
     mtl = subprocess.run(['xcrun', '-sdk', 'macosx', 'metal', '--version'], capture_output=True, text=True, env=env)   # a separate download since Xcode 26
+    if mtl.returncode:
+        mtl = subprocess.run(['xcrun', '--kill-cache', '-sdk', 'macosx', 'metal', '--version'], capture_output=True, text=True, env=env)
     if mtl.returncode: raise BuildError(f'the Metal compiler does not run ({(mtl.stderr.strip().splitlines() or ["no output"])[-1]}): install it with xcodebuild -downloadComponent MetalToolchain')
     if not xlate.exists(): raise BuildError(f'the shader translator is missing from the repository: {xlate}')
     check_translator(xlate, env)
