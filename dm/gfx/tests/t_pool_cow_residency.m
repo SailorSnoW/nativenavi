@@ -225,9 +225,10 @@ int main(void) { @autoreleasepool {
     h_nvnTextureBuilderSetFormat(&rtb16, NVN_FORMAT_RGBA16F);
     h_nvnTextureBuilderSetStorage(&rtb16, (NVNmemoryPool *)&pd_pool, 0);
     CHECK(h_nvnTextureInitialize(&t30b, &rtb16), "overlapping t30b initialized on pool D");
-    g_sub_serial += ALIAS_IDLE + 2;
+    atomic_fetch_add(&g_cur_frame, ALIAS_IDLE);
     id<MTLTexture> mt30b = tex_mtl_((const tex_t *)&t30b, NULL);
-    CHECK(mt30b != nil && mt30b != mt30 && tex_get(s30) != nil, "an alias takeover replaced t30 in g_alias, and only g_ghost (and ID 30) still names it");
+    CHECK(mt30b != nil && mt30b != mt30 && tex_get(s30) == nil, "alias takeover replaced g_alias and dropped finalized ghost s30");
+    tex_put(s30, mt30);   // put back as a standalone ghost not in g_alias to verify pool D finalize evicts registered ghosts too
     h_nvnTextureBuilderSetStorage(&tb, (NVNmemoryPool *)&pd_pool, 262144);
     CHECK(h_nvnTextureInitialize(&t31, &tb), "packaged t31 initialized on pool D");
     tex_t snap31 = *(const tex_t *)&t31;

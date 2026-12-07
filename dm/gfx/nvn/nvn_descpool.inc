@@ -12,13 +12,23 @@ static treg_t *g_treg; static int g_ntreg;
 static nvn_hmap g_treg_serial = {.klen = 8};   // under g_rmu
 // ID views are valid for an epoch (view_ser): ser_sync sends only the IDs of noted serials down the slow path; a change without a note starts a new epoch. Under g_rmu.
 static uint64_t g_treg_ep = 1, g_ser_synced = 1;
+static void treg_drop_views(treg_t *r);
 static void ser_sync(void) {
     uint64_t sg = atomic_load(&g_ser_gen);
     int ok = sg - g_ser_synced <= SER_LOG;
     for (uint64_t g = g_ser_synced + 1; ok && g <= sg; g++) {
         uint64_t serial = 0;
         if (!own_note_at(g, &serial)) { ok = 0; break; }
-        if (serial) for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &serial); k; k = g_treg[k - 1].next) g_treg[k - 1].view_ser = 0;
+        if (!serial) continue;
+        int evicted = -1;
+        for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &serial); k; k = g_treg[k - 1].next) {
+            treg_t *r = &g_treg[k - 1];
+            r->view_ser = 0;
+            if (r->retired && r->view) {
+                if (evicted < 0) evicted = own_peek_ref(serial) == NULL;
+                if (evicted) { treg_drop_views(r); r->transient_sub = 0; }
+            }
+        }
     }
     if (!ok) g_treg_ep++;
     g_ser_synced = sg;
@@ -516,7 +526,7 @@ static id<MTLTexture> treg_tex(const treg_t *r) {
 // none for sparse textures (their page table changes too). Caller holds g_rmu.
 static void treg_pkg_stamp(treg_t *rp, id<MTLTexture> base) {
     rp->view_span = NULL; if (!rp->view_pkg) return;
-    id h = tex_get(rp->t.serial); NvPkg *pk = [h isKindOfClass:[NvPkg class]] ? h : nil;
+    id h = (__bridge id)own_peek_ref(rp->t.serial); NvPkg *pk = [h isKindOfClass:[NvPkg class]] ? h : nil;
     if (pk && !pk->sparse && pk->span && pk->tex == base) { rp->view_span = pk->span; rp->view_stamp = pk->stamp; }
 }
 // *view_pf 0: the texture's own; in_place: the base reads guest memory in place. The rule is at tex_by_id.

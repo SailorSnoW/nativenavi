@@ -211,13 +211,13 @@ static int alias_overlaps_tex(const tex_t *t) {
     alias_key ak = tex_alias_key(t);
     return own_alias_overlaps(&ak);
 }
-static int tex_already_made(const tex_t *t) { return own_resolve_ref(t->serial) != NULL || pkg_shared(t) != nil || alias_shared(t); }
+static int tex_already_made(const tex_t *t) { return own_peek_ref(t->serial) != NULL || pkg_shared(t) != nil || alias_shared(t); }
 static int pool_unwritten_target(const tex_t *t) { return (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && t->serial && !tex_already_made(t); }
 // A retired registration reads the sharing table's texture only once retired views are kept across submissions (upstream 7ba14f79, not ported): until then the game's
 // ~20,000 retired targets would be made again at every submission (docs/reference/rendering.md#alias-backed-compressible-descriptors-and-retired-taken-over-descriptors-in-bindless-pools)
 static int treg_unwritten(const treg_t *r) {
     const tex_t *t = &r->t;
-    return r->retired ? (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && t->serial && !own_resolve_ref(t->serial) && !pkg_shared(t) : pool_unwritten_target(t);
+    return r->retired ? (t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && t->serial && !own_peek_ref(t->serial) && !pkg_shared(t) : pool_unwritten_target(t);
 }
 static int pool_budget_full(void) { return g_dev.currentAllocatedSize >= pool_budget(); }
 static uint64_t pool_room(void) {
@@ -830,6 +830,7 @@ static uint64_t pool_gpu(int samp, int dtt, int dpf, int base, __unsafe_unretain
 }
 static uint64_t pool_walk(int samp, int dtt, int dpf, int base, __unsafe_unretained id<MTLBuffer> *out) {
     pool_seen_scan();
+    if (!samp) (void)treg_ep();   // sync pending serial notes so pool_entry's !r->view guards see views dropped by ghost eviction / takeover in this submission
     uint64_t rg = atomic_load(&g_reg_gen), sg = samp ? 0 : atomic_load(&g_ser_gen);
     pool_snap *p = NULL, *free_ = NULL;
     for (int i = 0; i < POOL_SNAPS && !p; i++) {

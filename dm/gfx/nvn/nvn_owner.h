@@ -37,6 +37,7 @@ enum { NGHOST = 512,             // ghost entries kept once idle
 
 const void *own_live_ref(uint64_t k);
 const void *own_resolve_ref(uint64_t k);    // live, then ghost (a use of it), then a texture pin
+const void *own_peek_ref(uint64_t k);       // live, then ghost (no use stamp), then a texture pin
 static inline id serial_get(uint64_t k) { return (__bridge id)own_live_ref(k); }
 static inline id tex_get(uint64_t k) { return (__bridge id)own_resolve_ref(k); }
 
@@ -48,8 +49,9 @@ void own_ghost_trim(void);           // idle ghost entries past NGHOST go, GHOST
 
 // The sharing table. A key's padding is hashed: build keys zeroed (memset or a zeroed initializer)
 typedef struct { uint64_t pool; int64_t off; nvn_texdesc d; } alias_key;
-enum { ALIAS_CELL = 16,    // log2 of the index's cell: 64 KB
-       ALIAS_IDLE = 16 };  // a takeover spares an entry looked up in the last ALIAS_IDLE submissions
+enum { ALIAS_CELL = 16,          // log2 of the index's cell: 64 KB
+       ALIAS_IDLE = 8,           // frames without a lookup that make a shared entry idle to a takeover (frames: OoT submits ~25 times a frame)
+       ALIAS_IDLE_SUBS = 512 };  // or submissions without one, for stretches with no present
 // Each takes g_smu and publishes under serial in the same hold as the lookup
 id own_alias_take(uint64_t serial, const alias_key *k);                 // marked looked up; nil (nothing changed) when k has none
 id own_alias_publish(uint64_t serial, const alias_key *k, id o);        // o takes over k's bytes (unheld overlapping entries of the pool go) and is published; returns
@@ -66,7 +68,7 @@ int own_upgrade(id from, id to, uint64_t serial, id put);
 typedef struct { uint32_t use, wr; } own_use;   // last use (read or write), last GPU write
 typedef int (*own_use_fn)(id o, own_use *u);    // 0: a texture the release does not cover
 typedef struct { uint32_t n, serials, pinned; uint64_t bytes; } own_dead_stats;
-// Up to max covered entries go: idle since now - idle, not looked up in ALIAS_IDLE submissions, unpinned, and written over by another entry of their pool.
+// Up to max covered entries go: idle since now - idle, not looked up in ALIAS_IDLE frames (or ALIAS_IDLE_SUBS submissions), unpinned, and written over by another entry of their pool.
 // *serials (malloc'ed, caller frees; NULL when none) lists the serials whose entries went
 own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use_of, uint32_t max, uint64_t **serials, uint32_t *nserials);
 // A pool's Finalize: its sharing entries, its live textures' entries and every serial entry naming one of them, of `also`, or a part or view of one go
@@ -112,8 +114,8 @@ uint32_t own_drop_where_locked(int (^gone)(id o), void (^each)(uint64_t serial))
 
 // Provided by the replay layer, called with g_smu held
 void own_hook_drop(id o, int keep_resident);   // released after the submission in flight; keep_resident: something else holds it
-uint64_t own_hook_submission(void);            // g_fence + 1, which ALIAS_IDLE and GHOST_IDLE_SUBS count
-uint64_t own_hook_frame(void);                 // presents so far, which GHOST_IDLE counts
+uint64_t own_hook_submission(void);            // g_fence + 1, which ALIAS_IDLE_SUBS and GHOST_IDLE_SUBS count
+uint64_t own_hook_frame(void);                 // presents so far, which ALIAS_IDLE and GHOST_IDLE count
 void own_hook_parts(id o, void (^add)(id part));   // textures an object stands for besides itself (a package's), which entries may hold directly
 
 // For t_serial_owner only (it links the owner alone)

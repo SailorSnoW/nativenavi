@@ -828,13 +828,14 @@ static id<MTLTexture> image_texture(const tex_t *t, MTLTextureDescriptor *d0) {
 }
 // for a texture whose storage is gone; nil if it has none
 static id<MTLTexture> tex_made(const tex_t *t) {
-    id have = tex_get(t->serial);
+    int off = atomic_load(&g_sub_thread_set) && !on_sub_thread();
+    id have = (!off && g_pool_walk) ? (__bridge id)own_peek_ref(t->serial) : tex_get(t->serial);
     if ([have isKindOfClass:[NvPkg class]]) { NvPkg *pk = have; return pk->view ? pk->view : pk->tex; }
     return have;
 }
 // a sparse texture bound from its first mapped level: NVN level l is the view's l - vbase. 0 for every other texture
 static unsigned tex_level_shift(const tex_t *t, id<MTLTexture> base) {
-    id have = tex_get(t->serial);
+    id have = (__bridge id)own_peek_ref(t->serial);
     if (![have isKindOfClass:[NvPkg class]]) return 0;
     NvPkg *pk = have; return pk->view && pk->view == base ? (unsigned)pk->vbase : 0;
 }
@@ -942,7 +943,7 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<M
             }
         }
     }
-    id have = tex_get(t->serial);
+    id have = (!off && g_pool_walk) ? (__bridge id)own_peek_ref(t->serial) : tex_get(t->serial);
     if (!packaged && !have && DM_GAME_TEX_DIRTY_UPLOAD && t->mem && on_sub_thread()) {   // first use of a texture the CPU wrote since init without a flush
         int nvn_ft_written(const tex_t *);
         packaged = nvn_ft_written(t);
