@@ -14,6 +14,13 @@ int main(int argc, char **argv) { @autoreleasepool {
     options.languageVersion = MTLLanguageVersion4_0;
     id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
     id<MTLFunction> function = [library newFunctionWithName:@"main0"];
+    MTLFunctionConstant *markOff = function.functionConstantsDictionary[@"dm_mark_off"];
+    if (markOff) {
+        MTLFunctionConstantValues *cv = [MTLFunctionConstantValues new];
+        BOOL no = NO;
+        [cv setConstantValue:&no type:MTLDataTypeBool atIndex:markOff.index];
+        function = [library newFunctionWithName:@"main0" constantValues:cv error:&error];
+    }
     id<MTLComputePipelineState> pipeline = function ? [device newComputePipelineStateWithFunction:function error:&error] : nil;
     if (!pipeline) { fprintf(stderr, "%s\n", error.description.UTF8String); return 2; }
     id<MTLArgumentEncoder> arguments = [function newArgumentEncoderWithBufferIndex:0];
