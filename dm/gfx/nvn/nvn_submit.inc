@@ -152,6 +152,7 @@ static void rp_end_at(const char *fn, int line);
 #define rp_end() rp_end_at(__func__, __LINE__)
 // Metal 4 conservative barriers: a consumer barrier at an encoder's start and a producer barrier at its end; the start one alone is not enough. Old-queue encoders take neither.
 static int g_pass_swrite;
+static int g_pass_mesh_table;   // the current render encoder has the shared vertex table bound to its mesh stage
 enum { PASS_SW_MAX = 16 };
 static struct { uint64_t lo, hi; } g_pass_sw[PASS_SW_MAX];
 static int g_pass_sw_n, g_pass_sw_unk, g_pass_ind_bar;
@@ -618,6 +619,11 @@ static inline void enc_r_args(id<MTL4RenderCommandEncoder> e, MTLRenderStages s,
     else { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ft, gpu, i); else [g_ft setAddress:gpu atIndex:i];
 }
+static inline void enc_r_mesh_table(id<MTL4RenderCommandEncoder> e) {
+    if (g_pass_mesh_table) return;
+    [e setArgumentTable:g_vt atStages:MTLRenderStageMesh];
+    g_pass_mesh_table = 1;
+}
 static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n]; }
 static inline void enc_r_draw_instanced(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; }
 static inline void enc_r_draw_indirect(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, uint64_t gpu) { za_check(gpu, "indirect draw record", -1); g_cm_mdraws++; [e drawPrimitives:p indirectBuffer:gpu]; }
@@ -819,6 +825,26 @@ static id<MTL4ComputeCommandEncoder> blit_tex(id<MTLTexture> src, id<MTLTexture>
 }
 
 static void post(post_op o);
+static void vis_post(uint32_t mode, uint64_t addr) {
+    post_op op = {.kind = 3, .mode = mode, .addr = addr};
+    // Transfer the slot buffer references to completion. A query within one
+    // pass fits in the post record and needs no separate allocation.
+    if (g_nvs == 1) {
+        op.v = 1;
+        op.vis = g_vs[0].buf;
+        op.type = g_vs[0].slot;
+    } else if (g_nvs > 1) {
+        size_t bytes = (size_t)g_nvs * sizeof *g_vs;
+        vis_list *list = malloc(sizeof *list + bytes);
+        if (!list) abort();
+        list->n = g_nvs;
+        memcpy(list->s, g_vs, bytes);
+        op.vis = list;
+    }
+    g_nvs = 0;
+    g_vis_cur = -1;
+    post(op);
+}
 enum { POST_BUFFER_COPY = 4 };
 static void post_buffer_copy(uint64_t dst, uint64_t n) {
     if (!n) return;

@@ -1998,6 +1998,13 @@ The replay of NVN on Metal (`dm/gfx/nvn/nvn_mtl.m`). Each entry: symptom, cause,
 - **Fix:** the draw that needs a slot when none is left ends the pass, and the next begins with a new buffer.
 - **Found on:** Splatoon Raiders: at the first level's load, one submission with about 9,000 draws.
 
+### Visibility reports and mesh table replay
+
+- **Symptom:** CPU overhead on frames with thousands of samples-passed visibility reports and mesh draws.
+- **Cause:** `hw_sub_hits` scanned every report already queued in the submission for each address check, `hw_live` scanned the running-report hash even when the newest report's fence had already completed, every single-pass visibility report heap-allocated a `vis_list`, and native mesh draws rebound the shared vertex table to the mesh stage on every draw.
+- **Fix:** Reject ranges outside the pending reports' address bounds (`g_hw_sub_lo`/`g_hw_sub_hi`), skip `hw_live` when the newest report fence has completed, bind the mesh argument table once per render encoder (`enc_r_mesh_table`), and store a single visibility slot directly in its `post_op` completion record (`vis_post`).
+- **Found on:** DOOM Eternal (in nxnative): the first room issues about 3,065 mesh draws per frame with samples-passed queries around much of its depth prepass.
+
 ### Occlusion counting for draws no report can see
 
 - **Symptom:** GPU time on draws that sit between a samples-passed report and the next reset, in games that wrap single draws in queries of their own; a same-process `DM_NVN_VIS_NEED=ab` run shows it.

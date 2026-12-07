@@ -142,7 +142,7 @@ static void mesh_scratch_bind(id<MTL4RenderCommandEncoder> en) {
 // 0: binding the task or mesh stage ended the pass (a texture upgrade), nothing drawn
 static int mtk_encode(id<MTL4RenderCommandEncoder> en) {
     NvShader *ts = g_mtk.ts, *ms = g_mtk.ms;
-    [en setArgumentTable:g_vt atStages:MTLRenderStageMesh];
+    enc_r_mesh_table(en);
     if (ms->rf.mesh_spill) mesh_scratch_bind(en);
     uint64_t draw_gpu = g_mtk.ind_rec;
     if (!g_mtk.ind) {

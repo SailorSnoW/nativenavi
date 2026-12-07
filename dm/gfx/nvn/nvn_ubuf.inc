@@ -562,15 +562,19 @@ static void hw_note(uint64_t addr) {
         if (!p) { g_sbw_over = 1; return; }   // over: every page counts as written
         g_hw_sub = p; g_hw_cap = c;
     }
+    g_hw_sub_lo = g_nhw_sub ? MIN(g_hw_sub_lo, addr) : addr;
+    g_hw_sub_hi = g_nhw_sub ? MAX(g_hw_sub_hi, addr + 16) : addr + 16;
     g_hw_sub[g_nhw_sub++] = addr;
 }
 // a report's page holds other words no report writes
 static int hw_sub_hits(uint64_t lo, uint64_t hi) {
+    if (!g_nhw_sub || hi <= g_hw_sub_lo || g_hw_sub_hi <= lo) return 0;
     for (int i = 0; i < g_nhw_sub; i++) if (lo < g_hw_sub[i] + 16 && g_hw_sub[i] < hi) return 1;
     return 0;
 }
 static int hw_live(uint64_t lo, uint64_t hi) {
     uint64_t done = g_done;
+    if (!g_nhwr || g_hwr[(g_nhwr - 1) % HW_N].fence <= done) return 0;
     if (!gw_set_live(g_gwr, GWR_BITS, lo, hi, done)) return 0;
     if (!hw_exact_on()) return 1;
     uint64_t n0 = g_nhwr > HW_N ? g_nhwr - HW_N : 0;

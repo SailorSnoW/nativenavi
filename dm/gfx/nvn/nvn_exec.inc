@@ -441,7 +441,7 @@ void mtl_exec(const uint8_t *p) {
                         MLOG("occlusion queries: samples passed reported with no ResetCounter before it: counting from this report");
                         if (g_enc && !g_enc_has_vis) { PD("M %llu occlusion query counting starts at a report: render pass split here", g_stat_pass); rp_end(); }
                     }
-                    hw_note(ad); post((post_op){3, NULL, VIS_REPORT, 0, ad, (uint32_t)t, vis_snapshot()}); vis_clear(); vis_need_scan(p + h.size);
+                    hw_note(ad); vis_post(VIS_REPORT, ad); vis_need_scan(p + h.size);
                 }
                 else mtl_sub_counter(ad, (uint32_t)t);
                 break; }
