@@ -481,12 +481,13 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
         for (int i = 0; i < 8; i++) {
             MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
             id<MTLTexture> ct = c.texture;
-            if (ct) { alias_att_scan(ct, &need_alias, 1); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
+            if (ct) { alias_att_scan(ct, &need_alias, c.storeAction != MTLStoreActionDontCare); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
         }
         id<MTLTexture> dt = d.depthAttachment.texture;
-        if (dt) { alias_att_scan(dt, &need_alias, 1); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
+        int dstore = d.depthAttachment.storeAction != MTLStoreActionDontCare;
+        if (dt) { alias_att_scan(dt, &need_alias, dstore); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
         id<MTLTexture> st = d.stencilAttachment.texture;
-        if (st && st != dt) alias_att_scan(st, &need_alias, 1);
+        if (st && (st != dt || !dstore)) alias_att_scan(st, &need_alias, d.stencilAttachment.storeAction != MTLStoreActionDontCare);
         id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
         if (sr && sr != d.depthAttachment.resolveTexture) alias_att_scan(sr, &need_alias, 1);
     }
