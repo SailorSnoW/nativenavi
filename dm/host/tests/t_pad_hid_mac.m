@@ -456,6 +456,7 @@ static void refused_open(void) {
 }
 
 int main(void) { @autoreleasepool {
+    unsetenv("DM_PAD_LETTERS"); dm_pad_letters_reset();
     g_gc = [NSMutableArray new];
     gc_fallback();
     hid_layouts();

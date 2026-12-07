@@ -171,12 +171,18 @@ int main(void) {
         CHECK(flush(&h) == RES_OK && device_state(&h) == NFP_STATE_MOUNTED, "Flush commits and re-arms the tap window");
         atomic_fetch_add(&test_now, NFP_TAP_HOLD_NS);
         CHECK(device_state(&h) == NFP_STATE_REMOVED, "tag lifts cleanly after Flush's follow-up window");
-        // Async dispatch_after_f timer lifts without any guest NFP call
+        // Async dispatch_after_f timer lifts without any guest NFP call (poll g_tag.present without calling nfp_expire_locked)
         g_nfp_tap_hold_ns = 20000000ull;   // 20 ms for a fast real-clock timer check
         atomic_store(&test_real_clock, 1);
         CHECK(dm_amiibo_scan(path) == 1 && mount(&h, 0, 3) == RES_OK, "scan and mount for async tap timer");
-        for (int i = 0; i < 100 && dm_amiibo_name(name, sizeof name); i++) usleep(5000);
-        CHECK(device_state(&h) == NFP_STATE_REMOVED && !dm_amiibo_name(name, sizeof name), "async tap timer lifts without any guest NFP call");
+        int lifted_async = 0;
+        for (int i = 0; i < 100 && !lifted_async; i++) {
+            pthread_mutex_lock(&g_nfp_mu);
+            lifted_async = !g_tag.present && g_nfp_state == NFP_STATE_REMOVED;
+            pthread_mutex_unlock(&g_nfp_mu);
+            if (!lifted_async) usleep(5000);
+        }
+        CHECK(lifted_async && device_state(&h) == NFP_STATE_REMOVED && !dm_amiibo_name(name, sizeof name), "async tap timer lifts without any guest NFP call");
         atomic_store(&test_real_clock, 0);
         g_nfp_tap_hold_ns = NFP_TAP_HOLD_NS;
         nfp_fini();

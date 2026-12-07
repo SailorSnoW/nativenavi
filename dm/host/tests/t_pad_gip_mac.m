@@ -439,6 +439,7 @@ static TestUSBPipe *pad_out_pipe(gip_pad *d) { return d ? (__bridge TestUSBPipe 
 static TestUSBDevice *pad_dev(gip_pad *d) { return d ? (__bridge TestUSBDevice *)d->dev : nil; }
 
 int main(void) {
+    unsetenv("DM_PAD_LETTERS"); dm_pad_letters_reset();
     g_registry = [NSMutableArray new];
     g_watches = [NSMutableArray new];
 
