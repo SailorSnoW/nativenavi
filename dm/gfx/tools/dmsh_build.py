@@ -1060,6 +1060,7 @@ if px:
 STAGE_RESETS = getattr(STORE, 'resets', 0)   # resets before staging starts (startup / prefill) are harmless; any reset after this loses staged outputs
 batches = [b[i:i + BATCH] for b in ([k for k in keys if k not in PAIRS], [k for k in keys if k in PAIRS]) for i in range(0, len(b), BATCH)]
 res, busy = [], []
+class _CacheResetAbort(Exception): pass
 def collect(left):
     while len(busy) > left:
         wb, fs = busy.pop(0)
@@ -1067,12 +1068,7 @@ def collect(left):
         shutil.rmtree(wb, ignore_errors=True)
         if getattr(STORE, 'resets', 0) != globals().get('STAGE_RESETS', 0):
             if px: px.shutdown(cancel_futures=True)
-            shutil.rmtree(w, ignore_errors=True)
-            if PROGRESS:
-                try: os.unlink(PROGRESS)
-                except FileNotFoundError: pass
-            sys.exit('[RED] the shader compile cache was reset during this build, dropping staged outputs; stopping before publishing an incomplete library. '
-                     'Run the build again (or set DMSH_CAS to a local drive if the build folder is on a network share)')
+            raise _CacheResetAbort()
 try:
     with cf.ThreadPoolExecutor(1) as tx, cf.ThreadPoolExecutor(NJ) as ex:
         nxt = tx.submit(translate, batches[0]) if batches else None
@@ -1084,6 +1080,14 @@ try:
             busy.append((wb, submit(batch, wb)))
             collect(1)
         collect(0)
+except _CacheResetAbort:
+    if STORE is not None: STORE.delete_prefix(STAGE + '/')
+    shutil.rmtree(w, ignore_errors=True)
+    if PROGRESS:
+        try: os.unlink(PROGRESS)
+        except FileNotFoundError: pass
+    sys.exit('[RED] the shader compile cache was reset during this build, dropping staged outputs; stopping before publishing an incomplete library. '
+             'Run the build again (or set DMSH_CAS to a local drive if the build folder is on a network share)')
 except cf.process.BrokenProcessPool:
     sys.exit(f'[RED] a shader build worker process stopped (killed, or out of memory) with {len(keys) - len(res)} of {len(keys)} shaders unfinished; run the build again, '
              f'with fewer workers (DMSH_PROCS) if memory ran out, or with DMSH_PROCS=0 (threads) if it stops again: what it finished is in the cache')
