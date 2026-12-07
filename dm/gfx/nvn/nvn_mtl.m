@@ -317,6 +317,18 @@ static int gpu_err_has(NSError *e, NSInteger code, int depth) {
     for (NSError *u in e.underlyingErrors) if (gpu_err_has(u, code, depth + 1)) return 1;
     return 0;
 }
+// A merged Metal 4 commit packs every command buffer's error into NSMultipleUnderlyingErrorsKey, so a commit that hung carries both the guilty hang/fault and trailing InnocentVictim discards (issue #3747).
+// Inspect each node's own localizedDescription and recurse into underlyingErrors: return 1 only when every underlying error is InnocentVictim (and optionally SubmissionsIgnored / AccessRevoked).
+static int gpu_err_only_victim(NSError *e, int include_ignored, int depth) {
+    if (!e || depth > 3) return 0;
+    NSString *d = e.localizedDescription;
+    if ([d containsString:@"InnocentVictim"]) return 1;
+    if (include_ignored && ([d containsString:@"SubmissionsIgnored"] || (e.code == MTL4CommandQueueErrorAccessRevoked && [e.domain isEqualToString:MTL4CommandQueueErrorDomain]))) return 1;
+    NSArray<NSError *> *u = e.underlyingErrors;
+    if (!u.count) return 0;
+    for (NSError *c in u) if (!gpu_err_only_victim(c, include_ignored, depth + 1)) return 0;
+    return 1;
+}
 static void gpu_lost_check(NSError *e, const char *where) {
     if (!e || atomic_load(&g_gpu_lost) || !gpu_err_has(e, MTL4CommandQueueErrorAccessRevoked, 0) || atomic_exchange(&g_gpu_lost, 1)) return;
     MLOG("[RED] GPU access revoked: the %s command buffer was ignored (fences back %llu of %llu); macOS runs none of this process's GPU work any more, so the game stops", where,

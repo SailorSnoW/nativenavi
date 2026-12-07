@@ -465,7 +465,7 @@ uint64_t mtl_sub_commit(void) {
             atomic_store(&g_last_commit_error, 1);
             res_top_once(cb.error);
             static int n, nv;
-            int victim = [cb.error.description containsString:@"InnocentVictim"];
+            int victim = gpu_err_only_victim(cb.error, 0, 0);
             if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime);
             if (!victim) MLOG("[RED] state of the failed submission fence=%llu: frame %llu; since the last submission: passes +%llu, first texture uploads +%llu, re-uploads +%llu, serial table changes +%llu; deferred-release queue %lu",
                               (unsigned long long)fence, (unsigned long long)cctx.frame, (unsigned long long)cctx.dpass, (unsigned long long)cctx.dup, (unsigned long long)cctx.dreup,

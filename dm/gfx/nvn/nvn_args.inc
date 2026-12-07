@@ -677,15 +677,12 @@ static void cbs_report(const cbs_list *l, const char *where, uint64_t nth) {   /
          l->nz > 0 ? l->z[0] : "", l->nz > 1 ? "; " : "", l->nz > 1 ? l->z[1] : "", l->nz > 2 ? "; " : "", l->nz > 2 ? l->z[2] : "", l->nz > 3 ? "; " : "", l->nz > 3 ? l->z[3] : "", (unsigned long long)g_za_total);
 }
 static void cbs_feedback(cbs_list *l, NSError *err, const char *where) {
-    if (err && l) {
-        NSString *d = err.description;
-        if (![d containsString:@"InnocentVictim"] && ![d containsString:@"SubmissionsIgnored"]) {
-            pthread_mutex_lock(&g_cbs_mu);
-            uint64_t nth = ++g_cbs_failures;
-            cbs_tally_add(l);
-            if (nth <= CBS_REPORTS) cbs_report(l, where, nth);
-            pthread_mutex_unlock(&g_cbs_mu);
-        }
+    if (err && l && !gpu_err_only_victim(err, 1, 0)) {
+        pthread_mutex_lock(&g_cbs_mu);
+        uint64_t nth = ++g_cbs_failures;
+        cbs_tally_add(l);
+        if (nth <= CBS_REPORTS) cbs_report(l, where, nth);
+        pthread_mutex_unlock(&g_cbs_mu);
     }
     free(l);
 }
