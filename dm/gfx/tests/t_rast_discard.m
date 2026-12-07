@@ -45,7 +45,7 @@ int main(void) { @autoreleasepool {
         "vertex void ww(uint n[[vertex_id]],constant A&a[[buffer(0)]]){a.p[n]=0xdeadbeefu;}\n"
         "fragment float4 wf(V v[[stage_in]]){return v.ok>0.5?float4(1,0,0,1):float4(0,0,1,1);}\n"
         "fragment float4 f(){return float4(1,0,0,1);}\n"
-        "fragment float4 fw(constant A&a[[buffer(0)]]){a.p[8192]=1;return float4(1,0,0,1);}\n" options:nil error:&error];
+        "fragment float4 fw(constant A&a[[buffer(0)]]){a.p[8191]=1;return float4(1,0,0,1);}\n" options:nil error:&error];
     if(!lib){fprintf(stderr,"%s\n",error.localizedDescription.UTF8String);return 1;}
     static prog_t pg={.serial=910501}; NvProg *program=[NvProg new];
     NvShader *vs=[NvShader new];vs->fn=[lib newFunctionWithName:@"v"];vs->ae=[vs->fn newArgumentEncoderWithBufferIndex:0];

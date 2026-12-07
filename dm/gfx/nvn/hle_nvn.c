@@ -304,7 +304,7 @@ static pthread_mutex_t g_dpool_mu = PTHREAD_MUTEX_INITIALIZER;
 static NVNboolean dpool_init(dpool_t *pool, const pool_t *storage, ptrdiff_t off, int n, int tex) {
     // Write an empty pool up front: guest storage is not zeroed, so any refusal path must not leave a stale host base behind.
     *pool = (dpool_t){storage, off, 0, tex ? 0 : ~0};
-    // Keep the all-ones texture ID (0xfffff) outside multi-pool ranges because bound_handle clamps overflow to 0xfffff.
+    // Keep the all-ones texture ID (0xfffff) outside multi-pool ranges because a 20-bit texture handle saturates at 0xfffff.
     // A single texture pool at base 0 cannot overflow 20 bits, so it accepts the full 2^20 entries that MAX_TEXTURE_POOL_SIZE (0x24) reports.
     const int limit = (1 << 20) - 1, max_n = tex ? (1 << 20) : limit;
     if (n <= 0 || n > max_n) {
