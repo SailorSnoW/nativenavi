@@ -40,26 +40,32 @@ static void mem_init_once(void) {
         ((RESERVE | DM_GAME_MEM_ALIAS | DM_GAME_MEM_STACK) & (pg - 1)))
         die("guest address-space profile has invalid native boundaries");
     // docs/reference/memory.md#the-macs-alias-region-is-the-switchs-64-gb; the SDK's node area takes 0x3fe00000 at its start.
+    // Horizon gives a 39-bit process a 2 GB stack region (DM_SWITCH_STACK); DM_STACK_SIZE overrides it.
+    size_t heap_cap = RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000;
+    size_t stack = dm_stack_size_for_page(pg);
     size_t alias = DM_GAME_MEM_ALIAS > SWITCH_ALIAS ? DM_GAME_MEM_ALIAS : SWITCH_ALIAS;
     const char *as = getenv("DM_ALIAS_SIZE");
     if (as && *as) {
         alias = (size_t)strtoull(as, NULL, 0);
         if (alias < 0x10000000 || (alias & (pg - 1))) die("DM_ALIAS_SIZE %s: at least 256 MB, in whole host pages", as);
     }
-    g_reserve = RESERVE - DM_GAME_MEM_ALIAS + alias;
+    g_reserve = 0x10000000 + heap_cap + stack + alias;
     g_as = mmap(NULL, g_reserve, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (g_as == MAP_FAILED) die("reserve guest AS (%.2f GiB, errno %d)", g_reserve / 1073741824.0, errno);
     // Alias region last, so heap and stacks usually stay below 2^39; the end stays below 2^40, the GPU's reach
     // (docs/reference/memory.md#partitioning-the-guest-block-between-alias-region-stacks-and-heap).
     g_heap  = g_as + 0x10000000;
-    g_heap_cap = RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000;
+    g_heap_cap = heap_cap;
     g_stack = g_heap + g_heap_cap;
-    g_stack_cap = DM_GAME_MEM_STACK;
+    g_stack_cap = stack;
     g_alias = g_stack + g_stack_cap;
     g_alias_cap = alias;
     if (!(g_alias_bits = calloc((g_alias_cap >> 18) + 1, sizeof *g_alias_bits))) die("alias region page bitmap calloc");
     if (!(g_alias_exposed = calloc(g_alias_cap / pg / 64 + 1, sizeof *g_alias_exposed))) die("alias exposure bitmap calloc");
-    LOG("guest AS %p +%#llx  heap %p alias %p stack %p", g_as, (unsigned long long)g_reserve, g_heap, g_alias, g_stack);
+    LOG("guest AS %p +%#llx  heap %p +%#llx alias %p +%#llx (%.2f GB) stack %p +%#llx (%.2f GB)",
+        g_as, (unsigned long long)g_reserve, g_heap, (unsigned long long)g_heap_cap,
+        g_alias, (unsigned long long)g_alias_cap, g_alias_cap / 1073741824.0,
+        g_stack, (unsigned long long)g_stack_cap, g_stack_cap / 1073741824.0);
     if ((uint64_t)(uintptr_t)g_alias > UINT64_C(1) << 39) LOG("[mem] the heap and stacks reach past 2^39, which a Switch's addresses never do: a crash on a cut-off pointer points here (DM_ALIAS_SIZE=<profile's mem_alias> keeps them lower)");
     const char *aw = getenv("DM_ALIAS_WINDOWS");
     if (aw && atoi(aw) > 0) {

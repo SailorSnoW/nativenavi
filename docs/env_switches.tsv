@@ -1,7 +1,7 @@
 name	class	meaning
 DM_AB	diagnostic	`=<frames>` splits the run into phases of that many frames and alternates every switch set to `ab` (on in the odd phases); logs an `[ab]` line per phase with GPU and frame time and attachment traffic
 DM_ALBUM_DIR	path	Folder where in-game screenshots (Capture / ⌘⇧S) are saved as PNG files; default `~/Pictures/NativeNavi/<title ID>/` (`front_mac.m`)
-DM_ALIAS_SIZE	diagnostic	`=<bytes>` gives the guest an alias region of that size (at least 256 MB, whole host pages; the heap and stacks stay as they are) instead of the default, the larger of the Switch's 64 GB and the profile's `mem_alias`: the profile's value keeps the heap and stacks at lower addresses (`hle_svc.c`)
+DM_ALIAS_SIZE	diagnostic	`=<bytes>` gives the guest an alias region of that size (at least 256 MB, whole host pages; the heap stays as the profile says and stacks follow their own sizing) instead of the default, the larger of the Switch's 64 GB and the profile's `mem_alias`: the profile's value keeps the heap and stacks at lower addresses (`hle_svc.c`)
 DM_ALIAS_WINDOWS	diagnostic	`=<MB>` logs every 30 s how much of each window of that size in the alias region is mapped (windows aligned to their size in absolute addresses)
 DM_ALLOW_OTHER_METAL	switch	`1` lets `own_compilers.py` build the shader libraries with a Metal compiler other than the one in `dmsh_chain.lock` (it stops otherwise, GitHub issue #242); the packing script sets it for `--allow-other-metal`
 DM_AMIIBO	path	An amiibo dump (a raw `.bin`) that is on the virtual NFC reader from the start: the game's first tag detection finds it (the Mac window's Amiibo menu and `DM_CTL` scan one while the game runs)
@@ -339,6 +339,7 @@ DM_SPEEDRUN_HIDE	player	`1` shows the speedrun timer during a run only while the
 DM_SPIN	switch	`0` makes the rewriter's spin gate return at once, so guest poll loops spin with no sleep; the gate stays (on by default)
 DM_SPIN_LIST	diagnostic	`=1` makes `patch_nso.py` print every guest poll loop it found and sends through a spin gate
 DM_SPIN_POLL	switch	`=<µs>`: how long a spin-gate wait polls before it sleeps with the yield back-off (default 2000; `0` yields on every pass)
+DM_STACK_SIZE	diagnostic	`=<bytes>` gives the guest a stack region of that size (at least 16 MB, whole host pages; the heap stays as the profile says and the alias region follows its own sizing) instead of the default, at least Horizon's 2 GB (`DM_SWITCH_STACK`) on the Mac (`hle_svc.c`)
 DM_STALL_LOG	diagnostic	`=<s>`: when no frame is presented for that long while the game has the focus, its clock runs and no reset is under way, logs a red line and dumps the guest and host threads and the graphics wait points without exiting, once per frame and four times a run at most (10 by default from the first frame on; `0` off: [threads](reference/threads.md#a-freeze-in-play-left-no-dump-in-the-log))
 DM_SVC	diagnostic	`=1` logs memory SVCs (`SetHeapSize`, `MapMemory`, `Map`/`UnmapPhysicalMemory`) with their addresses and sizes
 DM_SW2	player	`=1` turns on Switch 2 controllers over Bluetooth LE (Joy-Con 2, Pro Controller 2): the settings window's Switch 2 controllers. Off, no Bluetooth client is created and macOS asks nothing. The host also stays off when the app's Info.plist has no NSBluetoothAlwaysUsageDescription, without which macOS ends the process at the first Bluetooth scan

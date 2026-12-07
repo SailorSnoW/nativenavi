@@ -38,6 +38,14 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Found on:** Super Monkey Ball Banana Rumble (SDK 17.5.8: `MapAliasStack` at `sdk+0x13b23c`, the abort at `+0x13b2b8`).
 - **Check:** `DM_THR=1 DM_SVC=1`: the `MapMemory <stack region address> <- … +<size>` lines are the stacks; their sum and the largest against `mem_stack` (the `guest AS` line gives the stack region's start).
 
+### Live thread stacks exceeding a 256 MB stack region
+
+- **Symptom:** thread stack allocation fails at boot when a game's simultaneously live stacks exceed 256 MB.
+- **Cause:** Horizon gives a 39-bit process a 2 GB (`0x80000000`) stack region, whereas `mem_init_once` (`hle_svc.c`) pinned `g_stack_cap` to the profile's `mem_stack` (256 MB by default).
+- **Fix:** `dm_stack_size_for_page()` (`dm/host/dm.h`) gives Mac builds at least Horizon's 2 GB stack region (`DM_SWITCH_STACK = 0x80000000`), overridable via `DM_STACK_SIZE` (at least 16 MB, whole host pages), while preserving `g_heap_cap`. It is `PROT_NONE` address space, not memory.
+- **Found on:** GRID Autosport v0 (`1.4RC9`, SDK 8.2.0, [issue #3730](https://github.com/seedds/nxnative/issues/3730)) in upstream nxnative.
+- **Check:** `make -C dm/host/tests memory memory-tsan memory-profile` verifies the 2 GB default and `DM_STACK_SIZE` override.
+
 ## Heap and application pool
 
 ### Heap sized from the application pool less used memory

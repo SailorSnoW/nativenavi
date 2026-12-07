@@ -43,6 +43,16 @@ __attribute__((weak)) void dm_log(const char *fmt, ...) {
 #endif
 #define LOG(...) dm_log("[dm] " __VA_ARGS__)
 #define die(...) do { LOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define DM_SWITCH_STACK UINT64_C(0x80000000)   // Horizon's 2 GB stack region
+static inline size_t dm_stack_size_for_page(size_t pg) {
+    size_t stack = DM_GAME_MEM_STACK > DM_SWITCH_STACK ? DM_GAME_MEM_STACK : DM_SWITCH_STACK;
+    const char *ss = getenv("DM_STACK_SIZE");
+    if (ss && *ss) {
+        stack = (size_t)strtoull(ss, NULL, 0);
+        if (stack < 0x1000000 || (stack & (pg - 1))) die("DM_STACK_SIZE %s: at least 16 MB, in whole host pages", ss);
+    }
+    return stack;
+}
 // dies instead of returning NULL; what names the table
 static inline void *dm_realloc(void *p, size_t bytes, const char *what) {
     void *q = realloc(p, bytes);
