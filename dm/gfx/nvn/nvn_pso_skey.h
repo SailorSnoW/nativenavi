@@ -77,6 +77,16 @@ static inline int pso_skey_parse(const char *hex, pso_skey *out) {
     return 0;
 }
 
+// The readable-tile entry point (<key>_bf / main0_f) declares every framebuffer-fetch input as float4 [[color(q)]].
+// Reading an integer attachment as float violates Metal's type-matching contract and crashes Apple's MTLCompilerService
+// (unable to legalize instruction in agc.read_framebuffer.Uint32...v4f32, upstream nxnative #3741).
+static inline int pso_fz_valid(const pso_skey *sk) {
+    if (!sk->fz || sk->fz_desc.kind != 1) return 1;
+    for (int q = 0; q < 8; q++)
+        if ((sk->fz_desc.fbmask >> q & 1) && pso_color_int_kind(sk->k.cfmt[q])) return 0;
+    return 1;
+}
+
 // M rows: no tile-specialized fragment or vertex layout; the object shader is carried separately
 static inline int pso_mesh_skey_parse(const char *hex, pso_skey *out) {
     if (pso_skey_parse(hex, out) || !out->vs[0] || (out->vs_stage != 4 && out->vs_stage != 7) ||

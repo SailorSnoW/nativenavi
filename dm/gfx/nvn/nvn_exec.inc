@@ -194,13 +194,7 @@ uint64_t mtl_copy_cut_count(void) { return g_copy_cuts; }
 
 // Clears a load action cannot express are drawn as one triangle over the pass. Adapted from MacNativeGames' clear_quad / clear_ds_quad (github.com/ly05010419/MacNativeGames, MIT).
 static int pf_int_kind(MTLPixelFormat f) {   // 0 float (also normalized), 1 uint, 2 int
-    switch (f) {
-        case MTLPixelFormatR8Uint: case MTLPixelFormatR16Uint: case MTLPixelFormatR32Uint: case MTLPixelFormatRG8Uint: case MTLPixelFormatRG16Uint: case MTLPixelFormatRG32Uint:
-        case MTLPixelFormatRGBA8Uint: case MTLPixelFormatRGB10A2Uint: case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA32Uint: return 1;
-        case MTLPixelFormatR8Sint: case MTLPixelFormatR16Sint: case MTLPixelFormatR32Sint: case MTLPixelFormatRG8Sint: case MTLPixelFormatRG16Sint: case MTLPixelFormatRG32Sint:
-        case MTLPixelFormatRGBA8Sint: case MTLPixelFormatRGBA16Sint: case MTLPixelFormatRGBA32Sint: return 2;
-        default: return 0;
-    }
+    return pso_color_int_kind((uint32_t)f);
 }
 static id<MTLLibrary> clr_lib(void) {
     static id<MTLLibrary> lib; static int failed;

@@ -69,11 +69,11 @@ static const char g_fsp_mark;
 static int pf_int_kind(MTLPixelFormat f);
 // The class of each colour target (bit n: unsigned, bit 8 + n: signed): the hardware writes an output's bits whatever the shader computed, so the targets say what the outputs are
 // (docs/reference/shaders.md#integer-outputs-told-by-the-pipelines-targets). Not for a merged pass.
-static int pso_cls(const pso_key *k, NvShader *fs, uint32_t *cls) {
+static int pso_cls_cfmt(const uint32_t cfmt[8], NvShader *fs, uint32_t *cls) {
     int need = 0; *cls = 0;
     for (int i = 0; i < 8; i++) {
-        if (!k->cfmt[i]) continue;
-        int kind = pf_int_kind((MTLPixelFormat)k->cfmt[i]), decl;
+        if (!cfmt[i]) continue;
+        int kind = pf_int_kind((MTLPixelFormat)cfmt[i]), decl;
         if (fs->rf.fcols_known) {
             decl = fs->rf.ucols >> i & 1 ? 1 : fs->rf.scols >> i & 1 ? 2 : fs->rf.fcols >> i & 1 ? 0 : -1;
             if (decl < 0) continue;
@@ -82,6 +82,9 @@ static int pso_cls(const pso_key *k, NvShader *fs, uint32_t *cls) {
         need |= kind != decl;
     }
     return need;
+}
+static int pso_cls(const pso_key *k, NvShader *fs, uint32_t *cls) {
+    return pso_cls_cfmt(k->cfmt, fs, cls);
 }
 // Specialized with every constant set (DMSH_UINT_FC / SINT_FC / TYPED_ALPHA_FC / TYPED_LOGIC_FC / LOGIC_FC + n); Metal ignores those the function does not declare.
 static id<MTLFunction> side_spec(id<MTLLibrary> lib, NSString *name, uint32_t cls, int at, int lo, uint32_t targets, NSError **e) {

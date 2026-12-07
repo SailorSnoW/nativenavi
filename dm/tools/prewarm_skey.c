@@ -21,7 +21,7 @@ int main(void) {
             (line[0] == 'R' ? pso_skey_parse(line + 2, &key) : pso_mesh_skey_parse(line + 2, &key)) ||
             !memchr(key.vs, 0, sizeof key.vs) || !memchr(key.fs, 0, sizeof key.fs) ||
             !library_name(key.vs) || (key.fs[0] && !library_name(key.fs)) ||
-            key.k.vs || key.k.fs || key.k.fsfn || !pso_formats_valid(key.k.cfmt, key.k.dfmt, key.k.sfmt)) {
+            key.k.vs || key.k.fs || key.k.fsfn || !pso_formats_valid(key.k.cfmt, key.k.dfmt, key.k.sfmt) || !pso_fz_valid(&key)) {
             puts("-");
             continue;
         }
