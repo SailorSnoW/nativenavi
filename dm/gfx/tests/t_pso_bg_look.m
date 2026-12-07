@@ -116,6 +116,28 @@ int main(void) { @autoreleasepool {
         CHECK(wait_lookups(), "the released lookup completes");
         g_arch4p = saved;
     }
+    // 5. Speculative qb depth/stencil guesses on the background-lookup path respect PSO_PREDICT_BUDGET (upstream nxnative #3689).
+    {   static prog_t pgs[4] = {{.serial = 990105}, {.serial = 990106}, {.serial = 990107}, {.serial = 990108}};
+        NvProg *ps[4]; uint8_t buf[1024]; size_t pos = 0;
+        memset(buf, 0, sizeof buf);
+        for (int i = 0; i < 4; i++) {
+            char tag[16]; snprintf(tag, sizeof tag, "qb%d", i);
+            ps[i] = program(library(.05f * (i + 1)), tag, 1); serial_put(pgs[i].serial, ps[i]);
+            // Put v = 0 (with depth) into g_pso so only v = 1 (qb, without depth) is proposed by prediction.
+            pso_key k; state_reset(); pso_key_fill(&k, ps[i]->sh[0], ps[i]->sh[1], (uint32_t[8]){70}, 252, 0, 1, 0);
+            hm_put_id(&g_pso, &k, [NSObject new]);
+            p_bind_program bp = {.prog = &pgs[i], .stages = 0x1f}; unsigned bsz = (unsigned)((8 + sizeof bp + 7) & ~7u);
+            op_hdr bh = {OP_BIND_PROGRAM, bsz}; memcpy(buf + pos, &bh, 8); memcpy(buf + pos + 8, &bp, sizeof bp); pos += bsz;
+            p_draw dr = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .count = 3}; unsigned dsz = (unsigned)((8 + sizeof dr + 7) & ~7u);
+            op_hdr dh = {OP_DRAW, dsz}; memcpy(buf + pos, &dh, 8); memcpy(buf + pos + 8, &dr, sizeof dr); pos += dsz;
+        }
+        op_hdr end = {OP_END, 8}; memcpy(buf + pos, &end, 8);
+        state_reset(); memset(&g_pass, 0, sizeof g_pass); g_pass.cfmt[0] = 70; g_pass.dfmt = 252; g_pass.samples = 1;
+        g_exec_next = buf; uint64_t n0 = g_bgl_n, admit0 = g_pp_admit; pso_predict_rest_(); g_exec_next = NULL;
+        CHECK(g_bgl_n == n0 + PSO_PREDICT_BUDGET, "speculative qb background lookups are capped at PSO_PREDICT_BUDGET");
+        CHECK(wait_lookups(), "budgeted qb workers finish");
+        CHECK(g_pp_admit == admit0 + PSO_PREDICT_BUDGET, "budgeted qb background lookups do not double-count g_pp_admit");
+    }
     printf("background base lookups: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 } }
