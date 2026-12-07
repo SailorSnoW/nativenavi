@@ -403,6 +403,46 @@ def swap_in(tmp, dst):
 def free_gb(p): return vol_space.free_bytes(p) / 2**30
 
 
+@contextlib.contextmanager
+def scratch_work(default_dir, gid, environ=None):
+    """Per-run WORK scratch folder: default_dir when WORK is unset, or a temporary folder under caller WORK removed when the build ends."""
+    environ = os.environ if environ is None else environ
+    override = (environ.get('WORK') or '').strip()
+    if not override:
+        default_dir = Path(default_dir)
+        default_dir.mkdir(parents=True, exist_ok=True)
+        yield default_dir
+        return
+    base = Path(os.path.expanduser(override)).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    own = Path(tempfile.mkdtemp(prefix=f'nativenavi-{gid}-', dir=base))
+    try: yield own
+    finally:
+        try: rmtree(own)
+        except OSError: pass
+
+
+SLOW_SCRATCH_FS = ('exfat', 'msdos', 'smbfs', 'nfs')   # file systems where per-shader small-file churn is slow or fragile (FSKit user-space exFAT/FAT, network SMB/NFS)
+SCRATCH_GB = 4   # free space the system's temporary folder needs to take WORK
+
+
+def scratch_environ(tmp, environ=None):
+    """Environment scratch_work reads for the build folder's tmp/: caller's, or WORK at the system's temporary folder when tmp/ is on SLOW_SCRATCH_FS."""
+    environ = os.environ if environ is None else environ
+    if (environ.get('WORK') or '').strip(): return environ
+    fs = vol_space.fs_type(tmp)
+    if fs not in SLOW_SCRATCH_FS: return environ
+    root = Path(tempfile.gettempdir())
+    root_fs = vol_space.fs_type(root)
+    if root_fs in SLOW_SCRATCH_FS:
+        say(f'the build folder is on a {fs} drive, where the shader steps\' small files are slow, and {root} is on {root_fs} too: they stay in {tmp}')
+        return environ
+    if free_gb(root) < SCRATCH_GB:
+        say(f'the build folder is on a {fs} drive, where the shader steps\' small files are slow, but {root} has less than {SCRATCH_GB} GB free: they stay in {tmp}')
+        return environ
+    return dict(environ, WORK=str(root))
+
+
 def tool_env(environ=os.environ):
     return dict(environ, PATH=os.pathsep.join([environ.get('PATH') or '/usr/bin:/bin:/usr/sbin:/sbin'] + TOOL_PATHS))
 
@@ -1844,6 +1884,11 @@ def report_profile_status(g, reg, pkg_ver, derived, artifact, patched=None):
 
 
 def main(args=None):
+    with contextlib.ExitStack() as cleanup:
+        return _main(args, cleanup)
+
+
+def _main(args, cleanup):
     args = args or parse_args([])
     PROG.mode = progress_mode(args.progress or PROGRESS)
     global ALLOW_DAMAGED; ALLOW_DAMAGED = args.allow_damaged or ALLOW_DAMAGED
@@ -1896,7 +1941,8 @@ def main(args=None):
     say('Mac app: the Mac shaders and the Mac host, packed into a Mac app' if mac_pack else 'development build: the Mac shaders and the Mac host, then the command that runs the game')
     say(f'build folder (the unpacked game files in extract/, kept for the next build): {work}')
     xlate = repo / 'dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate'
-    env.update(DM_GAME=g.id, DM_ROOT=str(work), WORK=str(work / 'tmp'))
+    work_tmp = cleanup.enter_context(scratch_work(work / 'tmp', g.id, scratch_environ(work / 'tmp')))
+    env.update(DM_GAME=g.id, DM_ROOT=str(work), WORK=str(work_tmp))
     logs = work / 'logs'
     check_prereqs(env, xlate, repo / RUST_DIR)
     picks = pick_packages(fam, have, versions)

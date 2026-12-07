@@ -6,6 +6,9 @@
 import contextlib, fcntl, hashlib, json, multiprocessing, os, re, sqlite3, threading, time
 from pathlib import Path
 
+try: import vol_space   # beside this module in dm/tools
+except ImportError: vol_space = None
+
 try: from compression import zstd
 except ImportError:
     try: from backports import zstd   # pyright: ignore[reportMissingImports]  # before Python 3.14
@@ -20,6 +23,7 @@ _TLS = threading.local()   # a compressor per thread
 SHADER_ENTRY = re.compile(r'shader/([0-9a-f]{64})/')
 WAIT = 600   # seconds another process's write may hold this one up
 _DAMAGED = ('malformed', 'not a database', 'disk image')
+NETWORK_FS = ('smbfs', 'nfs', 'afpfs', 'webdav')   # network file systems where SQLite WAL (-shm mmap + POSIX locks) and synchronous=OFF risk corruption
 DBMOVED = 1032
 READ_ONLY = None   # set only by --run
 GENERATION = re.compile(r'cas-([0-9a-f]{12})\.db')
@@ -190,6 +194,8 @@ class Store(_Files):
         self.lock = threading.RLock()   # one connection for dmsh_build.py's threads: a read or write is cheap next to a compile
         self.readers, self.wal, self.opener, self.v2 = {}, False, threading.get_ident(), True   # other threads read through their own read-only connections (_reader)
         self.full = False   # after a failed write (a full drive) no write is tried, and its batch is rolled back
+        self.resets = 0   # incremented whenever _damage() wipes and recreates the database file
+        self.network = bool(vol_space and vol_space.fs_type(self.path) in NETWORK_FS)
         self.outer = False   # SQLite may end the transaction itself on a failed write, so its own flag cannot tell
         source = readonly if readonly is not None else READ_ONLY
         if source and os.path.realpath(source) == os.path.realpath(self.path): raise ValueError('the writable and read-only shader caches must differ')
@@ -226,14 +232,21 @@ class Store(_Files):
     def _prepare(self):   # each step does nothing to a file that has it, so a reopened file takes it again
         self.db.execute('PRAGMA page_size=16384')   # only before the first table
         self.db.execute('PRAGMA auto_vacuum=INCREMENTAL')
-        # WAL: readers in other processes do not wait for the writer, and a commit needs no fsync. A drive without shared memory stays on the unsynced rollback journal.
-        self.wal = self.db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() == 'wal'
-        self.db.execute('PRAGMA synchronous=NORMAL' if self.wal else 'PRAGMA synchronous=OFF')
+        if self.network:
+            # Network file systems (SMB, NFS, ...) cannot safely share WAL's -shm mmap or tolerate synchronous=OFF; stay single-connection with a rollback journal.
+            self.db.execute('PRAGMA journal_mode=DELETE')
+            self.wal = False
+            self.db.execute('PRAGMA synchronous=NORMAL')
+        else:
+            # WAL: readers in other processes do not wait for the writer, and a commit needs no fsync. A drive without shared memory stays on the unsynced rollback journal.
+            self.wal = self.db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() == 'wal'
+            self.db.execute('PRAGMA synchronous=NORMAL' if self.wal else 'PRAGMA synchronous=OFF')
         self.v2 = 'data' not in _blob_cols(self.db)
         for s in SCHEMA if self.v2 else SCHEMA[1:]: self.db.execute(s)
 
     def _damage(self, e, force=False):
         if not force and not any(w in str(e) for w in _DAMAGED): return False
+        self.resets += 1
         self.say(f'[RED] the shader compile cache {self.path} is damaged, and is made anew: {e}')
         self._close_readers()
         with contextlib.suppress(sqlite3.Error): self.db.close()
@@ -373,7 +386,7 @@ class Store(_Files):
             if self.outer or self.db.in_transaction:
                 yield
                 return
-            was = self.full
+            was, was_resets = self.full, self.resets
             self.db.execute('BEGIN IMMEDIATE')
             self.outer = True
             try: yield
@@ -381,7 +394,7 @@ class Store(_Files):
                 if self.db.in_transaction: self.db.rollback()
                 raise
             else:
-                if self.full and not was:
+                if (self.full and not was) or self.resets != was_resets:
                     if self.db.in_transaction: self.db.rollback()
                 else:
                     try: self.db.commit()
@@ -389,6 +402,10 @@ class Store(_Files):
                         with contextlib.suppress(sqlite3.Error):
                             if self.db.in_transaction: self.db.rollback()
                         self._unwritable(e)
+                    except sqlite3.DatabaseError as e:
+                        with contextlib.suppress(sqlite3.Error):
+                            if self.db.in_transaction: self.db.rollback()
+                        if not self._damage(e): raise
             finally: self.outer = False
 
     def prune_shaders(self, keep, since):
@@ -535,7 +552,7 @@ class Served:
         for j, (here, there) in enumerate(self.pipes):
             here.close()
             if j != i: there.close()
-        return Remote(self.pipes[i][1], self.store.v2)
+        return Remote(self.pipes[i][1], self.store.v2, self.store.resets)
 
     def _serve(self, conn):
         try:
@@ -555,25 +572,25 @@ class Served:
                 if op == 'begin' and not inside:
                     try:
                         with s.batch():
-                            conn.send((True, None, s.full))
+                            conn.send((True, None, s.full, s.resets))
                             self._calls(conn, True)
                     except _Abort: pass
                     value = None
                 elif op in self.OPS: value = getattr(s, op)(*args)
                 else: raise ValueError(f'shader cache: no call {op!r}')
             except _Gone: raise
-            except Exception as e: conn.send((False, e, s.full))
-            else: conn.send((True, value, s.full))
+            except Exception as e: conn.send((False, e, s.full, s.resets))
+            else: conn.send((True, value, s.full, s.resets))
 
 
 class Remote(_Files):
     """Hashes, compresses and decompresses in the worker: a blob the file holds is linked by its digest, without its bytes"""
-    def __init__(self, conn, v2=True): self.conn, self.v2, self.lock, self.inside, self.full = conn, v2, threading.RLock(), False, False
+    def __init__(self, conn, v2=True, resets=0): self.conn, self.v2, self.lock, self.inside, self.full, self.resets = conn, v2, threading.RLock(), False, False, resets
 
     def _call(self, op, *args):
         with self.lock:
             self.conn.send((op, args))
-            ok, value, self.full = self.conn.recv()
+            ok, value, self.full, self.resets = self.conn.recv()
         if not ok: raise value
         return value
 
