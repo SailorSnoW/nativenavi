@@ -158,12 +158,14 @@ uint64_t gate_dispatch(uint64_t ret_addr, uint64_t *regs) {
                 thr_svc_enter(regs, g->orig);
                 dm_spin_wait(ret_addr, g->orig);
                 thr_svc_leave();
+                guest_pause_wait();
                 return 0;
             default: {
                 thr_svc_enter(regs, g->orig);
                 uint64_t r = svc_dispatch(g->arg, regs, g->orig);
                 thr_svc_leave();
                 if (__builtin_expect(atomic_load_explicit(&dm_reset_stop, memory_order_relaxed), 0)) dm_reset_gate(regs);
+                guest_pause_wait();
                 return r;
             }
         }

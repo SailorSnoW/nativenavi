@@ -6,7 +6,7 @@ The Mac app shows the game's settings in a [window](#the-mac-settings-window) be
 - [Graphics](#graphics): [Display mode](#display-mode), [Console mode](#console-mode), [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Render scale](#render-scale), [Dynamic resolution](#dynamic-resolution), [Screen upscaling](#screen-upscaling), [3D upscaler](#3d-upscaler), [3D upscaler sharpness](#3d-upscaler-sharpness), [HDR](#hdr)
 - [Controls](#controls): [Switch 2 controllers](#switch-2-controllers), [Press a button to join](#press-a-button-to-join), [Buttons by letter](#buttons-by-letter), [Stick dead zone](#stick-dead-zone), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Microphone](#microphone), [Microphone gain](#microphone-gain)
 - [Speedrun](#speedrun): [Speedrun timer](#speedrun-timer), [Hide during gameplay](#hide-during-gameplay), [Practice tools](#practice-tools), [Practice save](#practice-save)
-- [General](#general): [Game language](#game-language), [Discord status](#discord-status), [Reset to tested defaults](#reset-to-tested-defaults)
+- [General](#general): [Game language](#game-language), [Discord status](#discord-status), [Pause when the game window loses focus](#pause-when-the-game-window-loses-focus), [Reset to tested defaults](#reset-to-tested-defaults)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Performance HUD](#performance-hud)
 - [The Mac settings window](#the-mac-settings-window)
 - [Settings in a file](#settings-in-a-file)
@@ -172,6 +172,12 @@ The game's own languages. The app was packed with one of them; pick another here
 
 **On** by default. While the Discord app runs on the Mac, your Discord profile shows the game as what you are playing (under the game's name, with its picture): where Link is, in the game's language (Kokiri Forest, Lake Hylia), then his age, hearts and rupees and "Paused" on the pause screen, and the file's play time counting on. At the title screen it says so, with the time since the game started. The app's settings show the row only when the game's profile names the Discord application the activity appears under. Off, the game does not talk to Discord. Discord's own **Activity Privacy** settings decide who sees it. In an `env.txt`: `DM_DISCORD=0` or `1` ([the game's note](../dm/games/0400486024DEC000/README.md#discord-presence)).
 
+### Pause when the game window loses focus
+
+On the Mac, this option pauses the game, graphics, and audio while another window has focus or the game is minimized. The game resumes when its window is active again. Off by default. In `env.txt`, set `DM_PAUSE_ON_FOCUS_LOSS=1`. `DM_FOCUS_KEEP=1` (including scripted runs via `DM_KEYS` or `DM_CTL`, unless overridden with `DM_FOCUS_KEEP=0`) takes precedence.
+
+During play, **Window › Pause When Unfocused** toggles this setting for the current session.
+
 ### Reset to tested defaults
 
 Under **This window**: sets every setting back to the game's tested default; **Play** then forgets your choices, so those defaults apply, and those of later builds too ([Tested defaults](#tested-defaults)). Settings fixed by an `env.txt` or by the program that started the app stay as they are.
@@ -296,6 +302,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | HDR | `DM_HDR` | `0` Off, `2` Game's HDR |
 | Game language | `DM_LANG` | a language code, such as `ja` |
 | Display mode | `DM_FULLSCREEN` | `1` fullscreen, `0` a window |
+| Pause when the game window loses focus | `DM_PAUSE_ON_FOCUS_LOSS` | `1` on, `0` off |
 | Discord status | `DM_DISCORD` | `1`, `0` |
 | Speedrun timer | `DM_SPEEDRUN` | `1`, `0` |
 | Hide during gameplay | `DM_SPEEDRUN_HIDE` | `1`, `0` |

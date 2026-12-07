@@ -72,6 +72,8 @@ int dm_movie_hz(void);   // picture rate of the playing movie, 0 when none
 void dm_movie_picture(const void *dec, int64_t ts_ns);
 void dm_movie_stopped(const void *dec);
 void dm_audio_suspend(int on);
+void dm_audio_pause(int on);
+void dm_audren_pause(int on);
 // nn::audio::AudioOutBuffer in the SDK's layout (docs/reference/audio.md).
 typedef struct { void *next; void *ptr; uint64_t cap, size, offset; } aout_buf;   // next, data, buffer_size, data_size, data_offset
 _Static_assert(sizeof(aout_buf) == 40 && offsetof(aout_buf, ptr) == 0x08 && offsetof(aout_buf, cap) == 0x10 && offsetof(aout_buf, size) == 0x18 && offsetof(aout_buf, offset) == 0x20,

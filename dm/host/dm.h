@@ -130,8 +130,10 @@ uint64_t guest_tick_hz(void);
 int dm_detclock_enabled(void);
 void dm_fstep_settle(void);   // window size, visibility, screen or fullscreen changed, or graphics resumed
 int mtl_link_vrr_120_hz(int hz);   // nvn_display.inc: in fullscreen the 120 Hz display link paces 60 and 30 fps on a variable-refresh screen at this rate
-void guest_clock_freeze_for(int reason, int on);   // reason: 0 tick hold, 1 background, 2 system keyboard, 3 NVN prepare, 4 NVN archive init
-void guest_clock_read_wait(void);     // counts dm_clock_reads; waits while backgrounded or preparing
+enum { DM_CLOCK_MAC_FOCUS = 6 };       // Mac focus pause (DM_PAUSE_ON_FOCUS_LOSS)
+void guest_clock_freeze_for(int reason, int on);   // reason: 0 tick hold, 1 background, 2 system keyboard, 3 NVN prepare, 4 NVN archive init, 6 Mac focus pause
+void guest_clock_read_wait(void);     // counts dm_clock_reads; waits while backgrounded, preparing, or focus-paused
+void guest_pause_wait(void);          // before returning from a guest SVC or spin-wait gate during Mac focus pause
 extern __thread uint64_t dm_clock_reads;
 void dm_guest_frame_tick(void);        // every present: one fixed step under DM_DETCLOCK
 uint64_t dm_nvn_frame_count(void);

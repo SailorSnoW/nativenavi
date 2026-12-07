@@ -54,6 +54,7 @@ typedef struct {
 static aout *g_aos[AOMAX];
 static pthread_mutex_t g_aos_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_suspended;
+static int g_paused;   // No device or silent sink may consume queued PCM.
 static aout *ao(const void *g) {
     aout *a = objmap_get(g);
     if (!a) die("AudioOut %p was not created by the host", g);
@@ -510,7 +511,7 @@ static void au_start_device(void *p) {
     pthread_mutex_unlock(&g_aos_lock);
 }
 static void au_request_start(aout *a) {
-    if (!a->au || g_suspended || a->start_phase != AU_IDLE) return;
+    if (!a->au || g_suspended || g_paused || a->start_phase != AU_IDLE) return;
     a->start_phase = AU_STARTING;
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), a, au_start_device);
 }
@@ -545,7 +546,7 @@ static void *au_watchdog(void *p) {
         pthread_mutex_lock(&g_aos_lock);
         uint64_t t = now_ns(), gap = t - last; last = t;
         for (int i = 0; i < AOMAX; i++) {
-            aout *a = g_aos[i]; if (!a || !a->au) continue;
+            aout *a = g_aos[i]; if (!a || !a->au || g_paused) continue;
             uint64_t n = atomic_load_explicit(&a->cb_n, memory_order_relaxed);
             if (a->start_phase == AU_WAIT_CALLBACK) {
                 if (n != a->wd_n) {
@@ -648,8 +649,10 @@ static Result au_start_at(void *g, void *lr) {
     aout *a = ao(g);
     pthread_mutex_lock(&g_aos_lock);
     int was = atomic_exchange_explicit(&a->state, STATE_STARTED, memory_order_acq_rel);
-    au_note(a, was == STATE_STARTED ? "Start (already playing)" : g_suspended ? "Start (app in the background: the silent sink takes over for now)" : "Start", lr);
-    if (was != STATE_STARTED) {
+    au_note(a, was == STATE_STARTED ? "Start (already playing)"
+            : g_paused ? "Start (paused: playback waits for resume)"
+            : g_suspended ? "Start (app in the background: the silent sink takes over for now)" : "Start", lr);
+    if (was != STATE_STARTED && !g_paused) {
         null_start(a); au_request_start(a);
     }
     pthread_mutex_unlock(&g_aos_lock);
@@ -957,7 +960,7 @@ void dm_audio_suspend(int on) {
         if (!on) route_sync(dm_audio_output_channels());   // first: the outputs restart at the route's count
         for (int i = 0; i < AOMAX; i++) {
             aout *a = g_aos[i];
-            if (!a || !a->au) continue;
+            if (!a || !a->au || g_paused) continue;
             // otherwise buffers are not released and the game's audio pacing stalls
             if (on) {
                 au_halt(a);
@@ -968,10 +971,34 @@ void dm_audio_suspend(int on) {
     }
     pthread_mutex_unlock(&g_aos_lock);
 }
+// Preserve the playback state and queues while stopping both Core Audio and the silent sink.
+// A HAL stop already in flight will restart the device after unpausing once the silent sink is running again.
+void dm_audio_pause(int on) {
+    pthread_mutex_lock(&g_aos_lock);
+    if (g_paused != on) {
+        g_paused = on;
+        if (!on) route_sync(dm_audio_output_channels());
+        for (int i = 0; i < AOMAX; i++) {
+            aout *a = g_aos[i];
+            if (!a) continue;
+            if (on) {
+                if (atomic_load(&a->state) == STATE_STARTED) {
+                    au_halt(a);
+                    if (a->backend == BK_NULL) null_stop(a);
+                }
+                if (a->rel_sem) dispatch_semaphore_signal(a->rel_sem);   // wake host renderer waiters so they can park immediately
+            } else if (atomic_load(&a->state) == STATE_STARTED) {
+                if (a->backend == BK_NONE) null_start(a);
+                if (a->backend == BK_NULL) au_request_start(a);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_aos_lock);
+}
 // Under g_aos_lock; a start or stop the driver holds keeps the old unit until it returns. The callback reads dev_ch, set once the old unit is disposed.
 static void au_reopen(aout *a, int route) {
     au_halt(a);
-    if (a->backend == BK_NONE && atomic_load(&a->state) == STATE_STARTED) null_start(a);
+    if (!g_paused && a->backend == BK_NONE && atomic_load(&a->state) == STATE_STARTED) null_start(a);
     if (a->start_phase == AU_CANCELED || a->start_phase == AU_STOPPING) a->reset_pending = 1;
     else { au_replace(a, route); if (a->backend == BK_NULL) au_request_start(a); }
 }
@@ -985,7 +1012,7 @@ static void au_remake(aout *a, int route) {
 // A six-channel output whose unit's count differs from the route's gets a new unit (Core Audio's 6 -> 2 drops center and back).
 // Under g_aos_lock with the route read under it; not while suspended (resume syncs). Guest outputs of other counts keep theirs.
 static void route_sync(int route) {
-    if (g_suspended) return;
+    if (g_suspended || g_paused) return;
     for (int i = 0; i < AOMAX; i++) {
         aout *a = g_aos[i]; if (!a || a->reset_pending) continue;
         if (!a->au) { if (a->unit_lost) au_remake(a, route); continue; }

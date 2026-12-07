@@ -40,6 +40,7 @@ static int transfer_handles;
 uint32_t hle_new_transfer_memory(void) { transfer_handles++; return 0x1043; }
 void dm_backtrace(uint64_t fp) { (void)fp; }
 void guest_clock_read_wait(void) {}
+void guest_pause_wait(void) {}
 uint64_t guest_ns(void) { return 0; }
 uint64_t guest_ticks(void) { return 0; }
 uint64_t dm_entropy64(void) { return 0; }

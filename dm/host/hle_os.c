@@ -110,21 +110,33 @@ static void guest_clock_freeze_apply(int on) {
         atomic_store(&g_gfz, 0);
     }
 }
-// 0 tick hold, 1 background, 2 keyboard, 3 NVN prepare, 4 pipeline archive init: frozen while any holds.
+// 0 tick hold, 1 background, 2 keyboard, 3 NVN prepare, 4 pipeline archive init, 6 Mac focus pause: frozen while any holds.
 static pthread_mutex_t g_gfz_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned g_gfz_reasons;
 // Guest reads wait while one holds (docs/reference/services.md#guest-clock-reads-wait-while-the-app-is-in-the-background); host work reads the frozen clock.
-enum { GFZ_WAIT_MASK = (1u << 1) | (1u << 3) | (1u << 4) };
+enum {
+    GFZ_MAC_FOCUS = 1u << DM_CLOCK_MAC_FOCUS,
+    GFZ_WAIT_MASK = (1u << 1) | (1u << 3) | (1u << 4) | GFZ_MAC_FOCUS,
+};
 static pthread_cond_t g_gfz_cv = PTHREAD_COND_INITIALIZER;
-static _Atomic int g_gfz_wait;
+static _Atomic unsigned g_gfz_wait;
 // A run of yields that read the clock is a timed wait: the yield back-off sleeps from its start.
 __thread uint64_t dm_clock_reads;
+static void guest_wait_for(unsigned mask) {
+    pthread_mutex_lock(&g_gfz_mu);
+    while ((g_gfz_reasons & mask) && !atomic_load(&dm_reset_stop)) pthread_cond_wait(&g_gfz_cv, &g_gfz_mu);   // reset: go on to the gate's end
+    pthread_mutex_unlock(&g_gfz_mu);
+}
 void guest_clock_read_wait(void) {
     dm_clock_reads++;
-    if (!atomic_load(&g_gfz_wait) || atomic_load(&dm_host_work)) return;
-    pthread_mutex_lock(&g_gfz_mu);
-    while ((g_gfz_reasons & GFZ_WAIT_MASK) && !atomic_load(&dm_reset_stop)) pthread_cond_wait(&g_gfz_cv, &g_gfz_mu);   // reset: go on to the gate's end
-    pthread_mutex_unlock(&g_gfz_mu);
+    if (!atomic_load_explicit(&g_gfz_wait, memory_order_relaxed) || atomic_load(&dm_host_work)) return;
+    guest_wait_for(GFZ_WAIT_MASK);
+}
+void guest_pause_wait(void) {
+    if (!(atomic_load_explicit(&g_gfz_wait, memory_order_relaxed) & GFZ_MAC_FOCUS) || atomic_load_explicit(&dm_host_work, memory_order_relaxed)) return;
+    dm_thread_native_wait(1);
+    guest_wait_for(GFZ_MAC_FOCUS);
+    dm_thread_native_wait(0);
 }
 int guest_clock_frozen_for(int reason) {
     pthread_mutex_lock(&g_gfz_mu);
@@ -142,9 +154,9 @@ void guest_clock_freeze_for(int reason, int on) {
     if (on) g_gfz_reasons |= 1u << reason;
     else g_gfz_reasons &= ~(1u << reason);
     guest_clock_freeze_apply(g_gfz_reasons != 0);
-    int wait = (g_gfz_reasons & GFZ_WAIT_MASK) != 0;
-    atomic_store(&g_gfz_wait, wait);
-    if (!wait) pthread_cond_broadcast(&g_gfz_cv);   // after the clock runs again
+    unsigned wait = g_gfz_reasons & GFZ_WAIT_MASK;
+    atomic_store_explicit(&g_gfz_wait, wait, memory_order_release);
+    if (!on) pthread_cond_broadcast(&g_gfz_cv);   // after the clock runs again or a specific wait reason lifts
     pthread_mutex_unlock(&g_gfz_mu);
 }
 // DM_DETCLOCK: a fixed-seed stream keeps replays byte-for-byte comparable. getentropy, GetInfo RandomEntropy and csrng share it.

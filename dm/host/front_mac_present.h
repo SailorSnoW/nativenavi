@@ -56,3 +56,20 @@ static inline int front_mac_keep_vrr(int mode, int vrr, int want, int pick_hz, i
 // drops a startup DM_FULLSCREEN: docs/reference/frame-rate.md#a-floating-window-on-another-space-is-measured-as-covered
 static inline int front_mac_window_top(const char *env) { return env && atoi(env) != 0; }
 static inline int front_mac_want_fullscreen(const char *fs_env, int window_top) { return !window_top && fs_env && strcmp(fs_env, "0") != 0; }
+
+// DM_FOCUS_KEEP: explicit 0/1 wins; otherwise scripted runs (DM_KEYS / DM_CTL) keep focus by default.
+static inline int front_mac_keep_focus(const char *env, const char *keys, const char *ctl) {
+    if (env && *env) return atoi(env) != 0;
+    return (keys && *keys) || (ctl && *ctl);
+}
+
+static inline int front_mac_pause_on_focus_loss(const char *env, int focus_keep) {
+    return !focus_keep && env && atoi(env) != 0;
+}
+
+// Minimizing alone keeps the silent audio sink running. The optional focus pause stops it too.
+enum { FRONT_MAC_WINDOW_RUNNING, FRONT_MAC_WINDOW_MINIMIZED, FRONT_MAC_WINDOW_PAUSED };
+static inline int front_mac_window_hold(int pause_unfocused, int key, int minimized) {
+    if (pause_unfocused && (minimized || !key)) return FRONT_MAC_WINDOW_PAUSED;
+    return minimized ? FRONT_MAC_WINDOW_MINIMIZED : FRONT_MAC_WINDOW_RUNNING;
+}
