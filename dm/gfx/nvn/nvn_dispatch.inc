@@ -421,7 +421,15 @@ static void dispatch_(const p_dispatch *dp) {
     g_dispatch_dim[0] = (uint32_t)dp->x; g_dispatch_dim[1] = (uint32_t)dp->y; g_dispatch_dim[2] = (uint32_t)dp->z;   // read back by the driver segment c0
     g_c0_dim_buf = nil;
     // The table is encoded before dispatch_enc's copy-to-dispatch barrier: a sampled format view may copy its texture's pixels, which would race the dispatch.
-    if (__builtin_expect(atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0, 0)) big_prepare_shader(cs, 5);
+    if (__builtin_expect(atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0, 0)) {
+        uint64_t pg0 = atomic_load(&g_pool_gen);
+        big_prepare_shader(cs, 5);
+        // Promotion may have retired the chunk that held dp->ind; re-resolve before encoding the copy and indirect dispatch.
+        if (dp->ind && atomic_load(&g_pool_gen) != pg0) {
+            if (!mtl_gpu_addr(dp->ind, 12, &ib, &io, &ig)) { RED_ONCE(94, "indirect dispatch skipped: argument address %#llx is in no memory pool", (unsigned long long)dp->ind); return; }
+            ind_fly_put(cs->key, dp->ind, io, ib);
+        }
+    }
     encode_args(nil, cs, 5, 0);
     id<MTL4ComputeCommandEncoder> ce = dispatch_enc_cs(cs, dp->ind);
     enc_c_pso(ce, ps);

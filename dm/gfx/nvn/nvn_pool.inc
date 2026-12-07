@@ -363,7 +363,7 @@ static void pool_new_prep(pool_new *n, const void *mem, uint64_t size) {
     n->buf = pool_buf_made(mem, size, n->a, n->b);
 }
 static void pool_new_put(pool_new *n) {   // caller holds g_mu
-    if (!n->buf && g_nbig == BIG_MAX) n->buf = pool_buf_made(n->mem, n->size, n->a, n->b);
+    if (!n->buf && (g_nbig < 0 || g_nbig >= BIG_MAX)) n->buf = pool_buf_made(n->mem, n->size, n->a, n->b);
     if (!n->buf) {
         int *ch = calloc(((n->b - n->a) >> 24) + 1, sizeof *ch);
         if (!ch) MDIE("pool chunk table");
@@ -434,7 +434,7 @@ static void pool_take_out(const void *mem, NSMutableArray<id<MTLBuffer>> *gone) 
 }
 // Out of the table and past the g_pool_gen bump, a buffer is reached only by encoded submissions: with none open it waits for the last committed fence (defer_kick).
 // Read the open flag (after the bump, full fence) before g_fence, in separate statements: the commit clears it only after its ++g_fence, and one expression leaves the order open.
-static void pool_gone_release(NSMutableArray<id<MTLBuffer>> *gone) {   // caller holds g_mu
+static void pool_gone_release(NSArray<id<MTLBuffer>> *gone) {   // caller holds g_mu
     atomic_thread_fence(memory_order_seq_cst);
     uint64_t open = atomic_load(&g_sub_open);
     if (g_pool_gone_between) g_pool_gone_between();
@@ -574,7 +574,7 @@ static int big_lookup(big_pool *b, uint64_t addr, uint64_t len, const char *why,
         if (old_buf) {
             NSArray<id<MTLBuffer>> *one = @[old_buf];
             big_retire_chunks_note(one);
-            pool_gone_release((NSMutableArray<id<MTLBuffer>> *)one);
+            pool_gone_release(one);
         }
     }
     b->chunk[k] = n + 1;

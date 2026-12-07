@@ -209,7 +209,7 @@ static __attribute__((noinline)) void sh_lists_make(NvShader *sh) {
             case NVN_RB_TEXU: case NVN_RB_SAMPU: case NVN_RB_SBUFU: case NVN_RB_IMGU: case NVN_RB_TBUFU: sh->buf_idx[m++] = (uint8_t)i; break;
             default: break;
         }
-        if (sh->rf.b[i].kind == NVN_RB_SBUFU || sh->rf.b[i].kind == NVN_RB_SBUFQ || sh->rf.b[i].kind == NVN_RB_GMEM) unk = 1;
+        if (sh->rf.b[i].kind == NVN_RB_SBUFU || sh->rf.b[i].kind == NVN_RB_SBUFQ || sh->rf.b[i].kind == NVN_RB_GMEM || sh->rf.b[i].kind == NVN_RB_GMEML) unk = 1;
     }
     sh->tex_n = (uint8_t)n; sh->buf_n = (uint8_t)m; sh->has_unk_buf = (uint8_t)unk; __atomic_store_n(&sh->lists_nb, sh->rf.nb + 1, __ATOMIC_RELEASE);
     os_unfair_lock_unlock(&g_sh_lists_lock);
@@ -232,7 +232,7 @@ static void big_prepare_shader(NvShader *sh, int nvn_stage) {
             uint64_t addr = 0; const uint8_t *pb = S.push[nvn_stage == 5 ? 1 : 0];
             if (b->off + 8u <= sizeof S.push[0]) memcpy(&addr, pb + b->off, 8);
             big_prepare_addr(ucb_handle_addr(addr), "SBUFQ");
-        } else if (b->kind == NVN_RB_GMEM) {
+        } else if (b->kind == NVN_RB_GMEM || b->kind == NVN_RB_GMEML) {
             gm = 1;
         }
     }

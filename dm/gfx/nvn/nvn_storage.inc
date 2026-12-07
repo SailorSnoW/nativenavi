@@ -877,7 +877,7 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
             id<MTLBuffer> b_ = (__bridge id<MTLBuffer>)mb;
             NSUInteger al_ = tbuf_view_align((MTLPixelFormat)pf), lead_ = (NSUInteger)(mo % al_);
             uint64_t avail = b_.length > mo - lead_ ? ((b_.length - (mo - lead_)) / al_) * al_ : 0;
-            tw = avail > lead_ ? (NSUInteger)((avail - lead_) / (uint64_t)bpb) : 0;
+            tw = avail > lead_ ? MIN((NSUInteger)((avail - lead_) / (uint64_t)bpb), (NSUInteger)t->d.width) : 0;
             static int once_;
             if (!once_++) MLOG("buffer texture %p declared with %u elements of format %#x, past the buffer that holds it: viewed with the %lu that fit (later cases are not logged)", t->mem, t->d.width, t->d.format, (unsigned long)tw);
             if (!tw) return nil;

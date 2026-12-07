@@ -297,8 +297,11 @@ static void tb2_gone_drop_bufs(const void *const *bufs, int nb) {   // caller ho
         if (match) { defer_obj_release((__bridge id)g_tb2_gone[i].v); CFRelease(g_tb2_gone[i].v); memset(&g_tb2_gone[i], 0, sizeof g_tb2_gone[i]); }
     }
 }
+static __thread int g_in_encode_args;
 static int big_can_drain_now(void) {
-    return !g_enc && (!g_cb || on_sub_thread());
+    if (g_in_encode_args) return 0;
+    if (on_sub_thread()) return !g_enc;
+    return atomic_load(&g_sub_open) == 0;
 }
 // Drop every unpinned buffer-backed texture (TARGET_BUFFER / LINEAR) and its cached views whose backing MTLBuffer is in `old_bufs`, so replaced chunk buffers can deallocate instead of staying pinned.
 // When `gpu_drained` is 1, also removes those dropped textures from g_deferred and g_res immediately so res_commit reclaims them before allocating a whole-pool buffer.
@@ -392,11 +395,15 @@ static void big_promote(const void *mem, const char *why) { @autoreleasepool {
     }
     pthread_mutex_unlock(&g_mu);
     int drained = 1;
-    if (g_cb && on_sub_thread()) {
-        drained = gpu_read_wait(WS_DIAG);
-        up_wait_zero(&g_up_pending, WS_DIAG);
-        args_dirty_all();
-    } else if (!g_cb) {
+    if (on_sub_thread()) {
+        if (g_cb) {
+            drained = gpu_read_wait(WS_DIAG);
+            up_wait_zero(&g_up_pending, WS_DIAG);
+            args_dirty_all();
+        } else {
+            mtl_finish_gpu();
+        }
+    } else if (atomic_load(&g_sub_open) == 0) {
         mtl_finish_gpu();
     } else {
         drained = 0;

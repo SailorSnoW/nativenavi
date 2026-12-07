@@ -1023,8 +1023,9 @@ static void defer_drain_buffers(CFSetRef bufs) { @autoreleasepool {
     pthread_mutex_lock(&g_smu);
     for (NvDeferredRelease *d in ready) {
         id obj = d->object;
-        if (obj && [obj conformsToProtocol:@protocol(MTLResource)] && !own_retire_locked(obj)) d->keep_resident = 1;
-        else if (obj && [obj conformsToProtocol:@protocol(MTLTexture)]) d->keep_resident = 0;
+        if (!obj || d->keep_resident || ![obj conformsToProtocol:@protocol(MTLResource)]) continue;
+        if (!own_retire_locked(obj)) d->keep_resident = 1;
+        else if ([obj conformsToProtocol:@protocol(MTLTexture)]) d->keep_resident = 0;
     }
     pthread_mutex_unlock(&g_smu);
     for (NvDeferredRelease *d in ready) {

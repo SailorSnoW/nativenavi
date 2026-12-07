@@ -145,8 +145,8 @@ static uint64_t support_gpu(void) { static uint64_t gpu; if (!gpu) gpu = support
 // disjoint, entry 0 empty, unused entries at ~0. Only pools given an address are listed, each resident; a replaced table goes through deferred release.
 static id<MTLBuffer> g_gmem_buf;
 static uint64_t g_gmem_gen;
-static id<MTLBuffer> gmem_map(void) {
-    if (big_can_drain_now()) big_prepare_gmem();
+static id<MTLBuffer> gmem_map_ex(int can_drain) {
+    if (can_drain && big_can_drain_now()) big_prepare_gmem();
     uint64_t gen = atomic_load(&g_pool_gen);
     if (g_gmem_buf && g_gmem_gen == gen) return g_gmem_buf;
     id<MTLBuffer> b = [g_dev newBufferWithLength:DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY options:MTLResourceStorageModeShared];
@@ -190,6 +190,7 @@ static id<MTLBuffer> gmem_map(void) {
     { static int said; if (!said++) MLOG("raw global memory: pool table of %d ranges (pool generation %llu), rebuilt whenever a pool comes or goes", n - 1, (unsigned long long)gen); }
     return b;
 }
+static id<MTLBuffer> gmem_map(void) { return gmem_map_ex(1); }
 static uint64_t __attribute__((unused)) gmem_map_gpu(void) { return gmem_map().gpuAddress; }
 // A raw pointer in a fixed storage-buffer word can reach a pool no getter handed out: found before the draw, and gmem_commit_patch gives every block the complete table.
 static void gmem_discover(NvShader *sh, int stage) {
@@ -239,7 +240,8 @@ static void gmem_commit_patch(void) {
     int n = g_gmem_nslots; g_gmem_nslots = 0;
     if (!n || !g_gmem_buf) return;
     uint64_t was = g_gmem_buf.gpuAddress; int lag = atomic_load(&g_pool_gen) != g_gmem_gen;
-    id<MTLBuffer> map = gmem_map(); uint64_t cur = map.gpuAddress;
+    // cb_seal() runs after rp_flush() and before mtl_sub_commit() attaches its fence/callbacks: never drain/commit g_cb from here.
+    id<MTLBuffer> map = gmem_map_ex(0); uint64_t cur = map.gpuAddress;
     g_gmem_words += (uint64_t)n;
     for (int i = 0; i < n; i++) {
         const gmem_slot *k = &g_gmem_slots[i];
@@ -1063,6 +1065,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
     }
     uint64_t pgen = pool_gen_cur();
     os_unfair_lock_lock(&g_rmu);   // the game thread grows and rewrites the registration tables
+    g_in_encode_args = 1;
     for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i];
         int reg = b->reg, aid = b->aid;
@@ -1424,6 +1427,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
         }
     }
     #undef USE
+    g_in_encode_args = 0;
     os_unfair_lock_unlock(&g_rmu);
     if (render_binding && (id)g_enc != (id)en) return 0;   // a binding ended the pass (texture upgrade): the draw binds again in the next one
     args_check_addresses(&sh->rf, slots, arg_len, nvn_stage);
