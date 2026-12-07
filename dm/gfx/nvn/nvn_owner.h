@@ -65,10 +65,13 @@ int own_view_drop_stale(uint64_t k, id view);        // 1: no longer valid, and 
 // A texture made again with more usage: every name of `from` moves to `to` (a new epoch), then `put` is published under serial. One hold of g_smu.
 int own_upgrade(id from, id to, uint64_t serial, id put);
 // Shared textures another one drew over (nvn_owner.m says why); stamps in the replay layer's clock, 0 = none
-typedef struct { uint32_t use, wr; } own_use;   // last use (read or write), last GPU write
+typedef struct {
+    uint32_t use, wr;   // last use (read or write), last GPU write
+    const void *shared_storage;   // identity of a leased allocation shared by several texture descriptions, or NULL
+} own_use;
 typedef int (*own_use_fn)(id o, own_use *u);    // 0: a texture the release does not cover
 typedef struct { uint32_t n, serials, pinned; uint64_t bytes; } own_dead_stats;
-// Up to max covered entries go: idle since now - idle, not looked up in ALIAS_IDLE frames (or ALIAS_IDLE_SUBS submissions), unpinned, and written over by another entry of their pool.
+// Up to max covered entries go: idle since now - idle, not looked up in ALIAS_IDLE frames (or ALIAS_IDLE_SUBS submissions), unpinned, and written over by another entry of their pool with independent backing.
 // *serials (malloc'ed, caller frees; NULL when none) lists the serials whose entries went
 own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use_of, uint32_t max, uint64_t **serials, uint32_t *nserials);
 // A pool's Finalize: its sharing entries, its live textures' entries and every serial entry naming one of them, of `also`, or a part or view of one go

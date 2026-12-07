@@ -606,7 +606,7 @@ static int rh_fits(const tex_t *t, MTLTextureUsage usage) {
 static id<MTLTexture> rh_texture(const tex_t *t, MTLTextureDescriptor *d) { return rh_fits(t, d.usage) ? rh_place(d) : nil; }
 // Shared render targets drawn over (nvn_owner.m own_alias_dead_locked): per texture, its last use and last GPU write in g_tu_now's clock. A pool walk stamps nothing
 // (it resolves every ID). Under g_tu_lk, a leaf lock
-typedef struct { uint32_t use, wr, pass; } tu_rec;
+typedef struct { own_use stamp; uint32_t pass; } tu_rec;
 static os_unfair_lock g_tu_lk = OS_UNFAIR_LOCK_INIT;
 static nvn_hmap g_tu = {.klen = sizeof(uintptr_t)};
 static uint32_t g_tu_now = 1, g_tu_pass_no;   // deciseconds since the first submission + 1 (0 = none)
@@ -627,14 +627,18 @@ static void tu_stamp(id o, int wrote) {
     os_unfair_lock_lock(&g_tu_lk);
     tu_rec *r = tu_find(o);
     if (r) {
-        r->use = now;
-        if (wrote) r->wr = now;
+        r->stamp.use = now;
+        if (wrote) r->stamp.wr = now;
     }
     os_unfair_lock_unlock(&g_tu_lk);
 }
 static void tu_wrote(id o) { tu_stamp(o, 1); }
 static void tu_register(id<MTLTexture> t, uint64_t serial) {
     uintptr_t k = (uintptr_t)(__bridge void *)t;
+    // The texture retains this owner for its lifetime. Only compare its identity while the sharing table holds the texture.
+    id owner = objc_getAssociatedObject(t, &g_image_heap_owner_key);
+    if (!owner) owner = objc_getAssociatedObject(t, &g_rh_owner_key);
+    const void *storage = (__bridge const void *)owner;
     os_unfair_lock_lock(&g_tu_lk);
     tu_rec *r = nvn_hm_get(&g_tu, &k);
     if (!r) {
@@ -642,7 +646,7 @@ static void tu_register(id<MTLTexture> t, uint64_t serial) {
         if (!r) MDIE("the render target use records");
         nvn_hm_put(&g_tu, &k, r);
     }
-    *r = (tu_rec){g_tu_now, 0, g_tu_pass_no};
+    *r = (tu_rec){.stamp = {.use = g_tu_now, .shared_storage = storage}, .pass = g_tu_pass_no};
     if (g_tu_gone.n && nvn_hm_del(&g_tu_gone, &serial)) g_tu_remade++;
     os_unfair_lock_unlock(&g_tu_lk);
 }

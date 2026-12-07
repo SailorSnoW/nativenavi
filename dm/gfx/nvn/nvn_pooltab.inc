@@ -991,7 +991,7 @@ static int tu_use_of(id o, own_use *u) {
     uintptr_t k = (uintptr_t)(__bridge void *)o;
     os_unfair_lock_lock(&g_tu_lk);
     tu_rec *r = nvn_hm_get(&g_tu, &k);
-    if (r) { r->pass = g_tu_pass_no; u->use = r->use; u->wr = r->wr; }
+    if (r) { r->pass = g_tu_pass_no; *u = r->stamp; }
     os_unfair_lock_unlock(&g_tu_lk);
     return r != NULL;
 }
@@ -1006,7 +1006,7 @@ static void tu_pass(void) { @autoreleasepool {
             const treg_t *r = &g_treg[i];
             if (!r->ok || !r->view || r->used < since) continue;
             tu_rec *rec = tu_find((__bridge id)r->view);
-            if (rec && rec->use < r->used) rec->use = r->used;
+            if (rec && rec->stamp.use < r->used) rec->stamp.use = r->used;
         }
         os_unfair_lock_unlock(&g_tu_lk);
     }
