@@ -689,6 +689,7 @@ def finish(key, w, j, c1):
     except ValueError as e: return 'float atomic add rewrite failed', str(e)[:160], None
     try: src = dmsh_rewrite.gather_offsets(src)
     except ValueError as e: return 'gather offsets rewrite failed', str(e)[:160], None
+    src = dmsh_rewrite.ldsm_barriers(src)   # LDSM's brackets order device memory too; before hmma_msl, whose helper has barriers of its own
     try: src = dmsh_rewrite.hmma_msl(src)
     except ValueError as e: return 'HMMA rewrite failed', str(e)[:160], None
     try: src = dmsh_rewrite.shared_store_msl(src)

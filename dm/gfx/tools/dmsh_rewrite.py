@@ -88,6 +88,16 @@ def tg_fence(src, kernel=False):
 def tg_fence_counts(src):
     return len(re.findall(r'\bdmsh_tg_fence\(\);', src)), src.count(TG_BARRIER.split('   ')[1])
 
+# LDSM's brackets: on Apple's AGX1 GPUs (M1/M2 applegpu_g13s/g14s and A14-A16 g13p/g14p/g15p; verified with metal-tt 32023.922.4, macOS 27.2.1),
+# Apple's backend emits no hardware barrier instruction for simdgroup_barrier(mem_flags::mem_threadgroup), letting a subsequent threadgroup store overtake
+# an in-flight LDSM read (docs/reference/shaders.md#translated-hmma-network-shaders-scatter-wrong-values). Adding mem_device makes AGX1 emit the 2-byte
+# memory fence `f5 96` (zero extra instructions on M3+/A17+), matching spirv-cross/tg_spill flag order so spilled kernels do not duplicate mem_device.
+LDSM_BARRIER = 'simdgroup_barrier(mem_flags::mem_threadgroup)'
+LDSM_BARRIER_DEVICE = 'simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)'
+def ldsm_barriers(src):
+    """LDSM's brackets order device memory as well: on AGX1 (M1/M2, A14-A16) that emits the hardware memory fence `f5 96` so the barrier waits for in-flight reads"""
+    return src.replace(LDSM_BARRIER, LDSM_BARRIER_DEVICE) if LDSM_BARRIER in src else src
+
 # RED.F32 reaches the MSL as a compare-and-swap loop (the translator's storage buffers are uint arrays): the exact loop spirv-cross writes becomes one
 # atomic_fetch_add, its retry flag kept as false (docs/reference/shaders.md#float-atomics-in-storage-memory). spvFAdd too: one atomic add has nothing to contract
 FLOAT_ADD = re.compile(r'(?m)^(?P<ind> *)bool (?P<again>_\d+);\n(?P=ind)do\n(?P=ind)\{\n'
