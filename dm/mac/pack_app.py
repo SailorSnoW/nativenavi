@@ -166,7 +166,8 @@ def sign(app, identity, codesign, nested=()):   # no --options runtime (see the 
     strip_detritus(app)   # on exFAT codesign's attribute is a "._name" file again: the signature verifies without it, and a later --force would refuse it
 
 
-# Data bundles: each large input in a code bundle of its own in Contents/PlugIns, linked into Contents/Resources: the app's seal takes a nested bundle's
+# Data bundles: each large input sits directly in a signed code bundle of its own in Contents/PlugIns, read directly by launcher.c (no symlinks in
+# Contents/Resources, which macOS SMB can expose as 1,067-byte XSym files): the app's seal takes a nested bundle's
 # code directory hash alone, so a pack that changes only the host signs in a second. A bundle is cloned from the replaced app only when <out.app>.key says
 # the same inputs made it and its files are as left (the seal does not read them). macOS moves change times of cloned files after the fact: a file whose
 # change time alone differs is compared with its recorded SHA-256. docs/reference/packing.md#every-second-build-signs-the-whole-mac-app-again
@@ -435,28 +436,27 @@ def pack(a):
     if fonts: copy(fonts, dm / 'font', False)
     if a.env_file: shutil.copyfile(a.env_file, dm / 'env.txt')
     if a.settings: shutil.copyfile(a.settings, dm / 'launcher.json')
-    msl_dst = res / 'msl' / (a.msl_name or shader_lib.name_of(msl))
+    msl_name = a.msl_name or shader_lib.name_of(msl)
     old_app = out if out.is_dir() else None
     took = {f[0]: f[1:] for f in inputs['files']}
     common = [DATA_FORMAT, a.sign, str(codesign), digest(codesign), a.bundle_id or a.title_id]
     data, fresh = {}, []
     def place(name, top, label, inputs, fill):
-        b = data_bundle(c, name); link = res / top
+        b = data_bundle(c, name)
         data[name] = hashlib.sha256(json.dumps(common + [name, top, inputs], sort_keys=True).encode()).hexdigest()
         if data_reused(old_app, previous, name, data[name], b): step(f'{label} (reused, signed)')
         else:
             step(label); data_shell(b, name, a.bundle_id or f'org.nativenavi.{a.title_id.lower()}'); (b / 'Contents/Resources' / top).parent.mkdir(parents=True, exist_ok=True)
             fill(b / 'Contents/Resources' / top); fresh.append(b)
-        link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(os.path.relpath(b / 'Contents/Resources' / top, link.parent))
     image = msls[0] if is_chain_library(msl) and len(msls) == 1 and msls[0].suffix == '.img' else None
     read = {}
     def fill_msl(d):
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             whole = pool.submit(digest, image) if image else None
-            d.mkdir(parents=True); copy_msl(msl, msls, d / msl_dst.name, clone['msl'])
+            d.mkdir(parents=True); copy_msl(msl, msls, d / msl_name, clone['msl'])
             if whole: read[str(image)] = whole.result()
     lib_code = [digest(Path(shader_lib.__file__)), digest(Path(rfs.__file__))]
-    place('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_dst.name, [took[str(p)] for p in msls]], fill_msl)
+    place('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_name, [took[str(p)] for p in msls]], fill_msl)
     if aoc: place('AddOnContent', 'aoc', 'add-on content', inventory(aoc), lambda d: copy([aoc], d, clone['aoc']))
     if pso: place('PipelineArchive', 'pso', 'pipeline archive', [took[str(p)] for p in pso], lambda d: (d.mkdir(parents=True), copy(pso, d, clone['pso'])))
     rtop = 'romfs.img' if romfs.is_file() else 'romfs'
@@ -466,7 +466,7 @@ def pack(a):
     if nso_syms.audio_input_capable(mods):
         info['NSMicrophoneUsageDescription'] = f'{a.name} uses the microphone for in-game audio input.'
     if commit: info['DMCommit'] = commit
-    if msl_dst.name.startswith('b-'): info['DMChain'] = msl_dst.name[2:]
+    if msl_name.startswith('b-'): info['DMChain'] = msl_name[2:]
     (c / 'Info.plist').write_bytes(plistlib.dumps(info))
     (c / 'PkgInfo').write_text('APPL????')
     step(f'signing ({"ad-hoc" if a.sign == "-" else a.sign})'); sign(tmp, a.sign, codesign, fresh)

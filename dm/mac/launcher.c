@@ -67,6 +67,18 @@ static int modules_present(const char *dm) {
     return 1;
 }
 
+static void nested_asset(char *out, size_t size, const char *contents, const char *bundle, const char *name) {
+    snprintf(out, size, "%s/PlugIns/%s.bundle/Contents/Resources/%s", contents, bundle, name);
+}
+
+static int bundle_directory(char *out, size_t size, const char *contents, const char *res, const char *bundle, const char *name) {
+    struct stat st;
+    nested_asset(out, size, contents, bundle, name);
+    if (!stat(out, &st) && S_ISDIR(st.st_mode)) return 1;
+    snprintf(out, size, "%s/%s", res, name);
+    return !stat(out, &st) && S_ISDIR(st.st_mode);
+}
+
 static void mkdirs(const char *path) {
     char p[PATH_MAX]; snprintf(p, sizeof p, "%s", path);
     for (char *s = p + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(p, 0755); *s = '/'; }
@@ -164,7 +176,7 @@ int main(int argc, char **argv) {
     char contents[PATH_MAX], res[PATH_MAX], host[PATH_MAX], dm[PATH_MAX], romfs[PATH_MAX], p[PATH_MAX];
     snprintf(contents, sizeof contents, "%s", exe); *strrchr(contents, '/') = 0; *strrchr(contents, '/') = 0;
     snprintf(res, sizeof res, "%s/Resources", contents); snprintf(host, sizeof host, "%s/MacOS/dmhost", contents);
-    snprintf(dm, sizeof dm, "%s/dm", res); snprintf(romfs, sizeof romfs, "%s/romfs", res);
+    snprintf(dm, sizeof dm, "%s/dm", res);
     char name[256] = "NativeNavi", id[64] = "", marker[512] = "", lang[32] = "";
     if (!info_string("CFBundleName", name, sizeof name)) snprintf(name, sizeof name, "NativeNavi");
     info_string("DMRomfsMarker", marker, sizeof marker); info_string("DMLanguage", lang, sizeof lang);
@@ -172,14 +184,24 @@ int main(int argc, char **argv) {
         alert(name, "This app has no title ID in its Info.plist (DMTitleID): pack it again with build_app.py --platform mac-app.");
         return 1;
     }
-    struct stat st; snprintf(p, sizeof p, "%s/romfs.img", res);
-    int valid_romfs;
-    if (!stat(p, &st)) {
-        romfs_img *image = romfs_image_open(p); valid_romfs = image != NULL;
-        romfs_image_close(image); snprintf(romfs, sizeof romfs, "%s", p);
-    } else { snprintf(p, sizeof p, "%s/%s", romfs, marker); valid_romfs = !stat(p, &st); }
+    struct stat st;
+    nested_asset(romfs, sizeof romfs, contents, "GameData", "romfs.img");
+    romfs_img *image = romfs_image_open(romfs);
+    if (!image) {
+        snprintf(romfs, sizeof romfs, "%s/romfs.img", res);
+        image = romfs_image_open(romfs);
+    }
+    int valid_romfs = image != NULL;
+    romfs_image_close(image);
+    if (!valid_romfs) {
+        valid_romfs = bundle_directory(romfs, sizeof romfs, contents, res, "GameData", "romfs");
+        if (valid_romfs && *marker) {
+            snprintf(p, sizeof p, "%s/%s", romfs, marker);
+            valid_romfs = !stat(p, &st);
+        }
+    }
     if (access(host, X_OK) || !valid_romfs || !modules_present(dm)) {
-        alert(name, "The game data inside this app is missing or incomplete (Contents/Resources/romfs.img, Contents/Resources/dm or Contents/MacOS/dmhost): pack it again with build_app.py --platform mac-app.");
+        alert(name, "The game data inside this app is missing or incomplete (RomFS, Contents/Resources/dm or Contents/MacOS/dmhost): pack it again with build_app.py --platform mac-app.");
         return 1;
     }
     const char *home = getenv("HOME"); if (!home || !*home) return 1;
@@ -213,11 +235,11 @@ int main(int argc, char **argv) {
     microphone_at_launch();
     setenv("DM_ROOT", sup, 0); setenv("DM_ROMFS", romfs, 0); setenv("DM_TEMP", temp, 0);
     snprintf(p, sizeof p, "%s/Library/Application Support/NativeNavi/system", home); setenv("DM_SYSTEM_DIR", p, 0);
-    snprintf(p, sizeof p, "%s/msl", res); setenv("DM_MSL_DIR", p, 0);
+    bundle_directory(p, sizeof p, contents, res, "ShaderLibraries", "msl"); setenv("DM_MSL_DIR", p, 0);
     snprintf(p, sizeof p, "%s/font", dm); setenv("DM_FONT_DIR", p, 0);
     snprintf(p, sizeof p, "%s/shader_map.tsv", dm); if (!stat(p, &st)) setenv("DM_NVN_SHMAP", p, 0);
-    snprintf(p, sizeof p, "%s/aoc", res); if (!stat(p, &st)) setenv("DM_AOC_DIR", p, 0);
-    snprintf(p, sizeof p, "%s/pso", res); if (!stat(p, &st)) setenv("DM_PSO_BUNDLE", p, 0);
+    if (bundle_directory(p, sizeof p, contents, res, "AddOnContent", "aoc")) setenv("DM_AOC_DIR", p, 0);
+    if (bundle_directory(p, sizeof p, contents, res, "PipelineArchive", "pso")) setenv("DM_PSO_BUNDLE", p, 0);
     if (*lang) setenv("DM_LANG", lang, 0);
     setenv("DM_WINDOW", "1", 0); setenv("DM_AUDIO", "1", 0);
     if (chdir(sup)) { fprintf(stderr, "[RED] launcher: cannot enter %s\n", sup); return 1; }

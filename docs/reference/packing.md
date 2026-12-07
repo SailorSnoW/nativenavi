@@ -227,6 +227,13 @@ The packing script (`scripts/build_app.py`, `scripts/pack_nup.py`): the NUP, the
 - **Fix:** each pipe has a dispatch source of its own (`readabilityHandler`, `read()` of up to 64 KiB into an `AsyncStream`), so the two streams are read independently. The readers and the wait for the exit status are tasks of their own instead of children of the caller's: a cancel ends a cancelled task's iteration of an `AsyncStream`, and after a Stop the tool's last lines and its exit status (143) must still come; with the faster reader the status was lost to that race. A test harness of `Tool.swift` (outside the app, with its log moved) checked lines once a second with a quiet stderr (each at once), 300,000 lines on each stream at the same time (all of them, in order), and 20 cancels of a tool that answers SIGTERM (its last line and 143 each time).
 - **Found on:** the first build of [Ocarina of Time](../../dm/games/0400486024DEC000/README.md) through the app, on a Mac without the app's Python and Rust: its v131072 NUP had gone through unpacking, the rewrite and the shader split, and 4,486 of 42,847 Mac shaders, with the window still on the Rust step.
 
+### A signed Mac app on SMB reports missing game data
+
+- **Symptom:** a completed Mac app alerts that its game data is missing or incomplete. The RomFS and shader libraries are still present in its signed data bundles.
+- **Cause:** `pack_app.py` placed compatibility symlinks in `Contents/Resources` (`romfs` / `romfs.img`, `msl`, `aoc`, `pso`) pointing into `Contents/PlugIns/<Name>.bundle`, and `launcher.c` read through them. On macOS SMB shares, those symlinks can appear as 1,067-byte regular files starting with `XSym`, so the launcher tried to open the `XSym` file as a RomFS image.
+- **Fix:** `dm/mac/pack_app.py` stops creating the `Contents/Resources` compatibility symlinks; existing signed data bundles in `Contents/PlugIns` remain reusable on repack. `dm/mac/launcher.c` reads `Contents/PlugIns/<Bundle>.bundle/Contents/Resources/...` directly (`GameData`, `ShaderLibraries`, `AddOnContent`, `PipelineArchive`), falling back to `Contents/Resources` only for older pre-data-bundle apps. Tests: `dm/tools/tests/test_nsp_mac_app.py` (`test_smb_link_placeholders`, `test_legacy_resources_layout_fallback`).
+- **Found on:** Super Smash Bros. Ultimate 13.0.5 packed to a Synology SMB share in nxnative ([PR #3765](https://github.com/seedds/nxnative/pull/3765)). Applies to every Mac app.
+
 ## RomFS images
 
 ### A reboot packs a RomFS image again
