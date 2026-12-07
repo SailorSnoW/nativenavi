@@ -333,12 +333,17 @@ static void post_run(post_rec *r, uint64_t c0, uint64_t c1) {
         else if (ops[i].kind == POST_BUFFER_COPY) nvn_dirty_gpu_written(ops[i].addr, ops[i].copy_end - ops[i].addr);
         else if (ops[i].kind == 3) {
             if (ops[i].mode == VIS_ZERO) { g_vis_acc = 0; continue; }
-            vis_list *l = ops[i].vis;
-            for (int k = 0; k < l->n; k++) {
-                g_vis_acc += ((const uint64_t *)((__bridge id<MTLBuffer>)l->s[k].buf).contents)[l->s[k].slot];
-                CFRelease(l->s[k].buf);
+            if (ops[i].v) {
+                g_vis_acc += ((const uint64_t *)((__bridge id<MTLBuffer>)ops[i].vis).contents)[ops[i].type];
+                CFRelease(ops[i].vis);
+            } else if (ops[i].vis) {
+                vis_list *l = ops[i].vis;
+                for (int k = 0; k < l->n; k++) {
+                    g_vis_acc += ((const uint64_t *)((__bridge id<MTLBuffer>)l->s[k].buf).contents)[l->s[k].slot];
+                    CFRelease(l->s[k].buf);
+                }
+                free(l);
             }
-            free(l);
             if (ops[i].mode == VIS_REPORT) { uint64_t rec[2] = {g_vis_acc, gpu_ticks()}; memcpy((void *)ops[i].addr, rec, sizeof rec); }
         }
         else {   // a timestamp report's counter field is 0, as on the GPU
@@ -421,7 +426,7 @@ uint64_t mtl_sub_commit(void) {
     rt_preserve_bound();   // the game may reuse completed command memory: bindings must not point into its texture snapshots
     queue_program_preserve();   // submitted metadata may retire while these programs stay bound
     uint64_t fence = ++g_fence;
-    if (g_nvs) { post((post_op){3, NULL, VIS_FOLD, 0, 0, 0, vis_snapshot()}); vis_clear(); }
+    if (g_nvs) vis_post(VIS_FOLD, 0);
     gw_commit(fence); rc_commit(fence);
     if (g_vis_ring_i >= 0) g_vis_ring[g_vis_ring_i].fence = fence;
     int n = g_npost;
@@ -465,7 +470,7 @@ uint64_t mtl_sub_commit(void) {
             atomic_store(&g_last_commit_error, 1);
             res_top_once(cb.error);
             static int n, nv;
-            int victim = [cb.error.description containsString:@"InnocentVictim"];
+            int victim = gpu_err_only_victim(cb.error, 0, 0);
             if (victim ? nv++ < 1 : n++ < 8) MLOG("[RED] command buffer error details fence=%llu: %s | GPU %.3f→%.3f", (unsigned long long)fence, cb.error.description.UTF8String, cb.GPUStartTime, cb.GPUEndTime);
             if (!victim) MLOG("[RED] state of the failed submission fence=%llu: frame %llu; since the last submission: passes +%llu, first texture uploads +%llu, re-uploads +%llu, serial table changes +%llu; deferred-release queue %lu",
                               (unsigned long long)fence, (unsigned long long)cctx.frame, (unsigned long long)cctx.dpass, (unsigned long long)cctx.dup, (unsigned long long)cctx.dreup,

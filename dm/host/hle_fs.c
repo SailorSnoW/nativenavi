@@ -20,6 +20,7 @@
 
 #define RES_PATH_NOT_FOUND 0x202u      // module 2, description 1
 #define RES_PATH_EXISTS    0x402u      // module 2, description 2
+#define RES_MOUNT_NAME_EXISTS 0x7802u  // module 2, description 60: ResultMountNameAlreadyExists
 #define RES_RENAME_OTHER_FS 0x2F2402u  // 2-6034 ResultRenameToOtherFileSystem
 enum { MODE_READ = 1, MODE_WRITE = 2, MODE_APPEND = 4 };
 enum { ENT_DIR = 0, ENT_FILE = 1 };
@@ -218,9 +219,11 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nmnt; i++)
         if (mnt_named(&g_mnt[i], name)) {
-            // A different account's save under this name must not resolve to the old one.
+            // A second save caller does not own the first caller's mount.
+            // Returning success would let either caller unmount the active transaction.
             const char *backing = g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir;
-            Result r = !strcmp(backing, dir) && g_mnt[i].ro == ro ? RES_OK : RES_PATH_EXISTS;
+            Result r = RES_MOUNT_NAME_EXISTS;
+            if (!txn) r = !strcmp(backing, dir) && g_mnt[i].ro == ro ? RES_OK : RES_PATH_EXISTS;
             pthread_mutex_unlock(&g_lock); return r;
         }
     if (g_nmnt >= MAX_MOUNT) die("mount table full");

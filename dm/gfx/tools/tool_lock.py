@@ -14,7 +14,11 @@ def tools_now():
     t['xlate_source'] = xlate_embedded()
     sc = shutil.which(SPIRV_CROSS)
     t['spirv-cross'] = sha16(sc) if sc else 'missing'
-    t['metal_macosx'] = (subprocess.run(['xcrun', '-sdk', 'macosx', 'metal', '--version'], capture_output=True, text=True).stdout.splitlines()[0:1] or ['missing'])[0]
+    r = subprocess.run(['xcrun', '-sdk', 'macosx', 'metal', '--version'], capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout:
+        # A prior sandboxed xcrun call can poison $TMPDIR/xcrun_db with a negative cryptexd MetalToolchain entry.
+        r = subprocess.run(['xcrun', '--kill-cache', '-sdk', 'macosx', 'metal', '--version'], capture_output=True, text=True)
+    t['metal_macosx'] = (r.stdout.splitlines() or ['missing'])[0]
     return t
 
 NO_RUN = 'does not run'

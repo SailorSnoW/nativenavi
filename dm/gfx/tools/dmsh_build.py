@@ -92,12 +92,16 @@ def cache_meta_path(key): return f'index/{key}.json'
 def cache_path(digest): return f'shader/{digest}'
 CAS_USED = '_b_cas.txt'   # the cache_path digests of the last full build, one per line
 
-# Finished outputs are staged in the cache under this folder's name and leave the disk (commit); the next build of the folder clears a stopped one's stage
+# Finished outputs are written to a scratch folder inside WORK (STAGE_DIR), staged in the cache under this folder's name and removed from scratch (commit);
+# the image is written from the cache to out at the end (publish_library), so no loose per-shader files touch the output volume.
 STAGE = 'stage/' + hashlib.sha256(os.path.realpath(out).encode()).hexdigest()[:16]
+STAGE_DIR = ''   # in-flight scratch folder inside WORK (w/out-mac); falls back to out when unset
+def stage_dir() -> str: return STAGE_DIR or out
+
 def output(name):
     """On disk while in flight, else staged; for a partial build, from the image it builds on. None when there is none"""
     try:
-        with open(os.path.join(out, name), 'rb') as f: return f.read()
+        with open(os.path.join(stage_dir(), name), 'rb') as f: return f.read()
     except FileNotFoundError: pass
     data = STORE.get(f'{STAGE}/mac/{name}')
     if data is not None or not want: return data
@@ -112,23 +116,40 @@ def output_of(name) -> bytes:
     return data
 
 def commit(key='', names=None):
-    """A cache that cannot take one rolls the whole batch back, and the files stay on disk, where publish_library finds them"""
+    """A cache that cannot take one (full drive or damaged cache reset) rolls the whole batch back, and the files stay on disk, where publish_library finds them"""
     staged = []
+    before = getattr(STORE, 'resets', 0)
     with STORE.batch():
-        for n in (names if names is not None else [n for n in os.listdir(out) if n.startswith(key + '_')]):
-            p = os.path.join(out, n)
-            if n.startswith('.') or '.tmp' in n or not os.path.isfile(p): continue
-            STORE.put_file(f'{STAGE}/mac/{n}', p)
-            staged.append(p)
-    if not STORE.full:
+        d = stage_dir()
+        if os.path.isdir(d):
+            for n in (names if names is not None else [n for n in os.listdir(d) if n.startswith(key + '_')]):
+                p = os.path.join(d, n)
+                if n.startswith('.') or '.tmp' in n or not os.path.isfile(p): continue
+                STORE.put_file(f'{STAGE}/mac/{n}', p)
+                staged.append(p)
+    if not STORE.full and getattr(STORE, 'resets', 0) == before:
         for p in staged: os.unlink(p)
 
 def publish_library(on_progress=None):   # on_progress: shader_lib.write's
     """Files left on disk win over staged ones. When the image cannot be written, a full build out of space stops without unpacking onto the full drive; otherwise
     the staged outputs go back into the folder"""
     d = out
+    sd = stage_dir()
     image = shader_lib.image_of(d)
     prefix = f'{STAGE}/mac/'
+    def check_reset(remove_image=False):
+        if getattr(STORE, 'resets', 0) == globals().get('STAGE_RESETS', 0): return
+        if remove_image:
+            try: os.unlink(image)
+            except OSError: pass
+        if not want:
+            for stamp_dir in {d, sd}:
+                try: os.unlink(os.path.join(stamp_dir, dmsh_chain.STAMP))
+                except OSError: pass
+        STORE.delete_prefix(prefix)
+        sys.exit(f'[RED] the shader compile cache was reset during this build, dropping staged outputs; {image} was not written. '
+                 f'Run the build again (or set DMSH_CAS to a local drive if the build folder is on a network share)')
+    check_reset()
     files, share = {}, {}   # share: the outputs of one cache blob, or of one range of the old image, written once (shader_lib.write)
     if OLD_IMAGE is not None:
         old = romfs.Image(OLD_IMAGE)
@@ -138,20 +159,28 @@ def publish_library(on_progress=None):   # on_progress: shader_lib.write's
             files[name] = str(OLD_IMAGE / name)
             share[name] = ('old', *old.entry(k)[:2])
     staged = STORE.blob_ids(prefix)
+    check_reset()
     for n, blob in staged.items():
         files[n[len(prefix):]] = (lambda n=n: STORE.get(n))
         share[n[len(prefix):]] = ('blob', blob)
-    for n in os.listdir(d):
-        if not n.startswith('.') and '.tmp' not in n and os.path.isfile(os.path.join(d, n)):
-            files[n] = os.path.join(d, n)
-            share.pop(n, None)
-    try: shader_lib.write(files, image, on_progress=on_progress, share=share)
+    for src_dir in (d, sd) if sd != d else (d,):
+        if not os.path.isdir(src_dir): continue
+        for n in os.listdir(src_dir):
+            if not n.startswith('.') and '.tmp' not in n and os.path.isfile(os.path.join(src_dir, n)):
+                files[n] = os.path.join(src_dir, n)
+                share.pop(n, None)
+    try:
+        os.makedirs(os.path.dirname(image), exist_ok=True)
+        shader_lib.write(files, image, on_progress=on_progress, share=share)
+        check_reset(remove_image=True)
     except (OSError, ValueError) as e:
+        check_reset(remove_image=True)
         cache_full = getattr(STORE, 'full', False)
         def stop(why, err2=None):
             if not want:
-                try: os.unlink(os.path.join(d, dmsh_chain.STAMP))
-                except OSError: pass
+                for stamp_dir in {d, sd}:
+                    try: os.unlink(os.path.join(stamp_dir, dmsh_chain.STAMP))
+                    except OSError: pass
             hint = ('The shader cache filled up earlier in this build, so only the shaders cached before that will be reused' if cache_full
                     else 'The shaders compiled so far are in the shader cache, and a build again in this work folder takes them from there')
             action = 'free space on the drive and build again' if errno.ENOSPC in (getattr(e, 'errno', None), getattr(err2, 'errno', None)) else 'fix the error and build again'
@@ -160,6 +189,15 @@ def publish_library(on_progress=None):   # on_progress: shader_lib.write's
             stop(f'could not write {image}: {e}')
         written = []
         try:
+            os.makedirs(d, exist_ok=True)
+            if sd != d and os.path.isdir(sd):
+                for n in os.listdir(sd):
+                    src = os.path.join(sd, n)
+                    if n.startswith('.') or '.tmp' in n or not os.path.isfile(src): continue
+                    dst = os.path.join(d, n)
+                    if not os.path.exists(dst):
+                        shutil.copyfile(src, dst)
+                        written.append(dst)
             for n in staged:
                 dst = os.path.join(d, n[len(prefix):])
                 if not os.path.exists(dst) and STORE.to_file(n, dst): written.append(dst)
@@ -177,7 +215,7 @@ def cache_outputs(key, digest, cached=False):
     root = cache_path(digest)
     required = [key + '_b.json', key + '_b.metal', key + '_b.metallib']
     have = STORE.names(f'{root}/mac/') if cached else set()
-    if not all(f'{root}/mac/{n}' in have if cached else os.path.exists(os.path.join(out, n)) for n in required): return None
+    if not all(f'{root}/mac/{n}' in have if cached else os.path.exists(os.path.join(stage_dir(), n)) for n in required): return None
     return root, required
 
 def restore_cache(key, digest):
@@ -186,7 +224,7 @@ def restore_cache(key, digest):
     root, names = found
     for name in names:
         src = f'{root}/mac/{name}'
-        dst = os.path.join(out, name)
+        dst = os.path.join(stage_dir(), name)
         if name.endswith('.json'):
             data = STORE.get(src)
             if data is None: return False
@@ -218,7 +256,7 @@ def publish_cache(key, digest, rule_fp, code_fp):
     root, names = found
     with STORE.batch():   # a stop leaves the whole entry or none of it
         for name in names:
-            src = os.path.join(out, name)
+            src = os.path.join(stage_dir(), name)
             if name.endswith('.json'):
                 value = json.load(open(src))
                 for field in ('fetch', 'vin', 'pull', 'alpha', 'logic', 'chain_metal_cut'):
@@ -230,7 +268,7 @@ def publish_cache(key, digest, rule_fp, code_fp):
 def write_refl(key, refl, cut=False):
     recorded = MTL.with_compiler('mac', refl)
     if cut: recorded['chain_metal_cut'] = True
-    atomic_json(os.path.join(out, key + '_b.json'), recorded)
+    atomic_json(os.path.join(stage_dir(), key + '_b.json'), recorded)
 
 VIN_STATS = collections.Counter()
 PULL_STATS = collections.Counter()
@@ -241,7 +279,7 @@ LD_STATS = collections.Counter()
 def pull_finish(key, full, refl):
     """<key>_bp of a vertex shader with stage inputs (dmsh_pull.py); none without them or when the variant does not fit. Changes refl; the caller writes it"""
     if refl['stage'] != 'vs': return refl
-    lib = os.path.join(out, key + '_bp.metallib')
+    lib = os.path.join(stage_dir(), key + '_bp.metallib')
     refl.pop('pull', None)
     def drop():
         try: os.unlink(lib)
@@ -271,7 +309,7 @@ def pull_finish(key, full, refl):
 def vin_finish(key, full, refl):
     """<key>_bv of a vertex shader with integer inputs (dmsh_vin.py). Changes refl; the caller writes it"""
     if refl['stage'] != 'vs': return refl
-    lib = os.path.join(out, key + '_bv.metallib')
+    lib = os.path.join(stage_dir(), key + '_bv.metallib')
     refl.pop('vin', None)
     def drop():
         try: os.unlink(lib)
@@ -316,7 +354,7 @@ def vs_libraries(key, msl, full):
             groups = [set(n.values()) for n in (pn, vn) if n]
             u = os.path.join(w, f'{key}_bu_mac.metal')
             open(u, 'w').write(src)
-            try: MTL.compile_split('mac', u, [os.path.join(out, key + n + '.metallib') for n in names], lambda lib, groups=groups: dmsh_side.cut(lib, *groups))
+            try: MTL.compile_split('mac', u, [os.path.join(stage_dir(), key + n + '.metallib') for n in names], lambda lib, groups=groups: dmsh_side.cut(lib, *groups))
             finally: os.unlink(u)
             cut = True
         except (subprocess.CalledProcessError, ValueError) as e: why = str(e)[:120]
@@ -331,7 +369,7 @@ def vs_libraries(key, msl, full):
                 VIN_STATS['inputs'] += len(shadows)
                 VIN_STATS['float only'] += sum(1 for s in shadows if 'sint' not in s and 'uint' not in s)
             return {k: refl[k] for k in ('pull', 'vin') if k in refl}, cut
-    MTL.compile('mac', msl, os.path.join(out, key + '_b.metallib'))
+    MTL.compile('mac', msl, os.path.join(stage_dir(), key + '_b.metallib'))
     if why:   # a source that does not compile at all is the caller's failure, not the unit's
         PULL_STATS['unit failed'] += 1
         print(f'[RED] {key}: its libraries do not build from one compile ({why}): each is compiled from its own source', flush=True)
@@ -355,7 +393,7 @@ def ps_libraries(key, msl, full, bindings):
     source does not compile"""
     def drop(*suffixes):
         for s in suffixes:
-            try: os.unlink(os.path.join(out, key + s + '.metallib'))
+            try: os.unlink(os.path.join(stage_dir(), key + s + '.metallib'))
             except FileNotFoundError: pass
     src, info = dmsh_side.unit(full)
     typed = {'main0_u'} if re.search(r'\bfragment\s+main0_out_u\s+main0_u\s*\(', full) else set()
@@ -369,7 +407,7 @@ def ps_libraries(key, msl, full, bindings):
         u = os.path.join(w, key + '_bu.metal')
         open(u, 'w').write(unit)
         try:
-            MTL.compile_split('mac', u, [os.path.join(out, key + n + '.metallib') for n in names], lambda lib, groups=groups: dmsh_side.cut(lib, *groups))
+            MTL.compile_split('mac', u, [os.path.join(stage_dir(), key + n + '.metallib') for n in names], lambda lib, groups=groups: dmsh_side.cut(lib, *groups))
         except (subprocess.CalledProcessError, ValueError) as e:
             if fetch:
                 BF_STATS['failed'] += 1
@@ -389,11 +427,11 @@ def ps_libraries(key, msl, full, bindings):
     drop('_bx', '_bf')
     plain = late_discard(key, full)
     plain = dmsh_varying.pixel(plain, VARYING.get(key))
-    if plain is full: MTL.compile('mac', msl, os.path.join(out, key + '_b.metallib'))
+    if plain is full: MTL.compile('mac', msl, os.path.join(stage_dir(), key + '_b.metallib'))
     else:
         u = os.path.join(w, key + '_bu.metal')
         open(u, 'w').write(plain)
-        try: MTL.compile('mac', u, os.path.join(out, key + '_b.metallib'))
+        try: MTL.compile('mac', u, os.path.join(stage_dir(), key + '_b.metallib'))
         finally: os.unlink(u)
     return {}, plain is not full
 
@@ -657,7 +695,7 @@ def _ep_drop(x, ids):   # OpEntryPoint: model, function, nul-terminated name in 
 def finish(key, w, j, c1):
     name, k = loc[key]
     msl = os.path.join(w, key + '.metal')
-    lib = os.path.join(out, key + '_b.metallib')
+    lib = os.path.join(stage_dir(), key + '_b.metallib')
     if j['stage'] == 'vs': spv_single_lane(os.path.join(w, key + '.spv'))
     r = dmsh_pch.spawn_run([SPIRV_CROSS, *XC, os.path.join(w, key + '.spv'), '--output', msl], capture_output=True, text=True)
     if r.returncode: return 'MSL failed', r.stderr.strip()[:160], None
@@ -689,6 +727,7 @@ def finish(key, w, j, c1):
     except ValueError as e: return 'float atomic add rewrite failed', str(e)[:160], None
     try: src = dmsh_rewrite.gather_offsets(src)
     except ValueError as e: return 'gather offsets rewrite failed', str(e)[:160], None
+    src = dmsh_rewrite.ldsm_barriers(src)   # LDSM's brackets order device memory too; before hmma_msl, whose helper has barriers of its own
     try: src = dmsh_rewrite.hmma_msl(src)
     except ValueError as e: return 'HMMA rewrite failed', str(e)[:160], None
     try: src = dmsh_rewrite.shared_store_msl(src)
@@ -799,7 +838,7 @@ def finish(key, w, j, c1):
         fu = None; early_src = ''
         try: side, cut = compile_libraries()
         except subprocess.CalledProcessError as e: return 'metal failed', str(e)[:160], None
-    clone(msl, os.path.join(out, key + '_b.metal'))
+    clone(msl, os.path.join(stage_dir(), key + '_b.metal'))
     entry = re.search(r'(vertex|fragment|kernel)\s+\S+\s+(\w+)\s*\(', src)
     dr = dmsh_reflect.drv_reads(src)
     tgf = dmsh_rewrite.tg_fence_counts(src)
@@ -840,11 +879,12 @@ if not want:
     shutil.rmtree(out, ignore_errors=True)
     shader_lib.remove_image(out)
 elif os.path.isfile(shader_lib.image_of(out)): OLD_IMAGE = romfs.Path(shader_lib.image_of(out))
-os.makedirs(out, exist_ok=True)
-for _n in os.listdir(out):
-    _m = OUT_KEY.match(_n)
-    if _m and owned_output(_m.group(1)): os.unlink(os.path.join(out, _n))
-if STAMP_BEFORE != INPUTS and os.path.exists(os.path.join(out, dmsh_chain.STAMP)): os.unlink(os.path.join(out, dmsh_chain.STAMP))
+os.makedirs(os.path.dirname(out), exist_ok=True)
+if os.path.isdir(out):
+    for _n in os.listdir(out):
+        _m = OUT_KEY.match(_n)
+        if _m and owned_output(_m.group(1)): os.unlink(os.path.join(out, _n))
+    if STAMP_BEFORE != INPUTS and os.path.exists(os.path.join(out, dmsh_chain.STAMP)): os.unlink(os.path.join(out, dmsh_chain.STAMP))
 STORE.delete_prefix(STAGE + '/')
 
 def sweep_work(root):
@@ -866,6 +906,8 @@ _work = os.environ.get('WORK') or tempfile.gettempdir()
 sweep_work(_work)
 w = tempfile.mkdtemp(prefix='dmsh_', dir=_work)
 with open(os.path.join(w, 'pid'), 'w') as _f: _f.write(str(os.getpid()))
+STAGE_DIR = os.path.join(w, 'out-mac')
+os.makedirs(STAGE_DIR, exist_ok=True)
 MTL = dmsh_mtlcache.Cache(STORE, {'mac': ('macosx', MAC_RECORD, mac_compile)}, w)
 # first the libraries earlier chain versions left (b-*/ and b-*.img here, DMSH_PREFILL's roots)
 for _root in [cache_root] + [x for x in os.environ.get('DMSH_PREFILL', '').split(os.pathsep) if x]:
@@ -953,11 +995,11 @@ def fin(key, wb):
             refl = json.loads(output_of(key + '_b.json'))
             src = output_of(key + '_b.metal').decode() if refl['stage'] in ('ps', 'vs') else ''
             if refl['stage'] == 'vs':
-                side, cut = vs_libraries(key, os.path.join(out, key + '_b.metal'), src)
+                side, cut = vs_libraries(key, os.path.join(stage_dir(), key + '_b.metal'), src)
                 refl.update(side)
                 write_refl(key, refl, cut)
             if refl['stage'] == 'ps':
-                side, cut = ps_libraries(key, os.path.join(out, key + '_b.metal'), src, refl['bindings'])   # stored without the side-library reflection (publish_cache)
+                side, cut = ps_libraries(key, os.path.join(stage_dir(), key + '_b.metal'), src, refl['bindings'])   # stored without the side-library reflection (publish_cache)
                 refl.update(side)
                 write_refl(key, refl, cut)
             return key, 'ok', '', refl
@@ -1015,6 +1057,7 @@ if px:
     assert SERVED is not None
     SERVED.start()
 # Paired vertex shaders read their pixel shaders' MSL (vs_pad), so they go last, once every shader before them is finished
+STAGE_RESETS = getattr(STORE, 'resets', 0)   # resets before staging starts (startup / prefill) are harmless; any reset after this loses staged outputs
 batches = [b[i:i + BATCH] for b in ([k for k in keys if k not in PAIRS], [k for k in keys if k in PAIRS]) for i in range(0, len(b), BATCH)]
 res, busy = [], []
 def collect(left):
@@ -1022,6 +1065,14 @@ def collect(left):
         wb, fs = busy.pop(0)
         res.extend(results(fs))
         shutil.rmtree(wb, ignore_errors=True)
+        if getattr(STORE, 'resets', 0) != globals().get('STAGE_RESETS', 0):
+            if px: px.shutdown(cancel_futures=True)
+            shutil.rmtree(w, ignore_errors=True)
+            if PROGRESS:
+                try: os.unlink(PROGRESS)
+                except FileNotFoundError: pass
+            sys.exit('[RED] the shader compile cache was reset during this build, dropping staged outputs; stopping before publishing an incomplete library. '
+                     'Run the build again (or set DMSH_CAS to a local drive if the build folder is on a network share)')
 try:
     with cf.ThreadPoolExecutor(1) as tx, cf.ThreadPoolExecutor(NJ) as ex:
         nxt = tx.submit(translate, batches[0]) if batches else None
@@ -1037,7 +1088,6 @@ except cf.process.BrokenProcessPool:
     sys.exit(f'[RED] a shader build worker process stopped (killed, or out of memory) with {len(keys) - len(res)} of {len(keys)} shaders unfinished; run the build again, '
              f'with fewer workers (DMSH_PROCS) if memory ran out, or with DMSH_PROCS=0 (threads) if it stops again: what it finished is in the cache')
 if px: px.shutdown()
-shutil.rmtree(w, ignore_errors=True)
 st = collections.Counter(r[1] for r in res)
 print(f'shaders {len(res)}: ok {st["ok"]}, ' + ', '.join(f'{k} {v}' for k, v in st.items() if k != 'ok'))
 print(f'shader cache: hit {PRE_STATS["hit"]}, rebuilt {PRE_STATS["miss"]}')
@@ -1078,13 +1128,14 @@ for e, n in nt.most_common(8): print(f'  queries without an answer {n:5d}  {e}')
 tm = collections.Counter(nn[len('translator: '):] for x in ok for nn in x['notes'] if nn.startswith('translator: '))
 for e, n in tm.most_common(12): print(f'  translator {n:6d} in {sum(e in [nn[len("translator: "):] for nn in x["notes"]] for x in ok):5d} shaders  {e}')
 shader_regressions.report_losses(ok)
-json.dump([{'key': r[0], 'st': r[1], 'err': r[2]} for r in res], open(os.path.join(out, '_b_build.json'), 'w'), ensure_ascii=False)
+json.dump([{'key': r[0], 'st': r[1], 'err': r[2]} for r in res], open(os.path.join(stage_dir(), '_b_build.json'), 'w'), ensure_ascii=False)
 if not want:
     # Before the stamp, so a stamped folder always has its list (prune_shader_cache keeps these entries)
-    with open(os.path.join(out, CAS_USED + '.tmp'), 'w') as _f: _f.write(''.join(d + '\n' for d in sorted(set(digests.values()))))
-    os.replace(os.path.join(out, CAS_USED + '.tmp'), os.path.join(out, CAS_USED))
-if not want: dmsh_chain.write_stamp(out, GAME.id, INPUTS)   # a build stopped on a full drive leaves no stamp beside a library it could not write
+    with open(os.path.join(stage_dir(), CAS_USED + '.tmp'), 'w') as _f: _f.write(''.join(d + '\n' for d in sorted(set(digests.values()))))
+    os.replace(os.path.join(stage_dir(), CAS_USED + '.tmp'), os.path.join(stage_dir(), CAS_USED))
+if not want: dmsh_chain.write_stamp(stage_dir(), GAME.id, INPUTS)   # a build stopped on a full drive leaves no stamp beside a library it could not write
 publish_library(lambda done, total, size: progress('writing the library image', done, total, force=done == total, unit='files', bytes=size))
+if 'w' in globals(): shutil.rmtree(w, ignore_errors=True)
 if not want: print(f'library stamp: game {GAME.id}, inputs {INPUTS}', flush=True)
 if not want:
     for _tool, _table, _step in (('c1_guard.py', 'c1_full.tsv', 'c1 guard'), ('cb_extent.py', 'cb_extent.tsv', 'uniform read extents')):

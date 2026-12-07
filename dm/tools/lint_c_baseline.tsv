@@ -24,10 +24,7 @@ dm/gfx/nvn/nvn_present.inc	bugprone-suspicious-memory-comparison	1
 dm/gfx/nvn/nvn_present.inc	clang-analyzer-nullability.NullablePassedToNonnull	4
 dm/gfx/nvn/nvn_present.inc	clang-analyzer-unix.cstring.NullArg	1
 dm/gfx/nvn/nvn_prewarm.inc	bugprone-signed-char-misuse	1
-dm/gfx/nvn/nvn_prewarm.inc	bugprone-suspicious-memory-comparison	1
-dm/gfx/nvn/nvn_pso.inc	bugprone-suspicious-memory-comparison	1
 dm/gfx/nvn/nvn_rec.h	clang-analyzer-nullability.NullablePassedToNonnull	1
-dm/gfx/nvn/nvn_scan.inc	bugprone-suspicious-memory-comparison	1
 dm/gfx/nvn/nvn_shader.inc	bugprone-misplaced-widening-cast	1
 dm/gfx/nvn/nvn_shader.inc	clang-analyzer-nullability.NullablePassedToNonnull	1
 dm/gfx/nvn/nvn_submit.inc	clang-analyzer-nullability.NullablePassedToNonnull	2

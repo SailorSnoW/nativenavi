@@ -15,6 +15,14 @@ except ImportError:
     except ImportError: zstd = None
 
 
+def _lz4_block(data, size):
+    import lz4.block
+    try: out = lz4.block.decompress(bytes(data), uncompressed_size=size)
+    except lz4.block.LZ4BlockError as e: raise ValueError(f'LZ4 block decompression failed: {e}') from e
+    if len(out) != size: raise ValueError(f'LZ4 block size {len(out)} != {size}')
+    return out
+
+
 class Error(Exception): pass
 
 
@@ -24,6 +32,9 @@ PKG = struct.Struct('<QIIIIBBHIQI20x')
 DIR = struct.Struct('<IIIIQ')
 FILE = struct.Struct('<IIQQQ32sBBH12x')
 TLV = struct.Struct('<HHI')
+LZ4B = 2
+LZ4B_HEADER = struct.Struct('<4sIII')
+LZ4B_OFFSET = struct.Struct('<Q')
 NO_DIR = 0xFFFFFFFF
 BASE, UPDATE, ADDON = 0, 1, 2
 KINDS = ('base', 'update', 'addon', 'addon_update', 'system')
@@ -100,7 +111,7 @@ class Nup:
         self.files = []
         for _ in range(nfiles):
             o, n, size, eoff, esz, sha, codec, cflags, _ = FILE.unpack_from(toc, p); p += FILE.size
-            if codec not in (0, 1) or cflags: raise Error(f'{self.path}: file {name(o, n)!r} uses codec {codec}; this reads raw and zstd')
+            if codec not in (0, 1, LZ4B) or cflags: raise Error(f'{self.path}: file {name(o, n)!r} uses unsupported codec {codec} or codec flags {cflags:#x}')
             if size and (eoff < self.blob or eoff + esz > fsize or eoff % 16 or not esz or codec == 0 and esz != size): raise Error(f'{self.path}: file {name(o, n)!r} out of bounds')
             if not size and (eoff or esz or codec): raise Error(f'{self.path}: empty file {name(o, n)!r} with data')
             self.files.append((name(o, n), size, sha, eoff, esz, codec))
@@ -161,6 +172,44 @@ class Nup:
     READ_CHUNK = 4 << 20
     DECODE_CHUNK = 1 << 20
 
+    def _lz4b_blocks(self, i):
+        """Decode the blocks of the NUP codec 2 (LZ4B) framing proposed in a55uka/nup#43."""
+        name, size, _, start, extent_size, _ = self.files[i]
+        where = f'{self.path}: {os.fsdecode(name)}'
+        if extent_size < LZ4B_HEADER.size:
+            raise Error(f'{where}: truncated LZ4B header')
+        magic, shift, count, flags = LZ4B_HEADER.unpack_from(self.mm, start)
+        if magic != b'LZ4B' or not 12 <= shift <= 16 or flags:
+            raise Error(f'{where}: invalid LZ4B header')
+        block_size = 1 << shift
+        if count != (size + block_size - 1) // block_size:
+            raise Error(f'{where}: invalid LZ4B block count')
+        table = start + LZ4B_HEADER.size
+        table_size = LZ4B_HEADER.size + LZ4B_OFFSET.size * (count + 1)
+        if table_size > extent_size:
+            raise Error(f'{where}: truncated LZ4B offset table')
+        first, = LZ4B_OFFSET.unpack_from(self.mm, table)
+        last, = LZ4B_OFFSET.unpack_from(self.mm, table + LZ4B_OFFSET.size * count)
+        if first != table_size or last != extent_size:
+            raise Error(f'{where}: invalid LZ4B extent bounds')
+        block_start = first
+        for block in range(count):
+            block_end, = LZ4B_OFFSET.unpack_from(self.mm, table + LZ4B_OFFSET.size * (block + 1))
+            raw_size = min(block_size, size - block * block_size)
+            stored_size = block_end - block_start
+            if not 0 < stored_size <= raw_size or block_end > extent_size:
+                raise Error(f'{where}: invalid LZ4B block {block} bounds')
+            data = self.mm[start + block_start:start + block_end]
+            if stored_size < raw_size:
+                try:
+                    data = _lz4_block(data, raw_size)
+                except ImportError as e:
+                    raise Error('reading LZ4B NUP files needs the lz4 module: pip install lz4') from e
+                except ValueError as e:
+                    raise Error(f'{where}: LZ4B block {block}: {e}') from e
+            yield data
+            block_start = block_end
+
     def copy(self, i, out):
         name, size, sha, eoff, esz, codec = self.files[i]
         h, n = hashlib.sha256(), 0
@@ -176,6 +225,9 @@ class Nup:
                 for p in range(eoff, eoff + esz, 8 << 20):
                     with view[p:min(p + (8 << 20), eoff + esz)] as chunk:
                         put(chunk)
+            elif codec == LZ4B:
+                for block in self._lz4b_blocks(i):
+                    put(block)
             elif size:
                 if zstd is None: raise Error('reading a NUP needs the zstd module: compression.zstd (Python 3.14+) or pip install backports.zstd')
                 d = zstd.ZstdDecompressor()
@@ -205,7 +257,7 @@ class Sink:
 
 def verify(n, say=print):
     """Every file against its size and SHA-256, writing nothing (--verify). Reports each damaged file and goes on, so one pass lists them all; returns how many."""
-    if zstd is None and any(f[5] for f in n.files):
+    if zstd is None and any(f[5] == 1 for f in n.files):
         raise Error('checking a NUP needs the zstd module: compression.zstd (Python 3.14+) or pip install backports.zstd')
     sink, bad = Sink(), 0
     for i in range(len(n.files)):

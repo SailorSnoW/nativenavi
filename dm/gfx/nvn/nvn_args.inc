@@ -146,6 +146,7 @@ static uint64_t support_gpu(void) { static uint64_t gpu; if (!gpu) gpu = support
 static id<MTLBuffer> g_gmem_buf;
 static uint64_t g_gmem_gen;
 static id<MTLBuffer> gmem_map(void) {
+    if (big_can_drain_now()) big_prepare_gmem();
     uint64_t gen = atomic_load(&g_pool_gen);
     if (g_gmem_buf && g_gmem_gen == gen) return g_gmem_buf;
     id<MTLBuffer> b = [g_dev newBufferWithLength:DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY options:MTLResourceStorageModeShared];
@@ -154,7 +155,7 @@ static id<MTLBuffer> gmem_map(void) {
     { uint64_t self = b.gpuAddress; memcpy(t + 16, &self, sizeof self); }   // entry 0's delta: where a raw twin's load that misses its slot reads (zeros, entry 0's start and end)
     int n = 1, over = 0; uint64_t end = 0;
     pthread_mutex_lock(&g_mu);
-    for (int k = 0; k < g_nbig; k++) if (!g_big[k].full && addr_meets(g_big[k].lo, g_big[k].hi)) big_full(&g_big[k], "raw global memory's pool table");
+    for (int k = 0; k < g_nbig; k++) if (!g_big[k].full && addr_meets(g_big[k].lo, g_big[k].hi)) big_full_locked(&g_big[k], "raw global memory's pool table");
     gen = atomic_load(&g_pool_gen); pidx_sort();
     for (int k = 0; k < g_npool; k++) {
         pool_ent *p = &g_pools[g_pidx[k]];
@@ -676,15 +677,12 @@ static void cbs_report(const cbs_list *l, const char *where, uint64_t nth) {   /
          l->nz > 0 ? l->z[0] : "", l->nz > 1 ? "; " : "", l->nz > 1 ? l->z[1] : "", l->nz > 2 ? "; " : "", l->nz > 2 ? l->z[2] : "", l->nz > 3 ? "; " : "", l->nz > 3 ? l->z[3] : "", (unsigned long long)g_za_total);
 }
 static void cbs_feedback(cbs_list *l, NSError *err, const char *where) {
-    if (err && l) {
-        NSString *d = err.description;
-        if (![d containsString:@"InnocentVictim"] && ![d containsString:@"SubmissionsIgnored"]) {
-            pthread_mutex_lock(&g_cbs_mu);
-            uint64_t nth = ++g_cbs_failures;
-            cbs_tally_add(l);
-            if (nth <= CBS_REPORTS) cbs_report(l, where, nth);
-            pthread_mutex_unlock(&g_cbs_mu);
-        }
+    if (err && l && !gpu_err_only_victim(err, 1, 0)) {
+        pthread_mutex_lock(&g_cbs_mu);
+        uint64_t nth = ++g_cbs_failures;
+        cbs_tally_add(l);
+        if (nth <= CBS_REPORTS) cbs_report(l, where, nth);
+        pthread_mutex_unlock(&g_cbs_mu);
     }
     free(l);
 }
@@ -781,7 +779,7 @@ static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, u
 static __attribute__((noinline)) uint64_t cbuf_slot_u_slow(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) { return cbuf_slot(sh, nvn_stage, b, use); }
 static inline __attribute__((always_inline)) uint64_t cbuf_slot_u(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, uint64_t pgen, __unsafe_unretained id<MTLBuffer> *use) {
     int reg = b->reg; const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL; void *mb; uint64_t gpu;
-    if (u && u->addr && __builtin_expect(ub_bound(u->size) >= 4u * b->fixw, 1) && cb_gpu_addr(nvn_stage, reg, u->addr, u->size ? u->size : 1, pgen, &mb, &gpu)
+    if (u && u->addr && u->size && __builtin_expect(ub_bound(u->size) >= 4u * b->fixw, 1) && cb_gpu_addr(nvn_stage, reg, u->addr, u->size, pgen, &mb, &gpu)
         && (!g_nubd || !ubd_hits(u->addr, u->addr + cb_len(sh, reg, u->size)))) {
         *use = (__bridge id<MTLBuffer>)mb;
         return __builtin_expect(mtl_ub_snap_mode() != 0, 1) ? ub_snap(u->addr, cb_len(sh, reg, u->size), u->size, gpu, use) : gpu;
@@ -791,11 +789,11 @@ static inline __attribute__((always_inline)) uint64_t cbuf_slot_u(__unsafe_unret
 static uint64_t cbuf_slot(__unsafe_unretained NvShader *sh, int nvn_stage, const nvn_rbind *b, __unsafe_unretained id<MTLBuffer> *use) {   // *use is not retained: a pool's buffer, the zero bank or an arena block, each held by its table
     int reg = b->reg; const p_bind_buf *u = reg < 16 ? &S.ubo[nvn_stage][reg] : NULL;
     void *mb; uint64_t mo, gpu;
-    if (!u || !u->addr || !mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &gpu)) {
-        // a slot the game bound empty (address 0, size 0) reads 0 on Maxwell: noted once; never bound or in no pool stays red
-        if (u && !u->addr && !u->size && (S.ubo_set[nvn_stage] >> reg & 1)) {
+    if (!u || !u->addr || !u->size || !mtl_gpu_addr(u->addr, u->size, &mb, &mo, &gpu)) {
+        // a slot the game bound empty (size 0) reads 0 on Maxwell: noted once; never bound or in no pool stays red
+        if (u && !u->size && (S.ubo_set[nvn_stage] >> reg & 1)) {
             static int noted;
-            if (!noted++) MLOG("stage %d cb%d is bound empty by the game (address 0, size 0): shader %s reads it as 0, as a read past a binding's size is (frame %llu)", nvn_stage, reg, sh->key, (unsigned long long)atomic_load(&g_cur_frame));
+            if (!noted++) MLOG("stage %d cb%d is bound empty by the game (address %#llx, size 0): shader %s reads it as 0, as a read past a binding's size is (frame %llu)", nvn_stage, reg, (unsigned long long)u->addr, sh->key, (unsigned long long)atomic_load(&g_cur_frame));
             *use = zero_bank(); return zero_bank_gpu();
         }
         if (cb_miss_first(sh->key, nvn_stage, reg, u && u->addr)) {
@@ -1073,7 +1071,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             __unsafe_unretained id<MTLBuffer> use; slots[aid] = cbuf_slot_u(sh, nvn_stage, b, pgen, &use);
             USE(use, MTLResourceUsageRead);
             void *mb; uint64_t mo, g_;
-            if (bl && u && u->addr && mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &g_)) {
+            if (bl && u && u->addr && u->size && mtl_gpu_addr(u->addr, u->size, &mb, &mo, &g_)) {
                 PD("B %llu st%d cb reg%d addr=%#llx size=%llu pool=%#llx+%#llx f=%g,%g,%g,%g", g_stat_pass, nvn_stage, reg, (unsigned long long)u->addr, (unsigned long long)u->size,
                    (unsigned long long)(u->addr - mo), (unsigned long long)mo, ((float *)u->addr)[0], ((float *)u->addr)[1], ((float *)u->addr)[2], ((float *)u->addr)[3]);
                 // DM_NVN_CBDUMP=directory: whole uniform blocks to disk by guest address; DM_NVN_CBDUMP_KEY=shader key: only that shader's draws
@@ -1290,16 +1288,22 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
         } else if (b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_UBOP) {
             const p_bind_buf *u = reg < 16 ? (b->kind == NVN_RB_UBOP ? &S.ubo[nvn_stage][reg] : &S.ssbo[nvn_stage][reg]) : NULL;
             void *mb; uint64_t mo, gpu;
-            if (u && u->addr && mtl_gpu_addr(u->addr, u->size ? u->size : 1, &mb, &mo, &gpu)) {
+            int hit = u && u->addr && u->size && mtl_gpu_addr(u->addr, u->size, &mb, &mo, &gpu);
+            if (!hit && u && u->addr && u->size > 1) {
+                uint64_t plo = 0, phi = 0;
+                uint64_t clamped = mtl_pool_span(u->addr, &plo, &phi) && phi > u->addr && u->size > phi - u->addr ? phi - u->addr : 1;
+                hit = mtl_gpu_addr(u->addr, clamped, &mb, &mo, &gpu) || (clamped > 1 && mtl_gpu_addr(u->addr, 1, &mb, &mo, &gpu));
+            }
+            if (hit) {
                 slots[aid] = gpu;
                 USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead);
                 if (b->rw && b->kind == NVN_RB_SBUFP && !(reg < 32 && (sh->sb_ro >> reg & 1))) sbw_note(u->addr, sbw_len(u->size, mb, mo), SBW_GPU);   // sb_ro (cb_extent.tsv): slots the shader never writes
             } else { slots[aid] = dummy_buf_gpu(); USE(dummy_buf(), MTLResourceUsageRead); }
-            if (bl) PD("B %llu st%d sbufp reg%d %s addr=%#llx size=%llu %s", g_stat_pass, nvn_stage, reg, u && u->addr ? "real" : "dummy", u ? (unsigned long long)u->addr : 0ull, u ? (unsigned long long)u->size : 0ull, b->rw ? "rw" : "ro");
+            if (bl) PD("B %llu st%d sbufp reg%d %s addr=%#llx size=%llu %s", g_stat_pass, nvn_stage, reg, hit ? "real" : "dummy", u ? (unsigned long long)u->addr : 0ull, u ? (unsigned long long)u->size : 0ull, b->rw ? "rw" : "ro");
         } else if (b->kind == NVN_RB_SBUFU) {
             uint64_t addr; ubo_read(nvn_stage, reg, b->off, 8, &addr); addr = ucb_handle_addr(addr);
             void *mb; uint64_t mo, gpu, blen = 0;
-            if (addr && mtl_gpu_addr_len(addr, 1, &mb, &mo, &gpu, &blen)) {
+            if (addr && mtl_gpu_addr_len_why(addr, MTL_LEN_UNKNOWN, &mb, &mo, &gpu, &blen, "SBUFU")) {
                 slots[aid] = gpu;
                 USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead);
                 if (b->rw) sbw_note(addr, sbw_len(0, mb, mo), SBW_GPU);
@@ -1311,7 +1315,7 @@ static int encode_args_(__unsafe_unretained id<MTL4CommandEncoder> en, __unsafe_
             if (b->off + 8u <= sizeof S.push[0]) memcpy(&addr, pb + b->off, 8);
             addr = ucb_handle_addr(addr);
             void *mb; uint64_t mo, gpu, blen = 0;
-            if (addr && mtl_gpu_addr_len(addr, 1, &mb, &mo, &gpu, &blen)) {
+            if (addr && mtl_gpu_addr_len_why(addr, MTL_LEN_UNKNOWN, &mb, &mo, &gpu, &blen, "SBUFQ")) {
                 slots[aid] = gpu;
                 USE((__bridge id<MTLBuffer>)mb, b->rw ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead);
                 if (b->rw) sbw_note(addr, sbw_len(0, mb, mo), SBW_GPU);

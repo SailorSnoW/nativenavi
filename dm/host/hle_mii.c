@@ -83,7 +83,6 @@ static int mii_db_parse(const uint8_t *b, size_t size, mii_charinfo *out) {
     for (int i = 0; i < b[0x1a95]; i++) mii_from_store(&out[i], b + 4 + (size_t)i * MII_STORE);
     return b[0x1a95];
 }
-const char *dm_system_dir(char *buf, size_t n);
 static void mii_db_load(void) {
     char t[1024], p[1100];
     const char *sys = dm_system_dir(t, sizeof t);

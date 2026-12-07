@@ -12,13 +12,23 @@ static treg_t *g_treg; static int g_ntreg;
 static nvn_hmap g_treg_serial = {.klen = 8};   // under g_rmu
 // ID views are valid for an epoch (view_ser): ser_sync sends only the IDs of noted serials down the slow path; a change without a note starts a new epoch. Under g_rmu.
 static uint64_t g_treg_ep = 1, g_ser_synced = 1;
+static void treg_drop_views(treg_t *r);
 static void ser_sync(void) {
     uint64_t sg = atomic_load(&g_ser_gen);
     int ok = sg - g_ser_synced <= SER_LOG;
     for (uint64_t g = g_ser_synced + 1; ok && g <= sg; g++) {
         uint64_t serial = 0;
         if (!own_note_at(g, &serial)) { ok = 0; break; }
-        if (serial) for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &serial); k; k = g_treg[k - 1].next) g_treg[k - 1].view_ser = 0;
+        if (!serial) continue;
+        int evicted = -1;
+        for (int k = (int)(uintptr_t)nvn_hm_get(&g_treg_serial, &serial); k; k = g_treg[k - 1].next) {
+            treg_t *r = &g_treg[k - 1];
+            r->view_ser = 0;
+            if (r->retired && r->view) {
+                if (evicted < 0) evicted = own_peek_ref(serial) == NULL;
+                if (evicted) { treg_drop_views(r); r->transient_sub = 0; }
+            }
+        }
     }
     if (!ok) g_treg_ep++;
     g_ser_synced = sg;
@@ -279,6 +289,195 @@ static MTLPixelFormat tbuf_view_format(MTLPixelFormat pf, int dpf) {
 enum { TB2_WAYS = 1024 };
 static struct { void *buf; uint64_t off, n, vf, rid; void *v; } g_tb2_gone[TB2_WAYS];
 static void tb2_gone_clear(void) { for (int i = 0; i < TB2_WAYS; i++) if (g_tb2_gone[i].v) { defer_obj_release((__bridge id)g_tb2_gone[i].v); CFRelease(g_tb2_gone[i].v); memset(&g_tb2_gone[i], 0, sizeof g_tb2_gone[i]); } }
+static void tb2_gone_drop_bufs(const void *const *bufs, int nb) {   // caller holds g_rmu
+    for (int i = 0; i < TB2_WAYS; i++) {
+        if (!g_tb2_gone[i].v) continue;
+        int match = nb < 0;
+        for (int j = 0; !match && j < nb; j++) if (g_tb2_gone[i].buf == bufs[j]) match = 1;
+        if (match) { defer_obj_release((__bridge id)g_tb2_gone[i].v); CFRelease(g_tb2_gone[i].v); memset(&g_tb2_gone[i], 0, sizeof g_tb2_gone[i]); }
+    }
+}
+static int big_can_drain_now(void) {
+    return !g_enc && (!g_cb || on_sub_thread());
+}
+// Drop every unpinned buffer-backed texture (TARGET_BUFFER / LINEAR) and its cached views whose backing MTLBuffer is in `old_bufs`, so replaced chunk buffers can deallocate instead of staying pinned.
+// When `gpu_drained` is 1, also removes those dropped textures from g_deferred and g_res immediately so res_commit reclaims them before allocating a whole-pool buffer.
+static void big_drop_chunk_textures(NSArray<id<MTLBuffer>> *old_bufs, int gpu_drained) { @autoreleasepool {
+    if (!old_bufs.count) return;
+    CFMutableSetRef buf_set = CFSetCreateMutable(NULL, (CFIndex)old_bufs.count, NULL);
+    if (!buf_set) return;
+    NSUInteger nb = old_bufs.count;
+    const void **raw_bufs = malloc(nb * sizeof *raw_bufs);
+    for (NSUInteger i = 0; i < nb; i++) {
+        const void *p = (__bridge const void *)old_bufs[i];
+        CFSetAddValue(buf_set, p);
+        if (raw_bufs) raw_bufs[i] = p;
+    }
+    CFMutableSetRef dropped_objs = CFSetCreateMutable(NULL, 0, NULL);
+    nvn_hmap gone_ser = {.klen = 8}, *gs = &gone_ser;
+    os_unfair_lock_lock(&g_rmu);
+    pthread_mutex_lock(&g_smu);
+    own_drop_where_locked(^int(id o) {
+        id<MTLBuffer> rb = tex_root_buf(o);
+        if (!rb || !CFSetContainsValue(buf_set, (__bridge const void *)rb) || tex_object_pinned(o)) return 0;
+        if (dropped_objs) CFSetAddValue(dropped_objs, (__bridge const void *)o);
+        return 1;
+    }, ^(uint64_t serial) { nvn_hm_put(gs, &serial, (void *)1); });
+    __block alias_key *aks = NULL; __block uint32_t naks = 0, caks = 0;
+    own_alias_each_locked(^(const alias_key *k, id o) {
+        id<MTLBuffer> rb = tex_root_buf(o);
+        if (!rb || !CFSetContainsValue(buf_set, (__bridge const void *)rb) || tex_object_pinned(o)) return;
+        if (dropped_objs) CFSetAddValue(dropped_objs, (__bridge const void *)o);
+        if (naks == caks) {
+            uint32_t nc = caks ? caks * 2 : 16;
+            alias_key *nk = realloc(aks, nc * sizeof *nk); if (!nk) return;
+            aks = nk; caks = nc;
+        }
+        aks[naks++] = *k;
+    });
+    for (uint32_t j = 0; j < naks; j++) own_alias_del_locked(&aks[j]);
+    free(aks);
+    pthread_mutex_unlock(&g_smu);
+    for (int i = 0; i < g_ntreg; i++) {
+        treg_t *r = &g_treg[i];
+        if (!r->ok) continue;
+        int hit = r->t.serial && nvn_hm_get(&gone_ser, &r->t.serial) != NULL;
+        if (!hit && r->view) {
+            id<MTLBuffer> rb = tex_root_buf((__bridge id)r->view);
+            if (rb && CFSetContainsValue(buf_set, (__bridge const void *)rb)) hit = 1;
+        }
+        if (hit) { treg_drop_views(r); reg_bump(i, 0); }
+    }
+    for (uint32_t i = 0; i < g_vc.cap; ) {
+        vc_set *s = g_vc.vals[i];
+        if (!s) { i++; continue; }
+        uint64_t a; memcpy(&a, g_vc.keys + (size_t)i * 8, 8);
+        id<MTLBuffer> rb = s->rows ? tex_root_buf((__bridge id)s->rows) : nil;
+        if ((dropped_objs && CFSetContainsValue(dropped_objs, (const void *)(uintptr_t)a)) || (rb && CFSetContainsValue(buf_set, (__bridge const void *)rb))) {
+            nvn_hm_del(&g_vc, &a);
+            vc_set_free(s);
+            continue;
+        }
+        i++;
+    }
+    if (raw_bufs) tb2_gone_drop_bufs(raw_bufs, (int)nb);
+    else tb2_gone_drop_bufs(NULL, -1);
+    os_unfair_lock_unlock(&g_rmu);
+    if (gpu_drained) defer_drain_buffers(buf_set);
+    free(raw_bufs);
+    free(gone_ser.keys); free(gone_ser.vals);
+    if (dropped_objs) CFRelease(dropped_objs);
+    CFRelease(buf_set);
+} }
+static void big_retired_chunks_flush(void) {
+    if (!atomic_load_explicit(&g_big_retire_n, memory_order_acquire)) return;
+    NSArray<id<MTLBuffer>> *bufs = nil;
+    os_unfair_lock_lock(&g_big_retire_lk);
+    if (g_big_retire.count) { bufs = [g_big_retire copy]; [g_big_retire removeAllObjects]; }
+    atomic_store_explicit(&g_big_retire_n, 0, memory_order_release);
+    os_unfair_lock_unlock(&g_big_retire_lk);
+    if (bufs.count) big_drop_chunk_textures(bufs, 0);
+}
+// Promote a large chunked pool (`mem`) to a single whole-pool buffer without double-wiring prior chunks alongside it:
+// drain in-flight GPU work, drop buffer-backed textures viewing old chunks, remove and release old chunks via res_commit(), then allocate the whole-pool buffer.
+static void big_promote(const void *mem, const char *why) { @autoreleasepool {
+    pthread_mutex_lock(&g_mu);
+    int idx = big_by_mem(mem);
+    if (idx < 0 || g_big[idx].full) { pthread_mutex_unlock(&g_mu); return; }
+    if (!g_big[idx].has_chunks) {
+        int n = big_full_locked(&g_big[idx], why);
+        if (n >= 0) pool_res(n);
+        pthread_mutex_unlock(&g_mu);
+        return;
+    }
+    pthread_mutex_unlock(&g_mu);
+    int drained = 1;
+    if (g_cb && on_sub_thread()) {
+        drained = gpu_read_wait(WS_DIAG);
+        up_wait_zero(&g_up_pending, WS_DIAG);
+        args_dirty_all();
+    } else if (!g_cb) {
+        mtl_finish_gpu();
+    } else {
+        drained = 0;
+    }
+    if (drained) defer_drain_wait();
+    uint64_t retired_n = 0, retired_mb = 0;
+    @autoreleasepool {
+        NSMutableArray<id<MTLBuffer>> *old_bufs = [NSMutableArray array];
+        os_unfair_lock_lock(&g_big_retire_lk);
+        if (g_big_retire.count) { [old_bufs addObjectsFromArray:g_big_retire]; [g_big_retire removeAllObjects]; }
+        atomic_store_explicit(&g_big_retire_n, 0, memory_order_release);
+        os_unfair_lock_unlock(&g_big_retire_lk);
+        pthread_mutex_lock(&g_mu);
+        idx = big_by_mem(mem);
+        if (idx < 0 || g_big[idx].full) {
+            pthread_mutex_unlock(&g_mu);
+            if (old_bufs.count) big_drop_chunk_textures(old_bufs, drained);
+            return;
+        }
+        for (int i = 0; i < g_npool; i++)
+            if (g_pools[i].key == mem && g_pools[i].reach != REACH_WHOLE && g_pools[i].buf) [old_bufs addObject:g_pools[i].buf];
+        pthread_mutex_unlock(&g_mu);
+        if (old_bufs.count) big_drop_chunk_textures(old_bufs, drained);
+        NSMutableArray<id<MTLBuffer>> *gone = [NSMutableArray array];
+        pthread_mutex_lock(&g_mu);
+        idx = big_by_mem(mem);
+        if (idx >= 0 && !g_big[idx].full) big_take_chunks_locked(&g_big[idx], gone);
+        if (!drained && gone.count) {
+            big_retire_chunks_note(gone);
+            pool_gone_release(gone);
+        }
+        pthread_mutex_unlock(&g_mu);
+        retired_n = gone.count;
+        for (id<MTLBuffer> o in gone) retired_mb += o.length;
+        if (drained) {
+            for (id<MTLBuffer> o in gone) res_remove(o);
+            for (id<MTLBuffer> o in old_bufs) res_remove(o);
+        }
+        old_bufs = nil;
+        gone = nil;
+    }
+    if (drained) res_commit();   // reclaim prior chunks from Metal before allocating the whole-pool buffer
+    pthread_mutex_lock(&g_mu);
+    idx = big_by_mem(mem);
+    if (idx < 0 || g_big[idx].full) { pthread_mutex_unlock(&g_mu); return; }
+    big_pool *b = &g_big[idx];
+    int n = big_new(b, b->a, b->b, b->b, REACH_WHOLE);
+    if (n >= 0) {
+        b->full = n + 1;
+        NSMutableArray<id<MTLBuffer>> *stray = [NSMutableArray array];
+        big_take_chunks_locked(b, stray);
+        if (stray.count) {
+            big_retire_chunks_note(stray);
+            pool_gone_release(stray);
+        }
+        pool_res(b->full - 1);
+        static int nl;
+        if (nl++ < 16)
+            MLOG("memory pool %p+%llu MB: one buffer of the whole pool (%s); %s %llu prior chunks (%llu MB)", b->mem, (unsigned long long)((b->hi - b->lo) >> 20),
+                 why ? why : "unknown length", drained ? "retired" : "defer-retiring", (unsigned long long)retired_n, (unsigned long long)(retired_mb >> 20));
+    }
+    pthread_mutex_unlock(&g_mu);
+} }
+static void big_prepare_addr(uint64_t addr, const char *why) {
+    if (!addr || !atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed)) return;
+    const void *mem = NULL;
+    pthread_mutex_lock(&g_mu);
+    int k = big_of(addr);
+    if (k >= 0 && !g_big[k].full && g_big[k].has_chunks) mem = g_big[k].mem;
+    pthread_mutex_unlock(&g_mu);
+    if (mem) big_promote(mem, why);
+}
+static void big_prepare_gmem(void) {
+    if (!atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed)) return;
+    const void *mems[BIG_MAX]; int nm = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int k = 0; k < g_nbig && nm < BIG_MAX; k++)
+        if (!g_big[k].full && g_big[k].has_chunks && addr_meets(g_big[k].lo, g_big[k].hi)) mems[nm++] = g_big[k].mem;
+    pthread_mutex_unlock(&g_mu);
+    for (int i = 0; i < nm; i++) big_promote(mems[i], "raw global memory's pool table");
+}
 static id<MTLTexture> tbuf_as_2d(int tid, id<MTLTexture> t, int dpf, uint64_t *rid, uint32_t *bias) {
     if (tid <= 0 || tid >= g_ntreg || !g_treg[tid].ok) return nil;
     const tex_t *tt = &g_treg[tid].t; MTLPixelFormat vf = tbuf_view_format(t.pixelFormat, dpf);
@@ -516,7 +715,7 @@ static id<MTLTexture> treg_tex(const treg_t *r) {
 // none for sparse textures (their page table changes too). Caller holds g_rmu.
 static void treg_pkg_stamp(treg_t *rp, id<MTLTexture> base) {
     rp->view_span = NULL; if (!rp->view_pkg) return;
-    id h = tex_get(rp->t.serial); NvPkg *pk = [h isKindOfClass:[NvPkg class]] ? h : nil;
+    id h = (__bridge id)own_peek_ref(rp->t.serial); NvPkg *pk = [h isKindOfClass:[NvPkg class]] ? h : nil;
     if (pk && !pk->sparse && pk->span && pk->tex == base) { rp->view_span = pk->span; rp->view_stamp = pk->stamp; }
 }
 // *view_pf 0: the texture's own; in_place: the base reads guest memory in place. The rule is at tex_by_id.
@@ -581,7 +780,13 @@ static void *tex_by_id_ref(int tid) {
     if ((r.has_v && (r.v.set_format || r.v.set_levels || r.v.set_layers || r.v.set_target)) || need_sw || stv) {
         if (!r.has_v) memset(&r.v, 0, sizeof r.v);
         uint32_t pf = view_pf ? view_pf : (uint32_t)base.pixelFormat;
-        if (stv) pf = MTLPixelFormatX32_Stencil8;
+        if (stv) {
+            pf = MTLPixelFormatX32_Stencil8;
+            // NVN's stencil mode exposes stencil on each component. Metal's view exposes it on red;
+            // map every component selector to red while preserving explicit zero and one.
+            for (int c = 0; c < 4; c++) if (sw[c] >= MTLTextureSwizzleRed) sw[c] = MTLTextureSwizzleRed;
+            need_sw = 1;
+        }
         if (r.v.set_format && nvn_fmt_bc(rp->t.d.format) && !nvn_fmt_bc(r.v.format)) {
             RED_ONCE(86, "Metal cannot create the raw-block view of a compressed texture (NVN format %#x → view %#x): treated as an empty slot", rp->t.d.format, r.v.format);
             return NULL;
@@ -832,6 +1037,15 @@ static MTLSamplerAddressMode wrapm(int w) {
         case 6: return MTLSamplerAddressModeMirrorRepeat; }
     return MTLSamplerAddressModeRepeat;
 }
+// Maxwell / D3D11–12 clamps LOD as max(min, min(max, lod)), so lod_min takes precedence when lod_min > lod_max.
+// Metal evaluates min(max(lod, lodMinClamp), lodMaxClamp), where lodMaxClamp wins instead (measured on Apple M4 Pro:
+// lodMinClamp=2.3, lodMaxClamp=0.0 samples mip 0.0). Raising lodMaxClamp to at least lodMinClamp matches Maxwell.
+static inline void samp_lod_clamp(float raw_min, float raw_max, float *out_min, float *out_max) {
+    float lo = raw_min > 0.f ? raw_min : 0.f;
+    float hi = raw_max > lo ? raw_max : lo;
+    *out_min = lo;
+    *out_max = hi;
+}
 static id<MTLSamplerState> samp_by_id(int sid) {
     if (g_spool_n && sid >= g_spool_n) { if (!g_stat_samp_oob++) MLOG("sampler ID %d outside the pool (capacity %d) treated as an empty slot", sid, g_spool_n); return nil; }
     if (sid < 0 || sid >= g_nsreg || !g_sreg_ok[sid]) { RED_ONCE(12, "sampler ID %d not registered", sid); return nil; }
@@ -842,7 +1056,8 @@ static id<MTLSamplerState> samp_by_id(int sid) {
     d.minFilter = (p.minf == 1 || p.minf == 3 || p.minf == 5) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     d.mipFilter = p.minf <= 1 ? MTLSamplerMipFilterNotMipmapped : (p.minf == 2 || p.minf == 3) ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
     d.sAddressMode = wrapm(p.ws); d.tAddressMode = wrapm(p.wt); d.rAddressMode = wrapm(p.wr);
-    d.lodMinClamp = p.lod_min < 0 ? 0 : p.lod_min; d.lodMaxClamp = p.lod_max;
+    float lod_min, lod_max; samp_lod_clamp(p.lod_min, p.lod_max, &lod_min, &lod_max);
+    d.lodMinClamp = lod_min; d.lodMaxClamp = lod_max;
     d.lodBias = p.lod_bias < -16 ? -16 : p.lod_bias > 15.99f ? 15.99f : p.lod_bias;   // Metal 26's range [-16, 15.99]
     d.maxAnisotropy = p.aniso < 1 ? 1 : p.aniso > 16 ? 16 : (NSUInteger)p.aniso;
     if (p.cmp_mode) d.compareFunction = (MTLCompareFunction)(p.cmp_func - 1);

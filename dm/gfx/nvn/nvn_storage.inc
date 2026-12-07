@@ -828,13 +828,14 @@ static id<MTLTexture> image_texture(const tex_t *t, MTLTextureDescriptor *d0) {
 }
 // for a texture whose storage is gone; nil if it has none
 static id<MTLTexture> tex_made(const tex_t *t) {
-    id have = tex_get(t->serial);
+    int off = atomic_load(&g_sub_thread_set) && !on_sub_thread();
+    id have = (!off && g_pool_walk) ? (__bridge id)own_peek_ref(t->serial) : tex_get(t->serial);
     if ([have isKindOfClass:[NvPkg class]]) { NvPkg *pk = have; return pk->view ? pk->view : pk->tex; }
     return have;
 }
 // a sparse texture bound from its first mapped level: NVN level l is the view's l - vbase. 0 for every other texture
 static unsigned tex_level_shift(const tex_t *t, id<MTLTexture> base) {
-    id have = tex_get(t->serial);
+    id have = (__bridge id)own_peek_ref(t->serial);
     if (![have isKindOfClass:[NvPkg class]]) return 0;
     NvPkg *pk = have; return pk->view && pk->view == base ? (unsigned)pk->vbase : 0;
 }
@@ -867,14 +868,34 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
     uint32_t pf = 0; uint8_t swz[4]; int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     void *mb; uint64_t mo;
     if (!nvn_fmt_to_mtl(t->d.format, &pf, swz) || !pf || !bpb) { RED_ONCE(36, "buffer texture format %#x not mapped", t->d.format); return nil; }
-    if (!t->mem || !mtl_addr((uint64_t)t->mem, (uint64_t)t->d.width * bpb, &mb, &mo)) { RED_ONCE(37, "buffer texture storage is not in a memory pool"); return nil; }
+    NSUInteger tw = t->d.width;
+    uint64_t need = (uint64_t)t->d.width * (uint64_t)bpb;
+    if (t->mem && !mtl_addr((uint64_t)t->mem, need, &mb, &mo)) {
+        uint64_t plo = 0, phi = 0;
+        uint64_t clamped = mtl_pool_span((uint64_t)t->mem, &plo, &phi) && phi > (uint64_t)t->mem && need > phi - (uint64_t)t->mem ? phi - (uint64_t)t->mem : 1;
+        if (mtl_addr((uint64_t)t->mem, clamped, &mb, &mo) || (clamped > 1 && mtl_addr((uint64_t)t->mem, 1, &mb, &mo))) {
+            id<MTLBuffer> b_ = (__bridge id<MTLBuffer>)mb;
+            NSUInteger al_ = tbuf_view_align((MTLPixelFormat)pf), lead_ = (NSUInteger)(mo % al_);
+            uint64_t avail = b_.length > mo - lead_ ? ((b_.length - (mo - lead_)) / al_) * al_ : 0;
+            tw = avail > lead_ ? (NSUInteger)((avail - lead_) / (uint64_t)bpb) : 0;
+            static int once_;
+            if (!once_++) MLOG("buffer texture %p declared with %u elements of format %#x, past the buffer that holds it: viewed with the %lu that fit (later cases are not logged)", t->mem, t->d.width, t->d.format, (unsigned long)tw);
+            if (!tw) return nil;
+        } else {
+            RED_ONCE(37, "buffer texture storage is not in a memory pool");
+            return nil;
+        }
+    } else if (!t->mem) {
+        RED_ONCE(37, "buffer texture storage is not in a memory pool");
+        return nil;
+    }
     id<MTLBuffer> b = (__bridge id<MTLBuffer>)mb;
     NSUInteger al = tbuf_view_align((MTLPixelFormat)pf);
     // Metal makes a buffer texture only at an aligned offset, and a view made below it is addressed from the boundary below: the view starts there and shader accesses move
     // their coordinates by the lead (TranslationFlags.MetalBufferImageBias). An access with no table entry reads an aligned copy (tbuf_shadow).
     NSUInteger lead = (NSUInteger)(mo % al);
     if (lead % (NSUInteger)bpb) { RED_ONCE(38, "buffer texture offset %#llx not aligned to its %d-byte elements", (unsigned long long)mo, bpb); return nil; }
-    NSUInteger w = t->d.width + lead / (NSUInteger)bpb, row = (w * (NSUInteger)bpb + al - 1) / al * al;
+    NSUInteger w = tw + lead / (NSUInteger)bpb, row = (w * (NSUInteger)bpb + al - 1) / al * al;
     if (mo - lead + row > b.length) { RED_ONCE(166, "buffer texture at pool offset %#llx, %lu elements of format %#x, ends too near its pool buffer's end for a view from the %lu-byte boundary below: the slot reads 0",
                                               (unsigned long long)mo, (unsigned long)t->d.width, t->d.format, (unsigned long)al); return nil; }
     static int once;
@@ -942,7 +963,7 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<M
             }
         }
     }
-    id have = tex_get(t->serial);
+    id have = (!off && g_pool_walk) ? (__bridge id)own_peek_ref(t->serial) : tex_get(t->serial);
     if (!packaged && !have && DM_GAME_TEX_DIRTY_UPLOAD && t->mem && on_sub_thread()) {   // first use of a texture the CPU wrote since init without a flush
         int nvn_ft_written(const tex_t *);
         packaged = nvn_ft_written(t);
@@ -1278,7 +1299,7 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
         mem_pressure_said(pl, sizeof pl);
         MLOG("system memory at frame %llu: free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB, purgeable %llu MB, of %llu MB; residency set %llu MB; %s", frame,
              (unsigned long long)sm.free, (unsigned long long)sm.wired, (unsigned long long)sm.compressed, (unsigned long long)sm.file, (unsigned long long)sm.purgeable, (unsigned long long)sm.total,
-             (unsigned long long)(g_res ? g_res.allocatedSize >> 20 : 0), pl);
+             (unsigned long long)(atomic_load_explicit(&g_res_alloc_bytes, memory_order_relaxed) >> 20), pl);
     }
     {
         unsigned vn;

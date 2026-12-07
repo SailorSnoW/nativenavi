@@ -72,6 +72,7 @@ void mtl_sub_begin(void) {
     mtl_init();
     g_sub_serial++; g_seg = 0; g_vis_need = 1;
     treg_sparse_notes();
+    big_retired_chunks_flush();   // buffer-backed textures over chunks retired by lengthening or fallback promotion
     if (g_pkg_kept) { g_pkg_kept = 0; nvn_dirty_touch(); }
     seg_clk_put(g_sclk);
     g_sclk = NULL;
@@ -151,12 +152,14 @@ static void rp_end_at(const char *fn, int line);
 #define rp_end() rp_end_at(__func__, __LINE__)
 // Metal 4 conservative barriers: a consumer barrier at an encoder's start and a producer barrier at its end; the start one alone is not enough. Old-queue encoders take neither.
 static int g_pass_swrite;
+static int g_pass_mesh_table;   // the current render encoder has the shared vertex table bound to its mesh stage
 enum { PASS_SW_MAX = 16 };
 static struct { uint64_t lo, hi; } g_pass_sw[PASS_SW_MAX];
 static int g_pass_sw_n, g_pass_sw_unk, g_pass_ind_bar;
 static uint64_t g_vbuf_write_epoch, g_pass_wr0;   // g_pass_wr0: g_vbuf_write_epoch when g_enc opened
 static int g_pass_order;    // ordering barriers after draws none of which wrote (1 primitives, 2 fragments): the next draw that writes is ordered after them first
 static int g_pass_late_res;
+static int g_pass_vdraws;   // draws of the open pass since its last vertex-stage barrier (bit 0 vertex, bit 1 task/mesh; order_draw): a vertex-stage write after them is ordered after their work
 static uint64_t g_order_vbar;
 static void img_fit_upgrade(void);
 static int g_imfit_npend;   // upgraded before the next draw pass opens
@@ -439,6 +442,14 @@ static void gp_report(int n, gp_lab *lab, uint64_t frame) {
     double tick_ns = 1e9 / (double)[g_dev queryTimestampFrequency], tot[2] = {0}, span = 0;
     uint64_t t0 = 0, t1 = 0, ld = 0, st = 0;
     int np = 0;
+    // DM_NVN_GPUPROF_MIN=<ms> (with every:<n>): report only frames whose encoders took at least that long in all, and one frame in 600 below it for comparison
+    static double min_ms = -1; static uint64_t quiet;
+    if (min_ms < 0) { const char *e = getenv("DM_NVN_GPUPROF_MIN"); min_ms = e ? atof(e) : 0; if (min_ms > 0) MLOG("DM_NVN_GPUPROF_MIN: frames under %.1f ms of encoder time are not reported (one in 600 is)", min_ms); }
+    if (min_ms > 0) {
+        double sum = 0;
+        for (int i = 0; i < n; i++) { uint64_t a = t[4 * i], b = t[4 * i + 1]; if (a && b && b >= a) sum += (b - a) * tick_ns / 1e6; }
+        if (sum < min_ms && quiet++ % 600) { free(lab); atomic_store(&g_gp_busy, 0); return; }
+    }
     for (int i = 0; i < n; i++) {
         uint64_t a = t[4 * i], b = t[4 * i + 1], ve = t[4 * i + 2], fb = t[4 * i + 3];
         if (!a || !b || b < a) continue;
@@ -470,12 +481,13 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass(MTL4RenderPassDescri
         for (int i = 0; i < 8; i++) {
             MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
             id<MTLTexture> ct = c.texture;
-            if (ct) { alias_att_scan(ct, &need_alias, 1); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
+            if (ct) { alias_att_scan(ct, &need_alias, c.storeAction != MTLStoreActionDontCare); id<MTLTexture> rt = c.resolveTexture; if (rt) alias_att_scan(rt, &need_alias, 1); }
         }
         id<MTLTexture> dt = d.depthAttachment.texture;
-        if (dt) { alias_att_scan(dt, &need_alias, 1); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
+        int dstore = d.depthAttachment.storeAction != MTLStoreActionDontCare;
+        if (dt) { alias_att_scan(dt, &need_alias, dstore); id<MTLTexture> dr = d.depthAttachment.resolveTexture; if (dr) alias_att_scan(dr, &need_alias, 1); }
         id<MTLTexture> st = d.stencilAttachment.texture;
-        if (st && st != dt) alias_att_scan(st, &need_alias, 1);
+        if (st && (st != dt || !dstore)) alias_att_scan(st, &need_alias, d.stencilAttachment.storeAction != MTLStoreActionDontCare);
         id<MTLTexture> sr = d.stencilAttachment.resolveTexture;
         if (sr && sr != d.depthAttachment.resolveTexture) alias_att_scan(sr, &need_alias, 1);
     }
@@ -616,6 +628,11 @@ static inline void enc_r_args(id<MTL4RenderCommandEncoder> e, MTLRenderStages s,
     if ((g_ft_valid & bit) && g_ft_addr[i] == gpu) { if (g_vbuf_cache) return; }
     else { g_ft_addr[i] = gpu; g_ft_valid |= bit; }
     if (rec_on()) rec_table_op(RO_T_ADDR, g_ft, gpu, i); else [g_ft setAddress:gpu atIndex:i];
+}
+static inline void enc_r_mesh_table(id<MTL4RenderCommandEncoder> e) {
+    if (g_pass_mesh_table) return;
+    [e setArgumentTable:g_vt atStages:MTLRenderStageMesh];
+    g_pass_mesh_table = 1;
 }
 static inline void enc_r_draw(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n]; }
 static inline void enc_r_draw_instanced(id<MTL4RenderCommandEncoder> e, MTLPrimitiveType p, NSUInteger v, NSUInteger n, NSUInteger i, NSUInteger b) { g_cm_mdraws++; [e drawPrimitives:p vertexStart:v vertexCount:n instanceCount:i baseInstance:b]; }
@@ -818,6 +835,26 @@ static id<MTL4ComputeCommandEncoder> blit_tex(id<MTLTexture> src, id<MTLTexture>
 }
 
 static void post(post_op o);
+static void vis_post(uint32_t mode, uint64_t addr) {
+    post_op op = {.kind = 3, .mode = mode, .addr = addr};
+    // Transfer the slot buffer references to completion. A query within one
+    // pass fits in the post record and needs no separate allocation.
+    if (g_nvs == 1) {
+        op.v = 1;
+        op.vis = g_vs[0].buf;
+        op.type = g_vs[0].slot;
+    } else if (g_nvs > 1) {
+        size_t bytes = (size_t)g_nvs * sizeof *g_vs;
+        vis_list *list = malloc(sizeof *list + bytes);
+        if (!list) abort();
+        list->n = g_nvs;
+        memcpy(list->s, g_vs, bytes);
+        op.vis = list;
+    }
+    g_nvs = 0;
+    g_vis_cur = -1;
+    post(op);
+}
 enum { POST_BUFFER_COPY = 4 };
 static void post_buffer_copy(uint64_t dst, uint64_t n) {
     if (!n) return;

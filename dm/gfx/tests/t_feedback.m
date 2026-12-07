@@ -362,11 +362,12 @@ static void tile_case(const char *dir) {
     R.has_rt = 1; R.rt.n = 1; R.rt.color[0] = &source; S.tex[1][0] = tid; S.chmask.mask = 0xffffffffu;
     S.has_vp = 1; S.vp[0][0] = 0; S.vp[0][1] = 0; S.vp[0][2] = 4; S.vp[0][3] = 4;
     uint64_t copies = g_fb_count, waits = g_fb_tile_wait, tiles = g_fb_tile_draws;
+    int tp0 = g_fb_tp_n;
     clear(MTLClearColorMake(1, 0, 0, 1));
     fb_prepare(pr);
     CHECK(g_fb_n == 1 && !g_enc && g_fb_count == copies + 1 && g_fb_tile_wait == waits + 1 && g_fb_tseq != g_draw_seq, "while its pipeline builds, the draw takes a snapshot");
-    for (int i = 0; i < 1000; i++) { os_unfair_lock_lock(&g_fb_tp_lock); int done = g_fb_tp_n && g_fb_tp[0].done; os_unfair_lock_unlock(&g_fb_tp_lock); if (done) break; usleep(10000); }
-    CHECK(g_fb_tp_n == 1 && g_fb_tp[0].done && g_fb_tp[0].ps, "the tile-reading pipeline is built in the background");
+    for (int i = 0; i < 1000; i++) { os_unfair_lock_lock(&g_fb_tp_lock); int done = g_fb_tp_n > tp0 && g_fb_tp[tp0].done; os_unfair_lock_unlock(&g_fb_tp_lock); if (done) break; usleep(10000); }
+    CHECK(g_fb_tp_n == tp0 + 1 && g_fb_tp[tp0].done && g_fb_tp[tp0].ps, "the tile-reading pipeline is built in the background");
     g_fb_bar++;
     clear(MTLClearColorMake(1, 0, 0, 1));
     id first = g_enc;
@@ -383,7 +384,7 @@ static void tile_case(const char *dir) {
     g_pso_lmap = g_fb_tlmap; g_pso_fsfn = g_fb_tfn; g_pso_fz = g_fb_tdesc;
     id<MTLRenderPipelineState> ps = pso_get(pr, nil);
     g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz);
-    CHECK(ps == g_fb_tp[0].ps, "the draw's pipeline is the one built in the background");
+    CHECK(ps == g_fb_tp[tp0].ps, "the draw's pipeline is the one built in the background");
     if (ps) { enc_r_pso(g_enc, ps); enc_r_scissor(g_enc, (MTLScissorRect){0, 0, 4, 4}); enc_r_args(g_enc, MTLRenderStageFragment, zero.gpuAddress, 0); enc_r_draw(g_enc, MTLPrimitiveTypeTriangle, 0, 3); }
     rp_end();
     enc_b_copy_texture_buffer(blit(), attachment, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(4, 4, 1), result, 0, 256, 1024);
@@ -412,7 +413,7 @@ static void tile_case(const char *dir) {
     g_pso_lmap = g_fb_tlmap; g_pso_fsfn = g_fb_tfn; g_pso_fz = g_fb_tdesc;
     id<MTLRenderPipelineState> eps = pso_get(pr, nil);
     g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz);
-    CHECK(eps == g_fb_tp[0].ps, "its pipeline is the one built for the open-pass case");
+    CHECK(eps == g_fb_tp[tp0].ps, "its pipeline is the one built for the open-pass case");
     udc_note_draw(pr, 1);
     if (eps && g_enc) { enc_r_pso(g_enc, eps); enc_r_viewport(g_enc, (MTLViewport){0, 0, 4, 4, 0, 1}); enc_r_scissor(g_enc, (MTLScissorRect){0, 0, 4, 4}); enc_r_args(g_enc, MTLRenderStageFragment, zero.gpuAddress, 0); enc_r_draw(g_enc, MTLPrimitiveTypeTriangle, 0, 3); }
     rp_end();
@@ -443,6 +444,76 @@ static void tile_case(const char *dir) {
     CHECK(left && right, "the draw that opened its pass read what the pass loaded: green on the left, red on the right");
     printf("feedback tile read: %s\n", before == failed ? "PASS" : "FAIL");
     mtl_tex_release(&source);
+}
+// Integer attachments are never read from the tile (main0_f declares float4 [[color(k)]]), and a pass whose integer attachment mismatches main0's declared output class
+// stays off main0_f so pso_desc can still select main0_u (typed_fn) (upstream nxnative #3741).
+static void int_tile_case(void) {
+    int before = failed, tid_flt = 665, tid_int = 666;
+    NSError *e = nil;
+    id<MTLLibrary> lib = [g_dev newLibraryWithSource:
+        @"#include <metal_stdlib>\nusing namespace metal;\n"
+         "constant int FX_0 [[function_constant(0)]];\n"
+         "constant bool FB_0 [[function_constant(32)]], FB_1 [[function_constant(33)]], FB_2 [[function_constant(34)]], FB_3 [[function_constant(35)]];\n"
+         "constant bool FB_4 [[function_constant(36)]], FB_5 [[function_constant(37)]], FB_6 [[function_constant(38)]], FB_7 [[function_constant(39)]];\n"
+         "constant bool OM_0_0 [[function_constant(64)]], OM_0_1 [[function_constant(65)]], OM_0_2 [[function_constant(66)]], OM_0_3 [[function_constant(67)]];\n"
+         "constant bool OM_0_4 [[function_constant(68)]], OM_0_5 [[function_constant(69)]], OM_0_6 [[function_constant(70)]], OM_0_7 [[function_constant(71)]];\n"
+         "constant bool OM_1_0 [[function_constant(72)]], OM_1_1 [[function_constant(73)]], OM_1_2 [[function_constant(74)]], OM_1_3 [[function_constant(75)]];\n"
+         "constant bool OM_1_4 [[function_constant(76)]], OM_1_5 [[function_constant(77)]], OM_1_6 [[function_constant(78)]], OM_1_7 [[function_constant(79)]];\n"
+         "struct VOut { float4 pos [[position]]; float4 m_4 [[user(locn4)]]; };\n"
+         "vertex VOut vs(uint i [[vertex_id]]) { VOut o; o.pos = float4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0, 1); o.m_4 = float4((o.pos.x + 1.0) * 0.5, (1.0 - o.pos.y) * 0.5, 0, 1); return o; }\n"
+         "struct FOut { float4 c0 [[color(0)]]; uint4 c1 [[color(1)]]; };\n"
+         "fragment FOut fs() { return {float4(1, 0, 0, 1), uint4(7, 0, 0, 0)}; }\n"
+         "struct FOutF { float4 c0 [[color(0), function_constant(OM_0_0)]]; uint4 c1 [[color(1), function_constant(OM_1_1)]]; };\n"
+         "fragment FOutF main0_f(float4 fb0 [[color(0), function_constant(FB_0)]]) {\n"
+         "    FOutF o = {};\n"
+         "    if (OM_0_0) o.c0 = (FX_0 == 0 && FB_0) ? fb0 : float4(1, 0, 0, 1);\n"
+         "    if (OM_1_1) o.c1 = uint4(7, 0, 0, 0);\n"
+         "    return o;\n"
+         "}\n" options:nil error:&e];
+    CHECK(lib != nil, "int_tile_case inline shader compiles");
+    if (!lib) { fprintf(stderr, "int_tile_case shader error: %s\n", e.localizedDescription.UTF8String); return; }
+    NvProg *pr = [NvProg new]; NvShader *vs = [NvShader new], *fs = [NvShader new]; pr->sh[0] = vs; pr->sh[1] = fs;
+    vs->stage = 0; strcpy(vs->key, "0123456789abcdf0_b"); vs->fn = [lib newFunctionWithName:@"vs"]; vs->rf.pos_attr = -1; vs->rf.scr_locn = 1u << 4;
+    fs->stage = 1; strcpy(fs->key, "fedcba9876543219_b"); fs->fn = [lib newFunctionWithName:@"fs"];
+    fs->bflib = lib; fs->bflib_state = 1;
+    fs->rf.nb = 1; fs->rf.b[0] = (nvn_rbind){.kind=NVN_RB_TEX, .reg=0, .aid=0, .dtt=MTLTextureType2D};
+    fs->rf.nfc = 1; fs->rf.fc_reg[0] = 0; fs->rf.fc_locn[0] = 4; fs->rf.fc_proj = 1;
+    fs->rf.nfo = 2; fs->rf.fo_color[0] = 0; fs->rf.fo_color[1] = 1;
+    fs->rf.color_known = 1; fs->rf.color_mask = 0x3;
+    tex_t flt, u32;
+    target(&flt, 99796);
+    target_format(&u32, 99797, NVN_FORMAT_R32UI, 1);
+    mtl_reg_tex(tid_flt, &flt, NULL); mtl_reg_tex(tid_int, &u32, NULL);
+    state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin();
+    R.has_rt = 1; R.rt.n = 2; R.rt.color[0] = &flt; R.rt.color[1] = &u32; S.chmask.mask = 0xffffffffu;
+    S.has_vp = 1; S.vp[0][0] = 0; S.vp[0][1] = 0; S.vp[0][2] = 4; S.vp[0][3] = 4;
+    // 1. Shader output classes match (target 0 float, target 1 uint), sampling integer target 1 -> fb_tile_plan refuses integer tile read (never builds a float read of R32Uint).
+    fs->rf.fcols_known = 1; fs->rf.fcols = 0x1; fs->rf.ucols = 0x2; fs->rf.scols = 0;
+    S.tex[1][0] = tid_int;
+    clear(MTLClearColorMake(1, 0, 0, 1));
+    uint64_t tile[4] = {0}; uint64_t waits = g_fb_tile_wait;
+    CHECK(fb_tile_plan(pr, 0x3, tile) == 0 && tile[0] == 0 && g_fb_tile_wait == waits,
+          "fb_tile_plan refuses an integer attachment even when output classes match");
+    // 2. Sampling float target 0 while main0 declares float for integer target 1 -> pso_cls_cfmt rejects main0_f so typed_fn (main0_u) stays reachable.
+    fs->rf.fcols = 0x3; fs->rf.ucols = 0;
+    S.tex[1][0] = tid_flt;
+    CHECK(fb_tile_plan(pr, 0x3, tile) == 0 && tile[0] == 0 && g_fb_tile_wait == waits,
+          "fb_tile_plan rejects main0_f when an integer target mismatches main0's declared output class");
+    // 3. When main0 declares uint for target 1 and only float target 0 is sampled -> tile read planning proceeds and its background pipeline builds cleanly.
+    fs->rf.fcols = 0x1; fs->rf.ucols = 0x2;
+    int tp0 = g_fb_tp_n;
+    CHECK(fb_tile_plan(pr, 0x3, tile) == 0 && g_fb_tile_wait == waits + 1,
+          "fb_tile_plan allows float target 0 tile read when target 1 output class matches");
+    for (int i = 0; i < 1000; i++) { os_unfair_lock_lock(&g_fb_tp_lock); int done = g_fb_tp_n > tp0 && g_fb_tp[tp0].done; os_unfair_lock_unlock(&g_fb_tp_lock); if (done) break; usleep(10000); }
+    CHECK(g_fb_tp_n > tp0 && g_fb_tp[tp0].done && g_fb_tp[tp0].ps != nil,
+          "float tile-read pipeline beside matched uint target compiles cleanly");
+    CHECK(fb_tile_plan(pr, 0x3, tile) == 1 && (tile[0] & 1) && g_fb_tdesc.fbmask == 0x1,
+          "fb_tile_plan activates float target 0 tile read once built");
+    rp_end();
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "int_tile_case GPU submission completed");
+    CHECK(!mtl_last_commit_error(), "int_tile_case GPU submission has no error");
+    printf("feedback integer tile guard: %s\n", before == failed ? "PASS" : "FAIL");
+    mtl_tex_release(&flt); mtl_tex_release(&u32);
 }
 // a tile read stands for the format's channels in place, the missing ones as is or as the 0, 0, 1 a sample fills in
 static void swizzle_case(void) {
@@ -617,19 +688,21 @@ static void pool_depth_case(void) {
 }
 // a replaced pool table comes back only once its submission completed, at its own size; the readback cache evicts its oldest buffers
 static void reuse_tables_case(void) {
-    uint64_t done0 = g_done, fence0 = g_fence, made0 = g_pool_made, reused0 = g_pool_reused;
+    uint64_t made0 = g_pool_made, reused0 = g_pool_reused;
     id<MTLBuffer> a = pool_table_take(1000);
     CHECK(a && a.length == 0x10000 && g_pool_made == made0 + 1, "a new table, its size rounded up to 64 KB");
     pool_table_give(a, -1, 0);
     id<MTLBuffer> b = pool_table_take(1000);
     CHECK(b != a && g_pool_made == made0 + 2, "not while the submission that may read it runs");
-    g_done = g_fence + 1;
+    // Advance the fence through a real submission rather than writing g_done = g_fence + 1: an async feedback handler
+    // from an earlier submission could otherwise read that fake g_done and permanently raise g_ev.signaledValue past g_fence.
+    mtl_sub_begin();
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "the submission that may read the table completes");
     id<MTLBuffer> c = pool_table_take(1000);
     CHECK(c == a && g_pool_reused == reused0 + 1, "the same buffer once its fence has passed");
     id<MTLBuffer> d = pool_table_take(0x10001);
     CHECK(d != a && d.length == 0x20000, "a larger table is its own buffer");
     pool_table_give(b, -1, 0); pool_table_give(c, -1, 0); pool_table_give(d, -1, 0);
-    g_done = done0; g_fence = fence0;
 }
 // a cut up to cut_busy_limit() waits for GPU room, read from g_q4's shared event (not stale commit feedback); a report after it takes that boundary's time
 static void cut_boundary_case(void) {
@@ -868,6 +941,81 @@ static void depth_snap_case(NvProg *pr) {
     mtl_tex_release(&output); mtl_tex_release(&depth);
     printf("depth copy: %s\n", before == failed ? "PASS" : "FAIL");
 }
+// Interleaved depth-writing and read-only depth-sampling draws separated only by ordering barriers (0x3) reuse the live depth snapshot instead of splitting the pass twice per read-only
+// draw; a cache-invalidating barrier (0x10) or an unbarriered depth clear invalidates the snapshot so a read-only draw ends the pass and sees the newly written depth.
+static void depth_readonly_reuse_case(NvProg *pr) {
+    int before = failed; NvShader *fs = pr->sh[1]; fs->rf.b[0].reg = 0;
+    tex_t output, depth; target(&output, 99924); target(&depth, 99925); mtl_reg_tex(653, &depth, NULL);
+    state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin();
+    R.has_rt = 1; R.rt.n = 1; R.rt.color[0] = &output; S.tex[1][0] = 653; S.chmask.mask = 0xffffffffu; S.ds.dt = 1; S.ds.dw = 1;
+    clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth;
+    uint64_t copies = g_fb_dsnaps, dsplits = g_fb_dsplit, splits = g_fb_split;
+    fb_prepare(pr);
+    CHECK(!g_enc && g_fb_n == 1 && g_fb_dsnaps == copies + 1, "initial depth writer takes a live snapshot");
+    id<MTLTexture> first = g_fb_use[0];
+    // Open the pass that the depth writer renders into (depth written in this pass).
+    R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth; fb_ds_note_write(FB_DS_DEPTH);
+    uint64_t reuse0 = g_fb_dsnap_reuse;
+    // Pure ordering barrier (0x3) does not invalidate the live depth snapshot.
+    uint8_t bar_ops[64] = {0};
+    { op_hdr h = {OP_BARRIER, 16}; int32_t bits = NVN_BARRIER_ORDER_PRIMITIVES_BIT | NVN_BARRIER_ORDER_FRAGMENTS_BIT;
+      memcpy(bar_ops, &h, 8); memcpy(bar_ops + 8, &bits, 4); op_hdr end = {OP_END, 8}; memcpy(bar_ops + 16, &end, 8); mtl_exec(bar_ops); }
+    S.ds.dw = 0;
+    fb_prepare(pr);
+    CHECK(g_enc && g_fb_n == 1 && g_fb_use[0] == first && !g_fb_dread && g_fb_dsnaps == copies + 1 && g_fb_dsnap_reuse == reuse0 + 1 && g_fb_dsplit == dsplits && g_fb_split == splits + 1,
+          "read-only depth reader after a depth write reuses the live snapshot without splitting the pass");
+    // A following depth writer stays in the same pass (no fb_ds_before_write split) and reuses the same snapshot.
+    S.ds.dw = 1;
+    fb_prepare(pr);
+    CHECK(g_enc && g_fb_n == 1 && g_fb_use[0] == first && g_fb_dsnaps == copies + 1 && g_fb_dsnap_reuse == reuse0 + 2 && g_fb_split == splits + 1,
+          "following depth writer stays in the same pass and reuses the live snapshot");
+    // A cache-invalidating barrier (0x10) makes the snapshot stale: the next read-only draw splits the pass.
+    { op_hdr h = {OP_BARRIER, 16}; int32_t bits = NVN_BARRIER_INVALIDATE_TEXTURE_BIT;
+      memcpy(bar_ops, &h, 8); memcpy(bar_ops + 8, &bits, 4); op_hdr end = {OP_END, 8}; memcpy(bar_ops + 16, &end, 8); mtl_exec(bar_ops); }
+    S.ds.dw = 0;
+    fb_prepare(pr);
+    CHECK(!g_enc && g_fb_n == 0 && g_fb_dread && g_fb_dsplit == dsplits + 1,
+          "after a cache-invalidating barrier, a read-only depth reader ends the pass instead of reusing the stale snapshot");
+    // An unbarriered depth clear invalidates the live snapshot so a later read-only draw splits rather than reading pre-clear data.
+    R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth; S.ds.dw = 1;
+    fb_prepare(pr);
+    CHECK(!g_enc && g_fb_n == 1 && g_fb_dsnaps == copies + 2, "fresh depth writer takes a new live snapshot");
+    { uint8_t clr_ops[64] = {0}; op_hdr h = {OP_CLEAR_DS, 8 + sizeof(p_clear_ds)}; p_clear_ds cd = {.depth = 1.0f, .depth_mask = 1};
+      memcpy(clr_ops, &h, 8); memcpy(clr_ops + 8, &cd, sizeof cd); op_hdr end = {OP_END, 8}; memcpy(clr_ops + h.size, &end, 8); mtl_exec(clr_ops); }
+    R.clear_d = 0; R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth; fb_ds_note_write(FB_DS_DEPTH); S.ds.dw = 0;
+    fb_prepare(pr);
+    CHECK(!g_enc && g_fb_n == 0 && g_fb_dsplit == dsplits + 2,
+          "an unbarriered depth clear invalidates the live snapshot");
+    // Repeated read-after-write ping-pong at the same barrier (with non-sampling depth writers in between) promotes on the second split to a live snapshot so later draws stay in one pass.
+    g_fb_bar++; g_fb_pass = UINT64_MAX;
+    R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth; S.ds.dw = 1; S.tex[1][0] = 0; g_args_gen[1]++;
+    fb_prepare(pr);   // non-sampling depth writer
+    S.ds.dw = 0; S.tex[1][0] = 653; g_args_gen[1]++;
+    fb_prepare(pr);   // split #1 at this barrier: no live snapshot yet, reads directly
+    CHECK(!g_enc && g_fb_n == 0 && g_fb_dread && g_fb_dsplit == dsplits + 3 && g_fb_dsnaps == copies + 2,
+          "first read-after-write split at a barrier still reads directly without copying");
+    g_fb_pass = UINT64_MAX;
+    R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth; S.ds.dw = 1; S.tex[1][0] = 0; g_args_gen[1]++;
+    fb_prepare(pr);   // non-sampling depth writer in next pass (same barrier, no 0x10)
+    S.ds.dw = 0; S.tex[1][0] = 653; g_args_gen[1]++;
+    fb_prepare(pr);   // split #2 at same barrier: promotes to a live snapshot
+    CHECK(!g_enc && g_fb_n == 1 && !g_fb_dread && g_fb_dsnaps == copies + 3,
+          "second read-after-write split at the same barrier promotes to a live depth snapshot");
+    id<MTLTexture> promoted = g_fb_use[0];
+    g_fb_pass = UINT64_MAX;
+    R.rt.depth = NULL; clear(MTLClearColorMake(0, 0, 0, 1)); R.rt.depth = &depth;
+    S.ds.dw = 1; S.tex[1][0] = 0; g_args_gen[1]++;
+    fb_prepare(pr);   // subsequent non-sampling depth writer stays in the open pass
+    CHECK(g_enc && !g_fb_dread, "non-sampling depth writer stays in the same pass after promotion");
+    S.ds.dw = 0; S.tex[1][0] = 653; g_args_gen[1]++;
+    fb_prepare(pr);   // subsequent depth reader reuses the promoted snapshot with zero splits
+    CHECK(g_enc && g_fb_n == 1 && g_fb_use[0] == promoted && !g_fb_dread && g_fb_dsnaps == copies + 3,
+          "subsequent depth reader reuses the promoted snapshot with zero pass splits");
+    R.rt.depth = NULL; S.ds.dt = S.ds.dw = 0; S.tex[1][0] = 0; rp_end();
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "read-only depth reuse submission completed without error");
+    mtl_tex_release(&output); mtl_tex_release(&depth);
+    printf("depth read-only live reuse: %s\n", before == failed ? "PASS" : "FAIL");
+}
 // sampling depth after an earlier draw of the pass wrote it ends the pass first; sampling it first leaves the pass open (g_fb_dread)
 static void depth_rebind(NvProg *pr) {
     uint8_t ops[1024]={0}; size_t off=0; p_set_rt targets[2]={{0},R.rt};
@@ -1040,6 +1188,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     for (int i = 0; i < 3; i++) slot_case(pr, pipeline, slots[i], i);
     reuse_case(pr);
     depth_snap_case(pr);
+    depth_readonly_reuse_case(pr);
     depth_after_write_case(pr,0); depth_after_write_case(pr,1);
     for (int pending = 0; pending < 2; pending++) for (int stencil = 0; stencil < 2; stencil++) { real_depth_snap_case(pr, 1, stencil, pending); real_depth_snap_case(pr, 0, stencil, pending); }
     pending_clear_case(pr);
@@ -1059,6 +1208,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (pipeline) slot_case(pr, pipeline, 3, 3);
     image_view_case(pr);
     swizzle_case();
+    int_tile_case();
     if (argc == 2) { tile_case(argv[1]); fpos_case(argv[1]); }
     pool_depth_case();
     reuse_tables_case();

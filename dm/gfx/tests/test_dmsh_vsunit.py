@@ -203,7 +203,7 @@ class BuildStep(unittest.TestCase):
 
     def setUp(self):
         tree = ast.parse((pathlib.Path(__file__).resolve().parents[1] / 'tools/dmsh_build.py').read_text())
-        self.code = compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('vs_libraries', 'pull_finish', 'vin_finish', 'write_refl')], type_ignores=[]), '<vertex libraries>', 'exec')
+        self.code = compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('stage_dir', 'vs_libraries', 'pull_finish', 'vin_finish', 'write_refl')], type_ignores=[]), '<vertex libraries>', 'exec')
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = pathlib.Path(self.tmp.name)
         for d in ('mac', 'w'): (self.root / d).mkdir()
@@ -212,7 +212,7 @@ class BuildStep(unittest.TestCase):
 
     def run_step(self, full, fail=()):   # → (what vs_libraries returns or the error it raises, the Metal cache's calls, the lines printed, the namespace)
         lines = []; mtl = FakeMetal(fail); written = {}
-        ns = dict(os=os, re=__import__('re'), subprocess=subprocess, out=str(self.root / 'mac'), w=str(self.root / 'w'),
+        ns = dict(os=os, re=__import__('re'), subprocess=subprocess, out=str(self.root / 'mac'), STAGE_DIR='', w=str(self.root / 'w'),
                   MTL=mtl, dmsh_pull=dmsh_pull, dmsh_vin=dmsh_vin, dmsh_side=dmsh_side,
                   PULL_STATS=collections.Counter(), VIN_STATS=collections.Counter(), print=lambda *a, **k: lines.append(' '.join(map(str, a))),
                   written=written, atomic_json=lambda path, refl: written.update({pathlib.Path(path).parent.name: refl}))

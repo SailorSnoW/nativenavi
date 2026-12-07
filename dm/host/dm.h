@@ -43,6 +43,16 @@ __attribute__((weak)) void dm_log(const char *fmt, ...) {
 #endif
 #define LOG(...) dm_log("[dm] " __VA_ARGS__)
 #define die(...) do { LOG("FATAL " __VA_ARGS__); abort(); } while (0)
+#define DM_SWITCH_STACK UINT64_C(0x80000000)   // Horizon's 2 GB stack region
+static inline size_t dm_stack_size_for_page(size_t pg) {
+    size_t stack = DM_GAME_MEM_STACK > DM_SWITCH_STACK ? DM_GAME_MEM_STACK : DM_SWITCH_STACK;
+    const char *ss = getenv("DM_STACK_SIZE");
+    if (ss && *ss) {
+        stack = (size_t)strtoull(ss, NULL, 0);
+        if (stack < 0x1000000 || (stack & (pg - 1))) die("DM_STACK_SIZE %s: at least 16 MB, in whole host pages", ss);
+    }
+    return stack;
+}
 // dies instead of returning NULL; what names the table
 static inline void *dm_realloc(void *p, size_t bytes, const char *what) {
     void *q = realloc(p, bytes);
@@ -130,8 +140,10 @@ uint64_t guest_tick_hz(void);
 int dm_detclock_enabled(void);
 void dm_fstep_settle(void);   // window size, visibility, screen or fullscreen changed, or graphics resumed
 int mtl_link_vrr_120_hz(int hz);   // nvn_display.inc: in fullscreen the 120 Hz display link paces 60 and 30 fps on a variable-refresh screen at this rate
-void guest_clock_freeze_for(int reason, int on);   // reason: 0 tick hold, 1 background, 2 system keyboard, 3 NVN prepare, 4 NVN archive init
-void guest_clock_read_wait(void);     // counts dm_clock_reads; waits while backgrounded or preparing
+enum { DM_CLOCK_MAC_FOCUS = 6 };       // Mac focus pause (DM_PAUSE_ON_FOCUS_LOSS)
+void guest_clock_freeze_for(int reason, int on);   // reason: 0 tick hold, 1 background, 2 system keyboard, 3 NVN prepare, 4 NVN archive init, 6 Mac focus pause
+void guest_clock_read_wait(void);     // counts dm_clock_reads; waits while backgrounded, preparing, or focus-paused
+void guest_pause_wait(void);          // before returning from a guest SVC or spin-wait gate during Mac focus pause
 extern __thread uint64_t dm_clock_reads;
 void dm_guest_frame_tick(void);        // every present: one fixed step under DM_DETCLOCK
 uint64_t dm_nvn_frame_count(void);

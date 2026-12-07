@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # A folder of many small files nothing reads for now as one uncompressed <folder>.tar. unpack handles every state a stop leaves: a folder wins over a tar;
 # a tar beside <folder>.gone wins; .unpack and .part are unfinished. unpack's lock on the parent, released by pack, keeps two builds from packing one folder.
-import fcntl, os, shutil, subprocess, time
+import fcntl, os, shutil, subprocess, sys, time
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vol_space
 
 QUIET_DAYS, QUIET_MIN_FILES, QUIET_FREE = 14, 100, 20 * 2**30
 _locks = {}   # a second unpack in this process takes what it already holds
@@ -116,7 +119,7 @@ def pack_quiet(work, say=print, days: float = QUIET_DAYS, min_files=QUIET_MIN_FI
         if e.name == 'regress' or e.name.endswith(('.gone', '.unpack')) or tar_of(e.path).exists() or os.path.isfile(os.path.join(e.path, 'pyvenv.cfg')): continue
         try:
             if os.stat(e.path).st_ctime >= since or not (size := _quiet_size(e.path, since)) or size[0] < min_files: continue
-            if shutil.disk_usage(work).free < size[1] + QUIET_FREE:   # not vol_space: housekeeping nobody asked for makes macOS purge nothing
+            if vol_space.raw_free_bytes(work) < size[1] + QUIET_FREE:   # unallocated space only (not free_bytes): housekeeping nobody asked for makes macOS purge nothing
                 say(f'{e.path} stays a folder: no room for its {size[1] / 2**30:.1f} GB tar')
                 continue
         except OSError: continue

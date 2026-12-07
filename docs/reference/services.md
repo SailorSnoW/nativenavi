@@ -71,6 +71,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** the guest gets the host's handle shifted left by 4, 16-byte aligned like an AArch64 heap block (`FH_OUT` / `FH_IN`). Each guest path resolver (`img_path`, `host_path_ex`, `set_guest_name`, `dir_snapshot`) turns backslashes into slashes first, so overlays, `..` and guest names see the same path (`hle_fs.c`; `dm/host/tests/t_fs.c`).
 - **Found on:** Metroid Prime 4: Beyond (SDK 19; bring-up in [issue #229](https://github.com/seedds/nxnative/issues/229), from [PR #513](https://github.com/seedds/nxnative/pull/513)); not in the games table yet.
 
+### A duplicate save mount loses its name during a write
+
+- **Symptom:** DOOM Eternal intermittently reports `Save Failed '16'` when a checkpoint and the player profile save at the same time. Renaming `save.dat.tmp` reports that the path is missing.
+- **Cause:** Two callers mounted `savedir` over the same transaction. The host returned success for both, so either caller could release the mount while the other still needed its paths.
+- **Fix:** A writable save mount whose name is already registered returns `ResultMountNameAlreadyExists` (`0x7802`). The first caller retains the mount and its transaction until it unmounts.
+- **Check:** `dm/host/tests/t_fs.c` and `dm/host/tests/t_account_save.c` check repeat mounts on the same save name.
+- **Found on:** DOOM Eternal in upstream nxnative.
+
 ### An unhooked `fs::ReadFile` overload falls through to the SDK's own
 
 - **Symptom:** a fault inside `sdk` at boot, right after the save data is mounted: `ldr w8, [x0, #0x24]` with `x0` holding a host file handle (SD GUNDAM G GENERATION CROSS RAYS: `sdk+0x62a78`, `x0 = 0x4000000000000390`), while `GetFileSize` on the same handle answered just before.
@@ -313,6 +321,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Limits:** a pad can be read by one process only. Not supported yet: the Xbox 360 wireless receiver (`ff/5d/81`), Guide button, rumble and player lights.
 - **Check:** `t_pad_xusb` (pure decoder, filters and deduplication) and `t_pad_gip_mac` (synthetic `IOUSBHost` attach, claim skip, wireless receiver skip, detach races and slot ownership).
 - **Found on:** upstream (upstream nxnative `ef0b5be3`, [PR #2436](https://github.com/seedds/nxnative/pull/2436)): Mario Kart 8 Deluxe 4.0.1 on macOS 27.2 (Apple M5), with a PDP Xbox 360 pad (`0e6f:0301`) beside a Turtle Beach REACT-R (`10f5:7024`); upstream's hardware retest on this shared `IOUSBHost` path is pending. Not on a pad here.
+
+### Face buttons by position, not by an Xbox pad's letters
+
+- **Symptom:** with a controller lettered as an Xbox pad (an Xbox pad, a wired USB Xbox One / Xbox 360 pad, Steam's virtual pad), A and B act swapped, and X and Y: the button marked X does what the game shows for Y. In The Legend of Zelda: Ocarina of Time, X swung the sword instead of jumping and Y jumped.
+- **Cause:** by design. The host maps face buttons by position, as on a Switch controller (right A, bottom B, top X, left Y), on every pad but Nintendo's, whose letters are the Switch's (`dm_pad_face` in `pad_apple.h`, PR #650; the raw HID maps in `pad_hid.h`; `pad_gip.h`; `pad_xusb.h`). The game's prompts then point at the right place, not the right letter.
+- **Fix:** a setting, **Buttons by letter** (`DM_PAD_LETTERS=1`, off by default): pads with an Xbox pad's letters press the Switch button of the letter they show (`dm_pad_letters` cached atomically and `dm_face_by_letter`, `dm_input.h`). GameController pads other than Nintendo's go by the names GameController gives their buttons (`pad_apple.h`), raw HID pads in the default and Xbox 360 maps by usage (1 A, 2 B; `DM_HID_MAP`'s entries still replace them, `pad_hid.h`), and wired USB Xbox One / Xbox 360 pads by their Xbox letters (`pad_gip.h`, `pad_xusb.h`). Nintendo's report `0x3F`, the Switch wired layout (`PAD_HID_SWITCH_WIRED`) and Nintendo's controllers do not change. Turned on together with the swap in the Mac's Game Controllers settings, the two undo each other.
+- **Check:** `t_pad_apple`, `t_pad_hid`, `t_pad_gip`, and `t_pad_xusb` (`dm/host/tests`).
+- **Open:** physical Xbox, DualSense, and wired USB GIP/XUSB controllers were not run on this Mac with `DM_PAD_LETTERS=1`; the decoders are verified by unit tests.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (v131072), reported upstream in nxnative ([PR #3387](https://github.com/seedds/nxnative/pull/3387)).
 
 ### Joy-Cons as dual or single npads
 
@@ -693,6 +710,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** while the game window is key, `front_mac.m` holds a second activity with `NSActivityIdleDisplaySleepDisabled` (`display_awake`; `pmset -g assertions` shows `PreventUserIdleDisplaySleep` "NativeNavi active game window"). `input_release` lets go of it when the window loses focus or is minimized, `input_resume` takes it again, and startup takes it if the window became key before the focus observers were installed. Windowless runs never hold it. An explicit lock or sleep still works, and no input is synthesized.
 - **Found on:** Mario Kart 8 Deluxe on the Mac, controller play; every game on the Mac (general); [PR #741](https://github.com/seedds/nxnative/pull/741).
 
+### Mac audio keeps the game active out of focus
+
+- **Symptom:** after switching away from a game on the Mac, the picture can stop while the game still uses CPU.
+- **Cause:** losing focus normally tells the game about the window change (`OutOfFocus`), and unlike iOS, macOS does not suspend background desktop apps. Even when the game stops presenting, Core Audio continues to consume buffers (and ordinary audio suspension replaces the device with a silent sink that keeps its 5 ms pace), `audren` keeps polling, and guest threads keep advancing across clock reads and `SleepThread` loops.
+- **Fix:** enable [Pause when the game window loses focus](../settings.md#pause-when-the-game-window-loses-focus) (`DM_PAUSE_ON_FOCUS_LOSS=1` or **Window › Pause When Unfocused**). The Mac host drains graphics work, pauses host audio renderers (`dm_audren_pause`), stops both Core Audio and the silent sink without clearing queued audio (`dm_audio_pause`), freezes the guest clock while parking guest threads at counter reads, SVC returns, and spin-wait gates (`DM_CLOCK_MAC_FOCUS`), and releases its idle-system-sleep activity. It restores these in reverse order when the game window becomes key again.
+- **Found on:** Super Mario Odyssey.
+
 ### Mouse and keyboard
 
 - **Symptom:** the first boot aborted in `hid::GetMouseState` (the SDK's mouse resource was never initialized).
@@ -1016,6 +1040,13 @@ Most service calls can be found before they crash, before the first boot or the 
   - The take-overs of the steady clock's `GetCurrentTimePoint` method, of the adjustable snapshot and of the adjustable user clock's `GetCurrentTime` were removed with the fork.
 - **Found on:** The Legend of Zelda: Breath of the Wild, The Legend of Zelda: Tears of the Kingdom, Animal Crossing: New Horizons, Mega Man Legacy Collection.
 
+### A game restart reports a user clock change
+
+- **Symptom:** after a normal game restart, host reboot, or NTP clock adjustment, a game that checks `ClockSnapshot` can record a user clock change and apply a time penalty.
+- **Cause:** subtracting whole-second steady time from whole-second wall time depended on sub-second sampling phase, and backing `StandardSteadyClock` with Darwin's `CLOCK_MONOTONIC` under a fixed `source_id` (`dmhost-steady-01`) tied the user clock offset to host boot time: a host reboot resets `CLOCK_MONOTONIC` to zero and NTP shifts `CLOCK_REALTIME` relative to it, so a fresh context differed from a saved one.
+- **Fix:** `hle_time.c` brackets the wall-time read with `CLOCK_MONOTONIC` reads, subtracts at nanosecond precision, and anchors the process's steady clock once at first read to `wall - steady_epoch_s` (`946684800`, 2000-01-01 00:00:00 UTC), then advances strictly with `CLOCK_MONOTONIC`. Within a process, `StandardSteadyClock` and `GetStandardSteadyClockCurrentTimespec` stay strictly monotonic and non-negative even if the host wall clock steps backwards, while in-process wall shifts beyond one second renew the user clock context. Across restarts, sleeps, reboots, and NTP adjustments, all 0x20 bytes of the initial unadjusted `SystemClockContext` (`offset = steady_epoch_s`, `time_point = 0`) stay identical and steady spans follow real elapsed time. The steady clock `source_id` is bumped to `dmhost-steady-02`, so existing `dmhost-steady-01` saves report zero user-clock difference and fall back to network timestamps (`+0x48`) for elapsed spans on upgrade.
+- **Found on:** Pokémon Brilliant Diamond 1.3.0 ([PR #3065](https://github.com/seedds/nxnative/pull/3065)) and Tomodachi Life: Living the Dream 1.0.4 ([PR #3713](https://github.com/seedds/nxnative/pull/3713)) in upstream nxnative.
+
 ### The adjustable network clock aborts in `Adjust`
 
 - **Symptom:** `game called nn::diag abort: Result 0x74, call site sdk+…` within the first frames, the backtrace's first `sdk` frame right past `time::AdjustableNetworkSystemClock::Adjust` (its last instruction is the call of `diag::detail::AbortImpl`, so the return address names the next function, `GetSystemClockContext` of the same class). Any other reader of an adjustable network clock, or the adjustable user clock's `now()`, aborts in `diag::detail::AbortImpl` under `time::detail::MonotonicSystemClock`.
@@ -1187,3 +1218,11 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** the host's NFC device (`dm/host/hle_sdk16.c`) finds an amiibo from a raw dump of the figure's tag: **Amiibo › Scan Amiibo…** in the Mac window, `DM_AMIIBO=<file>`, or `DM_CTL`'s `amiibo <file>` ([Amiibo](../development.md#amiibo)). The UID, the model block and the write counter come from the dump; `ModelInfo` takes the block's character ID and variant as they are, the series at +3, the model number byte-swapped at +4 and the figure type at +6, as the SDK's structure has them (libnx `NfpModelInfo`, Ryujinx; yuzu has the series and figure type the other way round, and so had the host until upstream nxnative `729bf943`). The owner, nickname and application area, which the tag holds encrypted, are the host's own. The area is kept in `<DM_SYSTEM_DIR>/host/amiibo/<UID>.area` and written as a tag is, by `CreateApplicationArea`, `RecreateApplicationArea` and `Flush` only: a write the game did not flush goes with the amiibo when it leaves the reader, when its detection stops, at `Finalize` and at a reset. A write that fails is `0xb073` (module 115, description 88), and a create that cannot be written leaves the area as it was. The create info's size is a `size_t`. A scan while the game holds an amiibo (found or mounted) is refused. The settings applets (restorer, data eraser, nickname and owner) are not drawn and end as with no tag. These revisions are upstream nxnative `5c8e97be` (PR #2151's final form); `t_nfc` checks them, under ThreadSanitizer too.
 - **Open:** reading a dump's own encrypted data with the player's key file.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game). The `ModelInfo` layout: Mario Kart 8 Deluxe 4.0.1 in upstream nxnative `729bf943`, which switches on the series at +3 (`main+0x48629c`) and found a figure type there; read from its code, not played. Ocarina of Time 1.0.0 copies the whole structure into its amiibo state (`main+0x3b06cb8`, `main+0x3b07104`).
+
+### An amiibo left on the reader is read again and again
+
+- **Symptom:** after "This amiibo can't be used again today." (an amiibo used in the last 24 hours), a game that keeps detection open across scans loops on the still-present tag and `dm_amiibo_scan` refuses a second amiibo until the first is manually removed.
+- **Cause:** a virtual amiibo stayed on the reader until `StopDetection` or manual removal, and `h_nfp_Mount` accepted a second `Mount` while already in `NFP_STATE_MOUNTED` instead of returning `NFP_RES_WRONG_STATE` as Horizon's `nfp:user` does.
+- **Fix:** `dm/host/hle_sdk16.c` enforces Horizon's `Mount` state rule (`NFP_STATE_FOUND` only; `NFP_RES_WRONG_STATE` if already `NFP_STATE_MOUNTED`) and models each scan as a timed virtual tap (`NFP_TAP_HOLD_NS`, 0.5 s from first `Mount`): an unmounted amiibo waits indefinitely until the game mounts it, and once the window expires the tag lifts (`NFP_STATE_REMOVED`) both asynchronously via a generation-guarded `dispatch_after_f` timer and synchronously on `now_ns()` checks in `GetDeviceState`, `nfp_need`, `dm_amiibo_name`, and `dm_amiibo_scan`. Unflushed `SetApplicationArea` writes (`area_dirty`) defer lifting until `Flush` (which re-arms a follow-up window). `nfp_area_path` also rejects an empty `DM_SYSTEM_DIR`, and `dm_system_dir` is declared once in `dm/host/hle.h` with `__attribute__((warn_unused_result))`.
+- **Check:** `make -C dm/host/tests nfc` (plain, ASan/UBSan, and ThreadSanitizer): Horizon `Mount` returning `NFP_RES_WRONG_STATE` when already mounted, unmounted amiibo waiting indefinitely, tap expiry via `Mount` / `GetDeviceState` / `OpenApplicationArea` / `dm_amiibo_scan`, `area_dirty` deferral across `Flush`, real `dispatch_after_f` timer lift, and `DM_SYSTEM_DIR` persistence / empty-path rejection.
+- **Found on:** The Legend of Zelda: Tears of the Kingdom 1.4.3 and The Legend of Zelda: Breath of the Wild 1.9.0 in upstream nxnative ([PR #3743](https://github.com/seedds/nxnative/pull/3743), [PR #3744](https://github.com/seedds/nxnative/pull/3744)).

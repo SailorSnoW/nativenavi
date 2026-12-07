@@ -149,6 +149,9 @@ def plan(suite, a):
     """A suite's phases, each (how many jobs at once, jobs), run one after the other (a build before its tests)"""
     gfx, opt, big = REPO / 'dm/gfx/tests', [f'OPT=-O{a.opt}'] if a.opt else [], a.timeout * 4
     py_env = dict(os.environ, DM_GAME=GAME, DMSH_TEST_XLATE=str(REPO / 'dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate'))
+    # Disable persistent MSBuild worker nodes and build servers across parallel test workers.
+    py_env.setdefault('MSBUILDDISABLENODEREUSE', '1')
+    py_env.setdefault('DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER', '1')
     if suite == 'host':
         d = REPO / 'dm/host/tests'
         if a.coverage: return [(1, [Job('host', 'coverage', ['make', '-C', d, f'-j{a.jobs}', 'coverage'], timeout=big)])]

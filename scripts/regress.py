@@ -333,7 +333,10 @@ def find_games(want=None):
 def toolchain_fp():
     out = []
     for cmd in (['xcrun', '-sdk', 'macosx', 'metal', '--version'], ['xcrun', '-sdk', 'macosx', '--show-sdk-build-version']):
-        r = sh(cmd); out.append(r.stdout + r.stderr)
+        r = sh(cmd)
+        if 'metal' in cmd and (getattr(r, 'returncode', 0) != 0 or not r.stdout):
+            r = sh(['xcrun', '--kill-cache', *cmd[1:]])
+        out.append(r.stdout + r.stderr)
     return hashlib.sha256('\0'.join(dmsh_mtlcache.drop_host_lines(o) for o in out).encode()).hexdigest()   # as the compile cache keys the compiler: not the mount or the build Mac's macOS
 
 

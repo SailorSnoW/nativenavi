@@ -2,8 +2,12 @@
 # Attachment bandwidth per pass from one frame of DM_NVN_PASSDUMP, sorted by load + store: loads from P rows with load, stores from P rows less those the Z rows
 # judge dontcare; depth-stencil (fmt 260) split as depth 4 + stencil 1 bytes. The texture column is a rough binding-model estimate.
 # Usage: [DM_MSL_DIR=<build folder>/shader/cache] tbdr_budget.py <log containing PASSDUMP> [frame number (default: first frame)] [budget MB=170] [--tsv=path of the full table]
-import re, sys, collections
-BPP = {70: 4, 71: 4, 80: 4, 81: 4, 90: 4, 92: 4, 93: 4, 115: 8, 125: 16, 55: 4, 25: 2, 65: 4, 105: 4, 103: 4, 252: 4, 250: 2, 260: 5, 255: 4, 10: 1, 20: 2, 30: 2, 60: 4, 53: 4}
+import re, sys, collections, os, json
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dmsh_chain
+from tbdr_common import TBPP, att_bytes, parse_p_body
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
+import shader_lib
 TSV = next((a[6:] for a in sys.argv[1:] if a.startswith('--tsv=')), None)
 args = [a for a in sys.argv[1:] if not a.startswith('--tsv=')]
 log = args[0]
@@ -12,8 +16,6 @@ BUDGET = float(args[2]) if len(args) > 2 else 170
 P = collections.OrderedDict()
 dead = set()
 shader = collections.defaultdict(collections.Counter)
-TBPP = {10: 1, 20: 2, 25: 2, 30: 2, 53: 4, 55: 4, 60: 4, 65: 8, 70: 4, 71: 4, 80: 4, 81: 4, 90: 4, 92: 4, 93: 4, 103: 8, 105: 8, 115: 8, 125: 16,
-        130: .5, 131: .5, 132: 1, 133: 1, 134: 1, 135: 1, 140: .5, 141: .5, 142: 1, 143: 1, 150: 1, 151: 1, 152: 1, 153: 1, 250: 2, 252: 4, 255: 4, 260: 4}
 texinfo = collections.defaultdict(dict)
 sampled = collections.defaultdict(set)
 tgt = {}
@@ -22,11 +24,6 @@ ndraw = collections.defaultdict(int)
 fskeys = collections.defaultdict(set)
 fused = set()
 att_desc = collections.defaultdict(list)
-import os, json
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import dmsh_chain
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
-import shader_lib
 # Found as the host finds them (g_msl_dir); without them every fragment shader counts as 4 texture slots
 MSL_DIR = os.environ.get('DM_MSL_DIR') or os.path.join(os.environ.get('DM_ROOT') or os.path.expanduser('~/dm-work'), 'build/cache/metal_shader_cache')
 LIB = shader_lib.view(os.path.join(MSL_DIR, f'b-{dmsh_chain.version()}'))
@@ -46,16 +43,14 @@ for l in open(log, errors='replace'):
     p = int(p)
     e = P.setdefault(p, {'att': [], 'load': 0, 'store': 0})
     if k == 'P':
-        a = re.match(r'(c\d+|d|s) ser=(\d+) fmt=(\d+) (\d+)x(\d+)(?:.*? lv(\d+) sl(\d+))?.*?\b(clear|load|dontcare)', r)
+        a = parse_p_body(r)
         if not a: continue
-        slot, ser, fmt, w, h, lv, sl, act = a.groups()
-        fmt = int(fmt)
-        lv = int(lv or 0)
-        b = max(int(w) >> lv, 1) * max(int(h) >> lv, 1) * BPP.get(fmt, 4)
+        slot, ser, fmt, w, h, lv, sl, act = a
+        b = att_bytes(w, h, lv, fmt)
         if fmt == 260: b = b // 5 * (4 if slot == 'd' else 1)
-        e['att'].append((slot, int(ser), lv, int(sl or 0), b, act))
+        e['att'].append((slot, ser, lv, sl, b, act))
         att_desc[p].append(r)
-        tgt.setdefault(p, max(int(w) >> lv, 1) * max(int(h) >> lv, 1))
+        tgt.setdefault(p, max(w >> lv, 1) * max(h >> lv, 1))
     elif k == 'B':
         b = re.match(r'st\d+ (?:tex|tbuf) reg\d+ tid=(\d+) real ser=(\d+) fmt=(\d+) (\d+)x(\d+)x(\d+)', r)
         if b:

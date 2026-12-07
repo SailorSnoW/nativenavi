@@ -17,7 +17,7 @@ ROW = re.compile(rf'R\t[0-9a-f]+|M\t(?:-|{LIBRARY})\t[0-9a-f]+')
 STAGES = {'vertex': '0', 'pixel': '1', 'compute': '5', 'task': '36', 'mesh': '47'}   # a task or mesh shader's stage is NVN2's or the host's slot
 # S: a shader alone, which the host no longer prewarms; C: every compute shader of the map is prewarmed (DM_PSO_ALL_COMPUTE); G: nxnative's geometry pairs
 IGNORED = ('S', 'C', 'G')
-ERO_HIGH = slice(2 * 509, 2 * 512)   # the hex of pso_skey's bytes 509-511, the high bytes of k.early_read_only (a word at 508)
+POOL_MARK_OFF = slice(2 * 509, 2 * 510)   # nxnative's pool_mark_off byte (byte 509) inside this host's uint32_t k.early_read_only (bytes 508..511)
 
 
 def read_rows(path):
@@ -25,10 +25,10 @@ def read_rows(path):
 
 
 def own_layout(row):
-    # nxnative's key since its c0fdbda5 has pool_mark_off in byte 509, which this host lacks: such a row is this host's pipeline with that byte 0
+    # nxnative's key since its c0fdbda5 has pool_mark_off (0/1) in byte 509, which this host maps via bit 2 of byte 508: clear only 0x01 at byte 509 so non-zero padding at bytes 510..511 is still rejected by pso_skey_parse
     head, sep, h = row.rpartition('\t')
-    if not ROW.fullmatch(row) or len(h) < ERO_HIGH.stop: return row
-    return head + sep + h[:ERO_HIGH.start] + '0' * (ERO_HIGH.stop - ERO_HIGH.start) + h[ERO_HIGH.stop:]
+    if not ROW.fullmatch(row) or len(h) < 2 * 512 or h[POOL_MARK_OFF] != '01': return row
+    return head + sep + h[:POOL_MARK_OFF.start] + '00' + h[POOL_MARK_OFF.stop:]
 
 
 def read_map(path):

@@ -1,5 +1,6 @@
 // Counter reports, occlusion queries, conditional rendering, and the writes queued in a submission (pend, sbw) that they and the uniform shadows look up.
-typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; void *vis; uint32_t seg; uint64_t copy_end; } post_op;   // vis: visibility slot table for kind 3; seg: the segment it was encoded in
+// For visibility (kind 3), vis holds the slot list, or v = 1 marks a single buffer in vis and slot index in type. seg records the segment at encoding.
+typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; void *vis; uint32_t seg; uint64_t copy_end; } post_op;
 static uint32_t g_seg;   // 0 until the first sub_cut
 static uint64_t g_cbgen;
 static int gsb_held(const void *mem, uint64_t size);
@@ -222,14 +223,6 @@ static void vis_clear(void) {
     g_nvs = 0;
     g_vis_cur = -1;
 }
-static vis_list *vis_snapshot(void) {
-    vis_list *l = malloc(sizeof *l + g_nvs * sizeof(vis_slot)); l->n = g_nvs;
-    for (int i = 0; i < g_nvs; i++) {
-        l->s[i] = g_vs[i];
-        CFRetain(g_vs[i].buf);
-    }
-    return l;
-}
 // Writes encoded in this submission but not yet run: the CPU reads old values there at encode time. Indexed by granule (PEND_LV sizes from 4 KB, each 8x the last).
 // A full list makes the submission a write anywhere (g_pend_over), which refuses every partly covered uniform shadow of later submissions while it runs.
 enum { PEND_HB_BITS = 13, PEND_HB = 1 << PEND_HB_BITS, PEND_SPAN = 8, PEND_LV = 16 };
@@ -318,6 +311,7 @@ static int sbw_slot(uint64_t pg, int add) {   // open addressing (load <= 50%); 
 enum { SBW_GPU = 1, SBW_REPORT = 2 };
 static uint64_t *g_hw_sub;
 static int g_nhw_sub, g_hw_cap;
+static uint64_t g_hw_sub_lo, g_hw_sub_hi;
 static uint32_t g_sbw_gen;   // bumped by every write this submission's shadows must respect
 static void drw_note(uint64_t lo, uint64_t n);
 static void vk_gpu_write(uint64_t dst, uint64_t n);   // n = 0: a write anywhere

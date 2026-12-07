@@ -20,6 +20,9 @@ void dm_gfx_addr_note(uint64_t a, char *note, size_t n);
 void mtl_alias_drop_pool(const void *pool);
 // its shared sparse tiles go once no texture maps them
 void mtl_sp_phys_gone(const void *mem, uint64_t size);
+// Explicit length sentinel for lookups whose extent is not known on the CPU (indirect index buffers, address-bound storage buffers).
+// Known 0- and 1-byte lookups stay bounded and never promote a chunked large pool to a whole-pool buffer.
+#define MTL_LEN_UNKNOWN UINT64_MAX
 int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off);   // buf: a (__bridge) id<MTLBuffer>
 void mtl_pc_claim(void);   // the replay thread, at its start: its address-to-pool cache is a plain global (nvn_pool.inc pc_tab)
 int mtl_addr_known(uint64_t addr, uint64_t len);   // does not make the pool resident

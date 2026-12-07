@@ -45,6 +45,7 @@ static int pad_xusb_decode(pad_xusb *x, const uint8_t *r, size_t n) {
     };
     uint64_t m = 0;
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (r[map[i].byte] >> map[i].bit & 1) m |= map[i].to;
+    if (dm_pad_letters()) m = dm_face_by_letter(m);   // Xbox letters: A bottom, B right, X left, Y top
     if (r[4] >= XUSB_TRIGGER_PRESS) m |= DM_BTN_ZL;
     if (r[5] >= XUSB_TRIGGER_PRESS) m |= DM_BTN_ZR;
     int32_t s[4];

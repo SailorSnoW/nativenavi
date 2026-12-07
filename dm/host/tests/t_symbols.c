@@ -33,6 +33,7 @@ uint64_t guest_ns(void) { return 0; }
 uint64_t guest_ticks(void) { return 0; }
 uint64_t guest_tick_hz(void) { return 31250000; }
 void guest_clock_read_wait(void) {}
+void guest_pause_wait(void) {}
 void hlecount_seal(void) {}
 void thr_svc_enter(uint64_t *r, uint64_t a) { (void)r; (void)a; }
 void thr_svc_leave(void) {}

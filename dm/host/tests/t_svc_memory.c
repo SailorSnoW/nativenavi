@@ -40,6 +40,7 @@ static int transfer_handles;
 uint32_t hle_new_transfer_memory(void) { transfer_handles++; return 0x1043; }
 void dm_backtrace(uint64_t fp) { (void)fp; }
 void guest_clock_read_wait(void) {}
+void guest_pause_wait(void) {}
 uint64_t guest_ns(void) { return 0; }
 uint64_t guest_ticks(void) { return 0; }
 uint64_t dm_entropy64(void) { return 0; }
@@ -561,11 +562,11 @@ static void guest_helper(void) {
     dm_guest_thread_join(tt); assert(helper_freed && !g_nmap && !g_heap_cur);
 }
 static void *init_worker(void *arg) { *(uint64_t *)arg = info(I_AliasAddr); return NULL; }
-// The block: 256 MB in front, the heap region, the stack region, the alias region up to its end. The heap and stack sizes are the profile's, whatever the alias region's size
+// The block: 256 MB in front, the heap region, the stack region, the alias region up to its end. The heap size is the profile's, whatever the stack and alias regions' sizes
 static void layout_order(void) {
     assert(info(I_HeapAddr) == (uint64_t)(uintptr_t)g_as + 0x10000000);
     assert(info(I_HeapSize) == DM_GAME_MEM_RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000);
-    assert(info(I_StackAddr) == info(I_HeapAddr) + info(I_HeapSize) && info(I_StackSize) == DM_GAME_MEM_STACK);
+    assert(info(I_StackAddr) == info(I_HeapAddr) + info(I_HeapSize) && info(I_StackSize) == g_stack_cap);
     assert(info(I_AliasAddr) == info(I_StackAddr) + info(I_StackSize));
     assert(info(I_AliasAddr) + info(I_AliasSize) == info(I_AslrAddr) + info(I_AslrSize));
     assert(info(I_AslrAddr) == (uint64_t)(uintptr_t)g_as && info(I_AslrSize) == g_reserve);
@@ -603,9 +604,15 @@ int main(int argc, char **argv) {
         assert(resize(DM_GAME_APP_POOL - DM_GAME_MEM_USED + 0x200000) == LIMIT);
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "--alias-probe")) {   // DM_ALIAS_SIZE sets the alias region; the heap and stacks stay as the profile has them
+    if (argc == 2 && !strcmp(argv[1], "--alias-probe")) {   // DM_ALIAS_SIZE sets the alias region; the heap stays as the profile has it
         mem_init();
         assert(info(I_AliasSize) == 0x10000000);
+        layout_order();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--stack-probe")) {   // DM_STACK_SIZE sets the stack region; the heap stays as the profile has it
+        mem_init();
+        assert(info(I_StackSize) == DM_GAME_MEM_STACK);
         layout_order();
         return 0;
     }
@@ -614,6 +621,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
     assert(info(I_CoreMask) == 0x3f);
+    if (!getenv("DM_STACK_SIZE")) assert(info(I_StackSize) == DM_SWITCH_STACK);
     if (!getenv("DM_ALIAS_SIZE")) assert(info(I_AliasSize) == SWITCH_ALIAS);   // the Mac's alias region is a Switch's; DM_ALIAS_SIZE=<mem_alias> runs these tests on a smaller one
     layout_order(); shared_memory_refused(); transfer_memory_setup();
     lazy_commit(); alias_lifecycle(); device_shared_refused(); ownership(); module_sources(); module_back_patch(); failures(); release_fallback(); heap_regrow(); concurrency(); fragmented_queries();

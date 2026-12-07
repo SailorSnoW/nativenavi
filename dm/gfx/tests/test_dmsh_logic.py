@@ -145,12 +145,12 @@ def fixture(out, mtl=None):   # Actual build reflection and libraries, starting 
     tree = ast.parse((pathlib.Path(dmsh_entry.__file__).parent / 'dmsh_build.py').read_text())
     ns = {}
     exec(compile(build_imports(tree), 'dmsh_build.py', 'exec'), ns)
-    ns.update(loc={key: ('synthetic', 0)}, pc_of={key: []}, out=str(out), w=str(work), CHAIN=dmsh_chain.version(),
+    ns.update(loc={key: ('synthetic', 0)}, pc_of={key: []}, out=str(out), STAGE_DIR='', w=str(work), CHAIN=dmsh_chain.version(),
               VARYING={}, SIDE_STATS=collections.Counter(), BF_STATS=collections.Counter(), LD_STATS=collections.Counter(),
               SPIRV_CROSS='synthetic-msl', XC=[], clone=shutil.copyfile,
               dmsh_pch=types.SimpleNamespace(spawn_run=lambda *a, **kw: subprocess.CompletedProcess(a, 0)),
               MTL=mtl)
-    fns = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {'finish', 'ps_libraries', 'late_discard', 'ps_omap', 'write_refl', 'atomic_json'}], type_ignores=[])
+    fns = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {'stage_dir', 'finish', 'ps_libraries', 'late_discard', 'ps_omap', 'write_refl', 'atomic_json'}], type_ignores=[])
     exec(compile(fns, 'dmsh_build.py', 'exec'), ns)
     status, reason, refl = ns['finish'](key, str(work), {'stage': 'ps', 'code': str(code)}, b'')
     if status != 'ok': raise AssertionError((status, reason))

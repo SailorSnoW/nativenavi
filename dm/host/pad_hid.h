@@ -70,6 +70,9 @@ static void pad_hid_init(pad_hid *h, const char *map, enum pad_hid_layout layout
     h->hat = -1;
     h->layout = layout;
     memcpy(h->map, button_map, sizeof h->map);
+    if ((layout == PAD_HID_DEFAULT || layout == PAD_HID_X360) && dm_pad_letters()) {   // by an Xbox pad's letters: A and B, X and Y trade usages (DM_HID_MAP still replaces them)
+        uint8_t t = h->map[0]; h->map[0] = h->map[1]; h->map[1] = t; t = h->map[2]; h->map[2] = h->map[3]; h->map[3] = t;
+    }
     for (int a = 0; a < PH_AXES; a++) h->axis[a] = a >= PH_BRAKE ? -1 : 0;
     for (const char *s = map; s && *s; s = strchr(s, ',') ? strchr(s, ',') + 1 : "") {
         const char *eq = strchr(s, '='), *end = strchr(s, ',');

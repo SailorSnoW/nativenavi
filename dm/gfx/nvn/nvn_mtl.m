@@ -212,6 +212,7 @@ typedef struct { CFTypeRef o; int add; } res_op;
 static res_op *g_res_q;   // under g_res_mu
 static size_t g_res_qn, g_res_qcap;
 static pthread_mutex_t g_res_commit_mu = PTHREAD_MUTEX_INITIALIZER;   // taken before g_res_mu, never inside it
+static _Atomic uint64_t g_res_alloc_bytes;   // last committed g_res.allocatedSize (safe to read outside g_res_commit_mu)
 // Residency by command buffer, no set on a queue: a workaround, cause open (docs/reference/frame-rate.md#the-driver-wires-memory-tens-of-thousands-of-times-a-second-with-residency-sets-on-the-queues).
 // Metal 4 command buffers name the sets in cb_end (a begin drops them), classic ones in cl_cb. Each naming holds g_res_commit_mu, apart from a set's commit
 static _Atomic uint64_t g_res_names, g_res_name_ns, g_res_name_max;
@@ -315,6 +316,18 @@ static int gpu_err_has(NSError *e, NSInteger code, int depth) {
     if (e.code == code && [e.domain isEqualToString:MTL4CommandQueueErrorDomain]) return 1;
     for (NSError *u in e.underlyingErrors) if (gpu_err_has(u, code, depth + 1)) return 1;
     return 0;
+}
+// A merged Metal 4 commit packs every command buffer's error into NSMultipleUnderlyingErrorsKey, so a commit that hung carries both the guilty hang/fault and trailing InnocentVictim discards (issue #3747).
+// Inspect each node's own localizedDescription and recurse into underlyingErrors: return 1 only when every underlying error is InnocentVictim (and optionally SubmissionsIgnored / AccessRevoked).
+static int gpu_err_only_victim(NSError *e, int include_ignored, int depth) {
+    if (!e || depth > 3) return 0;
+    NSString *d = e.localizedDescription;
+    if ([d containsString:@"InnocentVictim"]) return 1;
+    if (include_ignored && ([d containsString:@"SubmissionsIgnored"] || (e.code == MTL4CommandQueueErrorAccessRevoked && [e.domain isEqualToString:MTL4CommandQueueErrorDomain]))) return 1;
+    NSArray<NSError *> *u = e.underlyingErrors;
+    if (!u.count) return 0;
+    for (NSError *c in u) if (!gpu_err_only_victim(c, include_ignored, depth + 1)) return 0;
+    return 1;
 }
 static void gpu_lost_check(NSError *e, const char *where) {
     if (!e || atomic_load(&g_gpu_lost) || !gpu_err_has(e, MTL4CommandQueueErrorAccessRevoked, 0) || atomic_exchange(&g_gpu_lost, 1)) return;
@@ -606,7 +619,7 @@ static int rh_fits(const tex_t *t, MTLTextureUsage usage) {
 static id<MTLTexture> rh_texture(const tex_t *t, MTLTextureDescriptor *d) { return rh_fits(t, d.usage) ? rh_place(d) : nil; }
 // Shared render targets drawn over (nvn_owner.m own_alias_dead_locked): per texture, its last use and last GPU write in g_tu_now's clock. A pool walk stamps nothing
 // (it resolves every ID). Under g_tu_lk, a leaf lock
-typedef struct { uint32_t use, wr, pass; } tu_rec;
+typedef struct { own_use stamp; uint32_t pass; } tu_rec;
 static os_unfair_lock g_tu_lk = OS_UNFAIR_LOCK_INIT;
 static nvn_hmap g_tu = {.klen = sizeof(uintptr_t)};
 static uint32_t g_tu_now = 1, g_tu_pass_no;   // deciseconds since the first submission + 1 (0 = none)
@@ -627,14 +640,18 @@ static void tu_stamp(id o, int wrote) {
     os_unfair_lock_lock(&g_tu_lk);
     tu_rec *r = tu_find(o);
     if (r) {
-        r->use = now;
-        if (wrote) r->wr = now;
+        r->stamp.use = now;
+        if (wrote) r->stamp.wr = now;
     }
     os_unfair_lock_unlock(&g_tu_lk);
 }
 static void tu_wrote(id o) { tu_stamp(o, 1); }
 static void tu_register(id<MTLTexture> t, uint64_t serial) {
     uintptr_t k = (uintptr_t)(__bridge void *)t;
+    // The texture retains this owner for its lifetime. Only compare its identity while the sharing table holds the texture.
+    id owner = objc_getAssociatedObject(t, &g_image_heap_owner_key);
+    if (!owner) owner = objc_getAssociatedObject(t, &g_rh_owner_key);
+    const void *storage = (__bridge const void *)owner;
     os_unfair_lock_lock(&g_tu_lk);
     tu_rec *r = nvn_hm_get(&g_tu, &k);
     if (!r) {
@@ -642,7 +659,7 @@ static void tu_register(id<MTLTexture> t, uint64_t serial) {
         if (!r) MDIE("the render target use records");
         nvn_hm_put(&g_tu, &k, r);
     }
-    *r = (tu_rec){g_tu_now, 0, g_tu_pass_no};
+    *r = (tu_rec){.stamp = {.use = g_tu_now, .shared_storage = storage}, .pass = g_tu_pass_no};
     if (g_tu_gone.n && nvn_hm_del(&g_tu_gone, &serial)) g_tu_remade++;
     os_unfair_lock_unlock(&g_tu_lk);
 }
@@ -702,7 +719,7 @@ static sys_mem_t sys_mem(void) {
     return m;
 }
 // Memory pressure: each event asks for a trim at the next submission's start (mem_trim), no GPU wait there. The Mac trims at critical only, since it can swap
-static _Atomic int g_mp_want;   // 1 warn, 2 critical; taken by mem_trim
+static _Atomic int g_mp_want, g_mp_cur;   // 1 warn, 2 critical; want taken by mem_trim, cur tracks current OS level
 static _Atomic uint64_t g_mp_n[3], g_mp_trims, g_mp_freed;
 static _Atomic uint64_t g_sweep_n, g_sweep_bytes;
 static int mp_act_level(void) {
@@ -721,11 +738,12 @@ static void mem_pressure_said(char *b, size_t n) {
              (unsigned long long)atomic_load(&g_sweep_n), (unsigned long long)(atomic_load(&g_sweep_bytes) >> 20));
 }
 static void mem_pressure_event(int lv) {   // 0 normal, 1 warn, 2 critical
+    atomic_store_explicit(&g_mp_cur, lv, memory_order_relaxed);
     atomic_fetch_add(&g_mp_n[lv], 1);
     sys_mem_t m = sys_mem();
     int act = lv && mp_act_level() && lv >= mp_act_level();
     MLOG("[mem] memory pressure %s: system free %llu MB, wired %llu MB, compressed %llu MB, file-backed %llu MB; residency set %llu MB; %s", lv == 2 ? "critical" : lv ? "warn" : "back to normal",
-         (unsigned long long)m.free, (unsigned long long)m.wired, (unsigned long long)m.compressed, (unsigned long long)m.file, (unsigned long long)(g_res ? g_res.allocatedSize >> 20 : 0),
+         (unsigned long long)m.free, (unsigned long long)m.wired, (unsigned long long)m.compressed, (unsigned long long)m.file, (unsigned long long)(atomic_load_explicit(&g_res_alloc_bytes, memory_order_relaxed) >> 20),
          act ? "trimming at the next submission" : lv ? "no trim at this level here" : "");
     if (act) {
         int cur = atomic_load(&g_mp_want);
@@ -813,6 +831,7 @@ static void res_commit(void) { @autoreleasepool {
             else [g_res removeAllocation:(__bridge id<MTLAllocation>)q[i].o];
         }
         [g_res commit];
+        atomic_store_explicit(&g_res_alloc_bytes, (uint64_t)g_res.allocatedSize, memory_order_relaxed);
         uint64_t dt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
         pthread_mutex_lock(&g_res_mu);
         g_rs_commits++;
@@ -975,6 +994,45 @@ static int defer_drain(void) { int back = 0; @autoreleasepool {
         d->object = nil;
     }
 } return back; }
+static void defer_drain_wait(void) {
+    while (defer_drain()) sched_yield();
+}
+static inline id<MTLBuffer> tex_root_buf(id o) {
+    if (!o || ![o conformsToProtocol:@protocol(MTLTexture)]) return nil;
+    id<MTLTexture> t = (id<MTLTexture>)o;
+    while (t.parentTexture) t = t.parentTexture;
+    return t.buffer;
+}
+// Immediately release deferred entries naming buffers in `bufs` or textures backed by them, after the GPU has been drained. Caller holds no locks.
+static void defer_drain_buffers(CFSetRef bufs) { @autoreleasepool {
+    if (!bufs || !CFSetGetCount(bufs)) return;
+    NSMutableArray<NvDeferredRelease *> *ready = [NSMutableArray array];
+    pthread_mutex_lock(&g_deferred_mu);
+    if (g_deferred.count) {
+        NSMutableArray<NvDeferredRelease *> *keep = [NSMutableArray arrayWithCapacity:g_deferred.count];
+        for (NvDeferredRelease *d in g_deferred) {
+            id obj = d->object;
+            id<MTLBuffer> rb = tex_root_buf(obj);
+            if ((obj && CFSetContainsValue(bufs, (__bridge const void *)obj)) || (rb && CFSetContainsValue(bufs, (__bridge const void *)rb))) [ready addObject:d];
+            else [keep addObject:d];
+        }
+        if (ready.count) g_deferred = keep;
+    }
+    pthread_mutex_unlock(&g_deferred_mu);
+    if (!ready.count) return;
+    pthread_mutex_lock(&g_smu);
+    for (NvDeferredRelease *d in ready) {
+        id obj = d->object;
+        if (obj && [obj conformsToProtocol:@protocol(MTLResource)] && !own_retire_locked(obj)) d->keep_resident = 1;
+        else if (obj && [obj conformsToProtocol:@protocol(MTLTexture)]) d->keep_resident = 0;
+    }
+    pthread_mutex_unlock(&g_smu);
+    for (NvDeferredRelease *d in ready) {
+        id obj = d->object;
+        if (!d->keep_resident && [obj conformsToProtocol:@protocol(MTLResource)]) res_remove((id<MTLResource>)obj);
+        d->object = nil;
+    }
+} }
 // A drain off the submit thread for entries whose fence passed when queued: between submissions no feedback handler comes. A serial queue at utility QoS (defer_settle waits for it)
 static dispatch_queue_t kick_q(void) {
     static dispatch_queue_t q;

@@ -24,8 +24,8 @@ static int checks, failed;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
 static _Atomic int g_dump_calls, g_wait_calls;
-static void on_dump(void) { atomic_fetch_add(&g_dump_calls, 1); fprintf(stderr, "[dm] test-thread-dump\n"); }
-static void on_wait(void) { atomic_fetch_add(&g_wait_calls, 1); fprintf(stderr, "[dm] test-wait-dump\n"); }
+static void on_dump(void) { fprintf(stderr, "[dm] test-thread-dump\n"); atomic_fetch_add(&g_dump_calls, 1); }
+static void on_wait(void) { fprintf(stderr, "[dm] test-wait-dump\n"); atomic_fetch_add(&g_wait_calls, 1); }
 
 static int count(const char *hay, const char *needle) {
     int n = 0;
@@ -98,7 +98,8 @@ static void live(void) {
         usleep(200000);
         if (atomic_load(&g_dump_calls)) _exit(14);
         atomic_store(&dm_reset_stop, 0);
-        usleep(300000);
+        for (int i = 0; i < 300 && atomic_load(&g_wait_calls) == 0; i++) usleep(10000);
+        usleep(160000);
         int dc = atomic_load(&g_dump_calls), wc = atomic_load(&g_wait_calls);
         fflush(stderr);
         _exit(dc == 1 && wc == 1 ? 0 : 20 + dc);

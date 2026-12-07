@@ -213,7 +213,7 @@ static inline void state_bind_program(const void *a) {
 static inline void state_bind_state(const void *a) {
     const p_bind_state *b = a;
     switch (b->kind) {
-        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
+        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); bs.pad = 0; if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
         case 1: if (memcmp(&S.color, b->bytes, sizeof S.color)) { memcpy(&S.color, b->bytes, sizeof S.color); PSO_DIRTY(); } break;   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
         case 2: if (memcmp(&S.chmask, b->bytes, sizeof S.chmask)) { memcpy(&S.chmask, b->bytes, sizeof S.chmask); PSO_DIRTY(); } break;
         case 3: if (memcmp(&S.ms, b->bytes, sizeof S.ms)) { memcpy(&S.ms, b->bytes, sizeof S.ms); PSO_DIRTY(); } break;
@@ -494,9 +494,9 @@ static void pso_predict_rest_(void) {
         state_op(hq.op, aq);
     }
     // Demand first; draws that would wait are admitted as met (qa), then at most PSO_PREDICT_BUDGET guesses with other depth / stencil attachments (qb).
-    int admitted = 0, hy = hybrid_on();
+    int admitted = 0, qb_looked = 0, hy = hybrid_on();
     PsoPredictBudget *budget = [PsoPredictBudget new];
-    for (int i = 0; i < na + nb && (i < na || admitted < PSO_PREDICT_BUDGET); i++) {
+    for (int i = 0; i < na + nb && (i < na || admitted + qb_looked < PSO_PREDICT_BUDGET); i++) {
         const pso_key *qk = i < na ? &qa[i].k : &qb[i - na].k;
         NvShader *qv = (__bridge NvShader *)(i < na ? qa[i].vs : qb[i - na].vs), *qf = (__bridge NvShader *)(i < na ? qa[i].fs : qb[i - na].fs);
         if (hm_get_id(&g_pso, qk)) continue;
@@ -505,6 +505,7 @@ static void pso_predict_rest_(void) {
         if (hy && d && bk_ok) {
             if (hm_get_id(&g_pp_looked, &bk)) continue;
             hm_put_id(&g_pp_looked, &bk, NSNull.null);
+            if (i >= na) qb_looked++;
             int pull_off = (qk->border ? 0 : FN_OFF_BORDER) | (((qv && qv->has_pmark) || (qf && qf->has_pmark)) && !(qk->early_read_only & PSO_MARK_ON) ? FN_OFF_MARK : 0);
             pso_bg_look(qk, d, qv->has_pull ? pso_desc_pull(qk, qv, qf) : nil, pso_off(qk, qf, 0), pull_off, i < na ? 2 : 1, budget);
             continue;

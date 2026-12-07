@@ -183,12 +183,25 @@ static void alias_index(const alias_key *k, int add) {
         }
     }
 }
-static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → submission of its last lookup or creation (takeovers spare recent ones)
+static nvn_hmap g_alias_seen = {.klen = sizeof(alias_key)};   // key → packed (frame, sub) of its last lookup or creation (takeovers spare recent ones)
+_Static_assert(sizeof(uintptr_t) >= 8, "g_alias_seen packs (frame, sub) into a 64-bit value");
+static inline void *alias_seen_pack(uint64_t frame, uint64_t sub) {
+    return (void *)(uintptr_t)((1ull << 63) | ((frame & 0x7fffffffull) << 32) | (sub & 0xffffffffull));
+}
+static inline uint32_t alias_seen_sub(uintptr_t v) { return (uint32_t)v; }
+static inline uint32_t alias_seen_frame(uintptr_t v) { return (uint32_t)((v >> 32) & 0x7fffffffull); }
 static uint64_t g_alias_evicted, g_alias_taken, g_alias_pool_entries, g_alias_looks;
 int own_shared_locked(id o) { return g_alias_set && o && CFSetContainsValue(g_alias_set, (__bridge const void *)o); }
 int own_keeps_locked(id o) { return tex_object_pinned(o) || own_shared_locked(o); }
 static void obj_drop(id o) { own_hook_drop(o, own_keeps_locked(o)); }   // caller holds g_smu
-static void alias_seen(const alias_key *k, uint64_t now) { nvn_hm_put(&g_alias_seen, k, (void *)(uintptr_t)now); }
+static void alias_seen(const alias_key *k, uint64_t frame, uint64_t sub) { nvn_hm_put(&g_alias_seen, k, alias_seen_pack(frame, sub)); }
+static int alias_recent_locked(const alias_key *k, uint64_t frame, uint64_t sub) {
+    uintptr_t packed = (uintptr_t)nvn_hm_get(&g_alias_seen, k);
+    if (!packed) return 0;
+    uint32_t df = ((uint32_t)frame - alias_seen_frame(packed)) & 0x7fffffffu;
+    uint32_t ds = (uint32_t)sub - alias_seen_sub(packed);
+    return df < ALIAS_IDLE && ds < ALIAS_IDLE_SUBS;
+}
 // The only writers: an entry goes in and out with its cells, g_alias_set and g_alias_seen. Caller holds g_smu
 static int alias_del(const alias_key *k) {
     void *old = nvn_hm_del(&g_alias, k);
@@ -201,13 +214,13 @@ static int alias_del(const alias_key *k) {
     own_hook_drop(o, 0);
     return 1;
 }
-static void alias_put(const alias_key *k, id o, uint64_t seen) {   // an old entry is retired first: replaced in the map alone, it would stay in g_alias_set and be released at once
+static void alias_put(const alias_key *k, id o, uint64_t frame, uint64_t seen) {   // an old entry is retired first: replaced in the map alone, it would stay in g_alias_set and be released at once
     if (nvn_hm_get(&g_alias, k)) alias_del(k);
     if (!g_alias_set) g_alias_set = CFSetCreateMutable(NULL, 0, NULL);
     hm_put_id(&g_alias, k, o);
     alias_index(k, 1);
     CFSetAddValue(g_alias_set, (__bridge const void *)o);
-    if (seen) alias_seen(k, seen);
+    if (seen) alias_seen(k, frame, seen);
 }
 id own_alias_get_locked(const alias_key *k) { return hm_get_id(&g_alias, k); }
 id own_alias_peek(const alias_key *k) {
@@ -252,11 +265,13 @@ int own_alias_overlaps(const alias_key *nk) {
     pthread_mutex_unlock(&g_smu);
     return hit;
 }
-void own_alias_put_locked(const alias_key *k, id o, uint64_t seen) { alias_put(k, o, seen); }
+void own_alias_put_locked(const alias_key *k, id o, uint64_t seen) { alias_put(k, o, own_hook_frame(), seen); }
 int own_alias_del_locked(const alias_key *k) { return alias_del(k); }
-// A new shared texture takes over storage: overlapping entries of its pool go unless a live object resolves to them or a lookup found them within ALIAS_IDLE submissions
-// (docs/reference/rendering.md#shared-storage-entries-taken-over-by-a-new-texture). No serial changes, so no note (own_note(0)). Caller holds g_smu
-static uint32_t alias_take_over(const alias_key *nk, uint64_t now) {
+static void drop_entries_naming_locked(CFSetRef gone, int live, int ghost, uint64_t **serials, uint32_t *nserials);
+// A new shared texture takes over storage: overlapping entries of its pool go unless a live object resolves to them or a lookup found them within ALIAS_IDLE frames
+// (and ALIAS_IDLE_SUBS submissions; docs/reference/memory.md#storage-takeovers-pinned-evicted-render-targets-in-g_retire_wait). Finalized ghost entries naming the evicted
+// textures (or views of them) go too via own_note(serial) so evicted allocations retire once the in-flight submission completes. Caller holds g_smu
+static uint32_t alias_take_over(const alias_key *nk, uint64_t frame, uint64_t sub) {
     nvn_texlayout L;
     nvn_tex_layout(&nk->d, &L);
     if (!L.size) return 0;
@@ -275,19 +290,32 @@ static uint32_t alias_take_over(const alias_key *nk, uint64_t now) {
             g_alias_looks++;
             void *val = nvn_hm_get(&g_alias, k);
             if (!val) continue;
-            uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, k);
-            if ((seen && now - seen < ALIAS_IDLE) || serial_table_holds(val)) continue;
+            if (alias_recent_locked(k, frame, sub) || serial_table_holds(val)) continue;
             ks[n++] = *k;
         }
     }
-    for (uint32_t j = 0; j < n; j++) alias_del(&ks[j]);
-    if (n) {
-        own_note(0);
-        g_alias_taken += n;
+    if (!n) return 0;
+    uint32_t nsers = 0;
+    if (g_ghost_held.n) {
+        CFMutableSetRef gone = CFSetCreateMutable(NULL, (CFIndex)n, NULL);
+        if (!gone) ODIE("the taken-over shared textures");
+        for (uint32_t j = 0; j < n; j++) {
+            void *val = nvn_hm_get(&g_alias, &ks[j]);
+            if (val) CFSetAddValue(gone, val);
+        }
+        if (CFSetGetCount(gone)) {
+            uint64_t *sers = NULL;
+            drop_entries_naming_locked(gone, 0, 1, &sers, &nsers);
+            free(sers);
+        }
+        CFRelease(gone);
     }
+    for (uint32_t j = 0; j < n; j++) alias_del(&ks[j]);
+    if (!nsers) own_note(0);
+    g_alias_taken += n;
     return n;
 }
-uint32_t own_alias_take_over_locked(const alias_key *k) { return alias_take_over(k, own_hook_submission()); }
+uint32_t own_alias_take_over_locked(const alias_key *k) { return alias_take_over(k, own_hook_frame(), own_hook_submission()); }
 void own_alias_at_locked(const void *pool, int64_t off, void (^fn)(const alias_key *k, id o)) {
     uint64_t ck[2] = {(uint64_t)(uintptr_t)pool, (uint64_t)(off >> ALIAS_CELL)};
     const alias_cell *cell = nvn_hm_get(&g_alias_cells, ck);
@@ -483,6 +511,17 @@ const void *own_resolve_ref(uint64_t k) {
     pthread_mutex_unlock(&g_smu);
     return o;
 }
+const void *own_peek_ref(uint64_t k) {
+    pthread_mutex_lock(&g_smu);
+    const void *o = nvn_hm_get(&g_by_serial, &k);
+    if (!o && g_ghost.n) o = nvn_hm_get(&g_ghost, &k);
+    if (!o) {
+        tex_pin *pin = nvn_hm_get(&g_tex_pins, &k);
+        if (pin) o = pin->object;
+    }
+    pthread_mutex_unlock(&g_smu);
+    return o;
+}
 static void tex_put_locked(uint64_t k, id o) {   // serials from 2^62 up are external textures (mtl_ext_tex)
     nvn_hmap *m = k >= (1ull << 62) || nvn_hm_get(&g_tex_live, &k) ? &g_by_serial : &g_ghost;
     id old = hm_get_id(m, &k);
@@ -510,7 +549,7 @@ id own_alias_take(uint64_t serial, const alias_key *k) {
     pthread_mutex_lock(&g_smu);
     id o = hm_get_id(&g_alias, k);
     if (o) {
-        alias_seen(k, own_hook_submission());
+        alias_seen(k, own_hook_frame(), own_hook_submission());
         tex_put_locked(serial, o);
     }
     pthread_mutex_unlock(&g_smu);
@@ -519,14 +558,14 @@ id own_alias_take(uint64_t serial, const alias_key *k) {
 // one hold; a texture another thread registered under the key since the lookup wins, and the caller retires its own
 id own_alias_publish(uint64_t serial, const alias_key *k, id o) {
     pthread_mutex_lock(&g_smu);
-    uint64_t now = own_hook_submission();
+    uint64_t frame = own_hook_frame(), now = own_hook_submission();
     id cur = hm_get_id(&g_alias, k);
     if (cur) {
-        alias_seen(k, now);
+        alias_seen(k, frame, now);
         o = cur;
     } else {
-        alias_take_over(k, now);
-        alias_put(k, o, now);
+        alias_take_over(k, frame, now);
+        alias_put(k, o, frame, now);
     }
     tex_put_locked(serial, o);
     pthread_mutex_unlock(&g_smu);
@@ -540,7 +579,7 @@ int own_view_put(uint64_t k, const alias_key *pk, id<MTLTexture> view) {
     id p = view_parent(view);
     int ok = p && hm_get_id(&g_alias, pk) == p;
     if (ok) {
-        alias_seen(pk, own_hook_submission());
+        alias_seen(pk, own_hook_frame(), own_hook_submission());
         tex_put_locked(k, view);
     }
     pthread_mutex_unlock(&g_smu);
@@ -720,7 +759,7 @@ own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use
     *serials = NULL;
     *nserials = 0;
     if (!g_alias.n) return st;
-    uint64_t sub = own_hook_submission();
+    uint64_t frame = own_hook_frame(), sub = own_hook_submission();
     CFMutableSetRef pinned = CFSetCreateMutable(NULL, 0, NULL), dead = CFSetCreateMutable(NULL, 0, NULL);   // a pin holds a view's parents too
     for (uint32_t i = 0; i < g_tex_pins.cap; i++) {
         tex_pin *pin = g_tex_pins.vals[i];
@@ -735,8 +774,7 @@ own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use
         const alias_key *k = (const alias_key *)(const void *)(g_alias.keys + (size_t)i * g_alias.klen);
         own_use u;
         if (!use_of((__bridge id)val, &u) || nv >= max || !u.use || now - u.use < idle) continue;
-        uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, k);
-        if (seen && sub - seen < ALIAS_IDLE) continue;
+        if (alias_recent_locked(k, frame, sub)) continue;
         nvn_texlayout L;
         nvn_tex_layout(&k->d, &L);
         if (!L.size) continue;
@@ -746,10 +784,14 @@ own_dead_stats own_alias_dead_locked(uint32_t now, uint32_t idle, own_use_fn use
             uint64_t ck[2] = {k->pool, (uint64_t)c};
             const alias_cell *v = nvn_hm_get(&g_alias_cells, ck);
             for (uint32_t j = 0; v && j < v->n && !over; j++) {
-                if (!memcmp(&v->e[j].k, k, sizeof *k) || v->e[j].k.off >= hi || v->e[j].end <= lo) continue;
+                int64_t start = v->e[j].k.off;
+                // Each entry is indexed in every cell it reaches. Check a pair once, in its first shared cell.
+                if ((MAX(lo, start) >> ALIAS_CELL) != c || start >= hi || v->e[j].end <= lo) continue;
                 void *x = nvn_hm_get(&g_alias, &v->e[j].k);
                 own_use xu;
-                over = x && x != val && use_of((__bridge id)x, &xu) && xu.wr > u.use;
+                // The writer already owns the same allocation. Releasing this descriptor would leave its backing resident.
+                over = x && x != val && use_of((__bridge id)x, &xu) && xu.wr > u.use &&
+                       (!u.shared_storage || u.shared_storage != xu.shared_storage);
             }
         }
         if (!over) continue;
@@ -883,8 +925,11 @@ own_alias_unheld own_alias_unheld_locked(void) {
         s.entries++;
         alias_key k;
         memcpy(&k, g_alias.keys + (size_t)i * g_alias.klen, sizeof k);
-        uint64_t seen = (uint64_t)(uintptr_t)nvn_hm_get(&g_alias_seen, &k);
-        if (seen && now > seen && now - seen > s.oldest_idle) s.oldest_idle = now - seen;
+        uintptr_t packed = (uintptr_t)nvn_hm_get(&g_alias_seen, &k);
+        if (packed) {
+            uint32_t idle = (uint32_t)now - alias_seen_sub(packed);
+            if (idle < 0x80000000u && idle > s.oldest_idle) s.oldest_idle = idle;
+        }
         if (CFSetContainsValue(sized, v) || ![o respondsToSelector:@selector(allocatedSize)]) continue;
         CFSetAddValue(sized, v);
         uint64_t b = ((id<MTLResource>)o).allocatedSize;

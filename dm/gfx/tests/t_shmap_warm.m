@@ -76,6 +76,19 @@ int main(void) { @autoreleasepool {
     EXPECT_EQ("the prewarm starts once", 1, g_warm_started);
     EXPECT_EQ("later calls do not freeze again", 1, g_freeze_on[3] == 1 && g_freeze_on[4] == 1);
 
+    // state_bind_state clears blend_st.pad so uninitialized guest bits do not split keys or mark PSO dirty.
+    state_reset();
+    p_bind_state brec = {.kind = 0};
+    blend_st bs = {.target = 0, .src_rgb = NVN_BLEND_FUNC_SRC_ALPHA, .dst_rgb = NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA,
+                   .src_a = NVN_BLEND_FUNC_ONE, .dst_a = NVN_BLEND_FUNC_ZERO, .eq_rgb = NVN_BLEND_EQUATION_ADD, .eq_a = NVN_BLEND_EQUATION_ADD, .pad = 0x91a5};
+    memcpy(brec.bytes, &bs, sizeof bs);
+    state_bind_state(&brec);
+    EXPECT_EQ("state_bind_state zeroes blend_st upper padding bits", 0, (long long)S.blend[0].pad);
+    g_pso_dirty = 0;
+    bs.pad = 0x7f00; memcpy(brec.bytes, &bs, sizeof bs);
+    state_bind_state(&brec);
+    EXPECT_EQ("rebinding identical blend state with different upper padding bits stays clean", 0, g_pso_dirty);
+
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;

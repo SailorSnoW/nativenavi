@@ -223,7 +223,7 @@ static id<MTLBuffer> vertex_constants(void) {
 static struct { uint64_t addr, size, gpu, gen; pc_ent pc; } g_vbm[16];
 enum { VBP_N = 8, IBM_N = 8 };
 static struct { uint64_t gen; pc_ent pc; } g_vbp[VBP_N], g_ibm[IBM_N];
-static inline int pc_ent_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return addr >= c->lo && addr < c->hi && len <= UINT64_MAX - addr && pc_holds(c, addr, len); }
+static inline int pc_ent_holds(const pc_ent *c, uint64_t addr, uint64_t len) { return addr >= c->lo && addr < c->hi && (len == MTL_LEN_UNKNOWN || len <= UINT64_MAX - addr) && pc_holds(c, addr, len); }
 static inline int vbp_lookup(uint64_t gen, uint64_t addr, uint64_t size, pc_ent *out, uint64_t *gpu) {
     for (int i = 0; i < VBP_N; i++) {
         if (g_vbp[i].gen != gen || !pc_ent_holds(&g_vbp[i].pc, addr, size)) continue;
@@ -239,9 +239,9 @@ static inline void vbp_insert(uint64_t gen, const pc_ent *c) {
     memmove(&g_vbp[1], &g_vbp[0], (size_t)i * sizeof g_vbp[0]);
     g_vbp[0].gen = gen; g_vbp[0].pc = *c;
 }
-static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t len, uint64_t gen, int memo, uint64_t *gpu, uint64_t *rem) {
+static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t len, uint64_t gen, int memo, uint64_t *gpu, uint64_t *rem, const char *why) {
     void *mb; uint64_t mo, blen = 0;
-    if (!mtl_gpu_addr_len(addr, len, &mb, &mo, gpu, &blen)) return 0;
+    if (!mtl_gpu_addr_len_why(addr, len, &mb, &mo, gpu, &blen, why)) return 0;
     if (memo) {
         const pc_ent *c = pc_get(addr, len);
         if (c && c->buf == (__bridge id<MTLBuffer>)mb) { memmove(&g_ibm[1], &g_ibm[0], (IBM_N - 1) * sizeof g_ibm[0]); g_ibm[0].gen = gen; g_ibm[0].pc = *c; }
@@ -250,8 +250,8 @@ static __attribute__((noinline)) int ib_gpu_addr_miss(uint64_t addr, uint64_t le
     return 1;
 }
 // an index buffer's GPU address and the bytes its buffer holds from there (mtl_gpu_addr_len)
-static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
-    if (__builtin_expect(pc_tp() != g_pc_rep_tp, 0)) return ib_gpu_addr_miss(addr, len, 0, 0, gpu, rem);
+static inline __attribute__((always_inline)) int ib_gpu_addr_why(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem, const char *why) {
+    if (__builtin_expect(pc_tp() != g_pc_rep_tp, 0)) return ib_gpu_addr_miss(addr, len, 0, 0, gpu, rem, why);
     uint64_t gen = pool_gen_cur();
     for (int i = 0; i < IBM_N; i++) {
         if (g_ibm[i].gen != gen || !pc_ent_holds(&g_ibm[i].pc, addr, len)) continue;
@@ -259,7 +259,10 @@ static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint
         if (i > 0) { __typeof__(g_ibm[0]) t = g_ibm[i]; memmove(&g_ibm[1], &g_ibm[0], (size_t)i * sizeof g_ibm[0]); g_ibm[0] = t; }
         return 1;
     }
-    return ib_gpu_addr_miss(addr, len, gen, 1, gpu, rem);
+    return ib_gpu_addr_miss(addr, len, gen, 1, gpu, rem, why);
+}
+static inline __attribute__((always_inline)) int ib_gpu_addr(uint64_t addr, uint64_t len, uint64_t *gpu, uint64_t *rem) {
+    return ib_gpu_addr_why(addr, len, gpu, rem, NULL);
 }
 // a vertex stream's GPU address through g_vbm / g_vbp before a lookup; 0 when the address is in no pool. rng: on the replay thread, with the table cache on;
 // st: bind_vbufs, which counts its lookups
@@ -389,22 +392,42 @@ static void order_note(NvProg *pr) {
         }
     }
 }
-// Metal has no barrier from the fragment stage back to the vertex stage inside a pass: an in-pass barrier only serves earlier draws that read memory in their vertex stage alone,
-// or a barrier that orders only primitives; otherwise the pass ends first.
-static void order_draw(NvProg *pr, int merged) {   // merged: readable-tile, slice-merged or deferred pass
-    int w = g_enc && g_pass_order ? prog_swrites(pr) : 0;
+// A draw that writes:
+// 1. After an ordering barrier in a pass whose earlier draws did not write (g_pass_order): when those draws read memory only in their vertex stage, or the barrier orders only primitives
+//    (whose fragments NVN leaves unordered too), an in-pass barrier from the vertex stage to the writing stages keeps the pass; otherwise, or in a slice-merged, task/mesh or deferred pass,
+//    the pass ends first (Metal has no barrier from the fragment stage back to the vertex stage inside a pass, and MTLStageVertex does not order task/mesh stages).
+// 2. With no game barrier, after earlier draws of the pass since its last vertex-stage barrier (g_pass_vdraws): on NVIDIA GPUs a draw's vertex work runs after earlier draws' vertex fetch,
+//    whereas inside a Metal render pass vertex stages overlap. An in-pass vertex-to-vertex barrier before a vertex-stage write keeps that order (or ends the pass for task/mesh or slice-merge).
+static void order_draw(NvProg *pr, int merged) {   // merged: slice-merged, task/mesh or deferred pass
+    int w = g_enc ? prog_swrites(pr) : 0;
     if (!w) return;
-    if (!(w & 4) && !((g_pass_order & 2) && g_pass_late_res) && !merged) {
-        [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:(w & 1 ? MTLStageVertex : 0) | (w & 2 ? MTLStageFragment : 0) visibilityOptions:resource_vis()];
-        g_pass_order = 0; g_order_vbar++;
+    if (g_pass_order) {
+        if (!(w & 4) && !((g_pass_order & 2) && g_pass_late_res) && !merged && !(g_pass_vdraws & 2)) {
+            [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:(w & 1 ? MTLStageVertex : 0) | (w & 2 ? MTLStageFragment : 0) visibilityOptions:resource_vis()];
+            g_pass_order = 0; if (w & 1) g_pass_vdraws = 0; g_order_vbar++;
+            static int once;
+            if (!once++) MLOG("a shader write after a game barrier in a draw pass: a barrier from the vertex stage in the pass (first case pass %llu)", g_stat_pass);
+            PD("M %llu a shader write after an ordering barrier; barrier from the vertex stage in the pass", g_stat_pass);
+            return;
+        }
         static int once;
-        if (!once++) MLOG("a shader write after a game barrier in a draw pass: a barrier from the vertex stage in the pass (first case pass %llu)", g_stat_pass);
-        PD("M %llu a shader write after an ordering barrier; barrier from the vertex stage in the pass", g_stat_pass);
+        if (!once++) MLOG("a draw with shader writes after a game barrier in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
+        PD("M %llu a draw with shader writes after an ordering barrier; split here", g_stat_pass);
+        rp_end();
+        return;
+    }
+    if (!(g_pass_vdraws && (w & 1))) return;
+    if (!(w & 4) && !merged && !(g_pass_vdraws & 2)) {
+        [g_enc barrierAfterEncoderStages:MTLStageVertex beforeEncoderStages:MTLStageVertex visibilityOptions:resource_vis()];
+        g_pass_vdraws = 0; g_order_vbar++;
+        static int once;
+        if (!once++) MLOG("a vertex-stage shader write after other draws in a draw pass: a barrier from their vertex stage before it (first case pass %llu)", g_stat_pass);
+        PD("M %llu a vertex-stage write after draws of the pass: barrier from the vertex stage before it", g_stat_pass);
         return;
     }
     static int once;
-    if (!once++) MLOG("a draw with shader writes after a game barrier in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
-    PD("M %llu a draw with shader writes after an ordering barrier; split here", g_stat_pass);
+    if (!once++) MLOG("a vertex-stage shader write after other draws in a draw pass: the pass ends before it (first case pass %llu)", g_stat_pass);
+    PD("M %llu a vertex-stage write after draws of the pass; split here", g_stat_pass);
     rp_end();
 }
 static void swrite_note(NvProg *pr) {
