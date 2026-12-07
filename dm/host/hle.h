@@ -74,6 +74,7 @@ void dm_movie_stopped(const void *dec);
 void dm_audio_suspend(int on);
 void dm_audio_pause(int on);
 void dm_audren_pause(int on);
+const char *dm_system_dir(char *buf, size_t n) __attribute__((warn_unused_result));   // hle_fs.c: $DM_SYSTEM_DIR, default $DM_ROOT/run/platform/system; buf is fallback scratch only, use the return value
 // nn::audio::AudioOutBuffer in the SDK's layout (docs/reference/audio.md).
 typedef struct { void *next; void *ptr; uint64_t cap, size, offset; } aout_buf;   // next, data, buffer_size, data_size, data_offset
 _Static_assert(sizeof(aout_buf) == 40 && offsetof(aout_buf, ptr) == 0x08 && offsetof(aout_buf, cap) == 0x10 && offsetof(aout_buf, size) == 0x18 && offsetof(aout_buf, offset) == 0x20,
