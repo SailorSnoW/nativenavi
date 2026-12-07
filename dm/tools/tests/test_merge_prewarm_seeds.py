@@ -104,6 +104,29 @@ class Merge(unittest.TestCase):
         self.assertIn('2 added, 1 duplicate', self.merge(upstream, '--apply').stdout)
         self.assertEqual(self.manifest.read_text().splitlines()[-2:], [f'R\t{key(VERTEX, PIXEL)}', f'M\t{TASK}\t{key(MESH, vs_stage=4)}'])
 
+    def test_rejects_nonzero_padding_and_deduplicates_dirty_blend_pad(self):
+        def mutate(hex_key, offset, data):
+            raw = bytearray.fromhex(hex_key)
+            raw[offset:offset + len(data)] = data
+            return raw.hex()
+
+        clean_r = key(VERTEX, PIXEL, cfmt0=80)
+        clean_r = mutate(clean_r, 148, (1).to_bytes(4, 'little'))
+        clean_r = mutate(clean_r, 160, (0x0000000486021828).to_bytes(8, 'little'))
+        dirty_blend_r = mutate(clean_r, 160, (0x48d2800486021828).to_bytes(8, 'little'))
+        bad_pad_r = mutate(clean_r, 510, b'\x01')
+        bad_gap_r = mutate(clean_r, 86, b'\x01')
+        bad_pad_m = mutate(key(MESH, vs_stage=4, cfmt0=80), 510, b'\x01')
+        user = self.recorded('pso_user.tsv', f'R\t{clean_r}', f'R\t{dirty_blend_r}', f'R\t{bad_pad_r}', f'R\t{bad_gap_r}', f'M\t{TASK}\t{bad_pad_m}')
+        out = self.merge(user, '--apply').stdout
+        self.assertIn('1 added, 1 duplicate, 3 invalid pipeline', out)
+        text = self.manifest.read_text()
+        self.assertIn(f'R\t{clean_r}\n', text)
+        self.assertNotIn(dirty_blend_r, text)
+        self.assertNotIn(bad_pad_r, text)
+        self.assertNotIn(bad_gap_r, text)
+        self.assertNotIn(bad_pad_m, text)
+
     def test_a_list_it_cannot_read(self):
         r = self.merge(self.root / 'missing.tsv', '--apply', check=False)
         self.assertEqual(r.returncode, 1)

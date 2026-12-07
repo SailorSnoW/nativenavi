@@ -213,7 +213,7 @@ static inline void state_bind_program(const void *a) {
 static inline void state_bind_state(const void *a) {
     const p_bind_state *b = a;
     switch (b->kind) {
-        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
+        case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); bs.pad = 0; if (memcmp(&S.blend[bs.target], &bs, sizeof bs)) { S.blend[bs.target] = bs; PSO_DIRTY(); } break; }   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
         case 1: if (memcmp(&S.color, b->bytes, sizeof S.color)) { memcpy(&S.color, b->bytes, sizeof S.color); PSO_DIRTY(); } break;   // NOLINT(bugprone-suspicious-memory-comparison): the record's bytes, padding too; a padding difference only marks the state dirty
         case 2: if (memcmp(&S.chmask, b->bytes, sizeof S.chmask)) { memcpy(&S.chmask, b->bytes, sizeof S.chmask); PSO_DIRTY(); } break;
         case 3: if (memcmp(&S.ms, b->bytes, sizeof S.ms)) { memcpy(&S.ms, b->bytes, sizeof S.ms); PSO_DIRTY(); } break;
