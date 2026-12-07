@@ -24,6 +24,7 @@ def _lz4_block(data, size):
 
 
 class Error(Exception): pass
+class MissingDependency(Error): pass
 
 
 SUPER = struct.Struct('<4sHHQQ32sQQII16s32s')
@@ -204,7 +205,7 @@ class Nup:
                 try:
                     data = _lz4_block(data, raw_size)
                 except ImportError as e:
-                    raise Error('reading LZ4B NUP files needs the lz4 module: pip install lz4') from e
+                    raise MissingDependency('reading LZ4B NUP files needs the lz4 module: pip install lz4') from e
                 except ValueError as e:
                     raise Error(f'{where}: LZ4B block {block}: {e}') from e
             yield data
@@ -262,6 +263,7 @@ def verify(n, say=print):
     sink, bad = Sink(), 0
     for i in range(len(n.files)):
         try: n.copy(i, sink)
+        except MissingDependency: raise
         except Error as e: say(f'[RED] {e}'); bad += 1
         if (i + 1) % 50000 == 0: say(f'  {i + 1:,} of {len(n.files):,} files checked, {bad} damaged')
     return bad

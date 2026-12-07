@@ -387,7 +387,15 @@ class Store(_Files):
                 yield
                 return
             was, was_resets = self.full, self.resets
-            self.db.execute('BEGIN IMMEDIATE')
+            try: self.db.execute('BEGIN IMMEDIATE')
+            except sqlite3.OperationalError as e:
+                self._unwritable(e)
+                yield
+                return
+            except sqlite3.DatabaseError as e:
+                if not self._damage(e): raise
+                yield
+                return
             self.outer = True
             try: yield
             except BaseException:

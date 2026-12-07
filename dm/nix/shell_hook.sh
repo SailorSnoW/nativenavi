@@ -34,8 +34,8 @@ else
       _nx_red "no Xcode is selected ($(xcode-select -p 2>/dev/null || echo none)): install Xcode $_nx_want and select it (sudo xcode-select -s /Applications/Xcode.app)"
     else
       [ "$_nx_xcode" = "Xcode $_nx_want" ] || _nx_red "$_nx_xcode is selected; NativeNavi builds with Xcode $_nx_want"
-      # own_compilers.py reports nothing when the compiler is missing
-      if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+      # own_compilers.py reports nothing when the compiler is missing; retry once with --kill-cache for a poisoned $TMPDIR/xcrun_db
+      if ! xcrun -sdk macosx metal --version >/dev/null 2>&1 && ! xcrun --kill-cache -sdk macosx metal --version >/dev/null 2>&1; then
         _nx_red "the selected Xcode has no Metal toolchain: xcodebuild -downloadComponent MetalToolchain"
       elif ! _nx_msg=$(python3 "$_nx_root/dm/gfx/tools/own_compilers.py" --check-metal 2>&1); then
         printf '%s\n' "$_nx_msg" >&2
