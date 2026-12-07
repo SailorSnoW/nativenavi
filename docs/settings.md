@@ -303,6 +303,7 @@ A line like `DM_PRESENT_SNAP=1` in the app's `env.txt` (`~/Library/Application S
 | Game language | `DM_LANG` | a language code, such as `ja` |
 | Display mode | `DM_FULLSCREEN` | `1` fullscreen, `0` a window |
 | Pause when the game window loses focus | `DM_PAUSE_ON_FOCUS_LOSS` | `1` on, `0` off |
+| Screen | `DM_SCREEN` | the screen the window opens and goes fullscreen on: its display ID (`NSScreenNumber`), `#<n>` for its 0-based index in macOS's screen list (`#0` the main one), or a part of its name, any case (`DELL`); unset, macOS places it |
 | Discord status | `DM_DISCORD` | `1`, `0` |
 | Speedrun timer | `DM_SPEEDRUN` | `1`, `0` |
 | Hide during gameplay | `DM_SPEEDRUN_HIDE` | `1`, `0` |

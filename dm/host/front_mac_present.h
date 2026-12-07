@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -72,4 +73,67 @@ enum { FRONT_MAC_WINDOW_RUNNING, FRONT_MAC_WINDOW_MINIMIZED, FRONT_MAC_WINDOW_PA
 static inline int front_mac_window_hold(int pause_unfocused, int key, int minimized) {
     if (pause_unfocused && (minimized || !key)) return FRONT_MAC_WINDOW_PAUSED;
     return minimized ? FRONT_MAC_WINDOW_MINIMIZED : FRONT_MAC_WINDOW_RUNNING;
+}
+
+// Startup screen selection (DM_SCREEN, front_mac.m):
+// - All-ASCII digits: CGDirectDisplayID (NSScreenNumber, compatible with external front ends); no fallback to name matching.
+// - "#<digits>": 0-based index into NSScreen.screens; no fallback to name matching.
+// - Anything else (non-empty): first screen whose localizedName contains the string (ASCII case-insensitive substring match).
+// Returns the matched index in screens[0..count-1], or -1 when unset, malformed, or unmatched.
+typedef struct {
+    uint32_t display_id;
+    const char *name;
+} front_mac_screen_info;
+
+// Returns 1 on a valid ASCII uint32_t, -1 on all-ASCII-digits overflow, 0 otherwise.
+static inline int front_mac_parse_u32_ascii(const char *s, uint32_t *out) {
+    if (!s || !*s) return 0;
+    uint64_t v = 0;
+    int overflow = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        if (!overflow) {
+            v = v * 10 + (uint64_t)(*p - '0');
+            if (v > UINT32_MAX) overflow = 1;
+        }
+    }
+    if (overflow) return -1;
+    *out = (uint32_t)v;
+    return 1;
+}
+
+static inline int front_mac_ascii_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const unsigned char *h = (const unsigned char *)hay; *h; h++) {
+        size_t j = 0;
+        while (j < nlen && h[j]) {
+            unsigned char a = h[j], b = (unsigned char)needle[j];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+            if (a != b) break;
+            j++;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static inline int front_mac_pick_screen(const char *env, const front_mac_screen_info *screens, int count) {
+    if (!env || !*env || !screens || count <= 0) return -1;
+    uint32_t val = 0;
+    int num = front_mac_parse_u32_ascii(env, &val);
+    if (num != 0) {
+        if (num < 0 || val == 0) return -1;   // overflow or kCGNullDirectDisplay
+        for (int i = 0; i < count; i++)
+            if (screens[i].display_id == val) return i;
+        return -1;
+    }
+    if (env[0] == '#') {
+        int idx_num = front_mac_parse_u32_ascii(env + 1, &val);
+        if (idx_num != 0) return idx_num > 0 && val < (uint32_t)count ? (int)val : -1;
+    }
+    for (int i = 0; i < count; i++)
+        if (front_mac_ascii_contains_ci(screens[i].name, env)) return i;
+    return -1;
 }

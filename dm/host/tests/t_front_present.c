@@ -74,6 +74,46 @@ int main(void) {
     CHECK(front_mac_window_hold(0, 0, 1) == FRONT_MAC_WINDOW_MINIMIZED, "disabling focus pause still holds a minimized window");
     CHECK(front_mac_window_hold(1, 0, 1) == FRONT_MAC_WINDOW_PAUSED, "enabling focus pause also stops the minimized audio sink");
 
+    // DM_SCREEN selection: all-ASCII digits = CGDirectDisplayID (NSScreenNumber), #<n> = 0-based index, else case-insensitive substring
+    const front_mac_screen_info screens[] = {
+        {1u, "Built-in Retina Display"},
+        {3u, "DELL S2725QC"},
+        {69734662u, "Studio Display #3"},
+        {0u, NULL},
+    };
+    const int nscreens = (int)(sizeof screens / sizeof screens[0]);
+    CHECK(front_mac_pick_screen(NULL, screens, nscreens) == -1, "DM_SCREEN unset -> none");
+    CHECK(front_mac_pick_screen("", screens, nscreens) == -1, "DM_SCREEN empty -> none");
+    CHECK(front_mac_pick_screen("1", screens, 0) == -1, "empty screen list -> none");
+    CHECK(front_mac_pick_screen("1", NULL, nscreens) == -1, "NULL screen list -> none");
+
+    CHECK(front_mac_pick_screen("1", screens, nscreens) == 0, "DM_SCREEN=1 -> display_id 1 (index 0)");
+    CHECK(front_mac_pick_screen("3", screens, nscreens) == 1, "DM_SCREEN=3 -> display_id 3 (index 1)");
+    CHECK(front_mac_pick_screen("69734662", screens, nscreens) == 2, "DM_SCREEN=69734662 -> large display_id (index 2)");
+    CHECK(front_mac_pick_screen("0", screens, nscreens) == -1, "DM_SCREEN=0 (kCGNullDirectDisplay) -> none");
+    CHECK(front_mac_pick_screen("2", screens, nscreens) == -1, "unmatched display ID does not fall through to S2725QC");
+    CHECK(front_mac_pick_screen("27", screens, nscreens) == -1, "all-digit string does not fall through to substring match");
+    CHECK(front_mac_pick_screen("4294967297", screens, nscreens) == -1, "uint32 overflow does not wrap to display_id 1");
+    CHECK(front_mac_pick_screen("99999999999999999999999999", screens, nscreens) == -1, "huge digit string -> none");
+
+    CHECK(front_mac_pick_screen("#0", screens, nscreens) == 0, "DM_SCREEN=#0 -> index 0");
+    CHECK(front_mac_pick_screen("#1", screens, nscreens) == 1, "DM_SCREEN=#1 -> index 1");
+    CHECK(front_mac_pick_screen("#3", screens, nscreens) == 3, "DM_SCREEN=#3 -> index 3 (even with NULL name)");
+    CHECK(front_mac_pick_screen("#4", screens, nscreens) == -1, "DM_SCREEN=#4 out of range -> none");
+    CHECK(front_mac_pick_screen("#3", screens, 3) == -1, "out-of-range #<n> does not fall through to 'Studio Display #3'");
+    CHECK(front_mac_pick_screen("#4294967296", screens, nscreens) == -1, "overflowed #<n> -> none");
+
+    CHECK(front_mac_pick_screen("dell", screens, nscreens) == 1, "DM_SCREEN=dell -> DELL S2725QC");
+    CHECK(front_mac_pick_screen("BUILT-IN", screens, nscreens) == 0, "DM_SCREEN=BUILT-IN -> Built-in Retina Display");
+    CHECK(front_mac_pick_screen("s2725qc", screens, nscreens) == 1, "DM_SCREEN=s2725qc -> DELL S2725QC");
+    CHECK(front_mac_pick_screen("display", screens, nscreens) == 0, "first matching screen wins");
+    CHECK(front_mac_pick_screen("Studio", screens, nscreens) == 2, "DM_SCREEN=Studio -> Studio Display #3");
+    CHECK(front_mac_pick_screen("nonexistent", screens, nscreens) == -1, "unmatched name -> none");
+    CHECK(front_mac_pick_screen("#", screens, nscreens) == 2, "bare '#' treated as name substring");
+    CHECK(front_mac_pick_screen("#foo", screens, nscreens) == -1, "non-digit '#foo' treated as name substring");
+    CHECK(front_mac_pick_screen("\xff\xfe", screens, nscreens) == -1, "invalid UTF-8 -> none without crash");
+    CHECK(front_mac_pick_screen("\xd9\xa1", screens, nscreens) == -1, "non-ASCII Unicode digit is not treated as index 0");
+
     printf("front present policy: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
