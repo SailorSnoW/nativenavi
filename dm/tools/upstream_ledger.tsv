@@ -1420,7 +1420,7 @@ fd4d438acbc2	2026-12-05	skip	-	opengl: honor shader clip-distance enables	OpenGL
 7c00eae1f801	2026-12-06	deferred	-	games/ocarina: keep Vert+ per view with LRU and shade menus to edges (PR #3769)	OoT Vert+ LRU and menu shading (PR #3769); builds on deferred DM_SCREEN_ASPECT / shape_anchor.c series
 82bf71f7a29f	2026-12-06	skip	-	nvn/shaders: fix bindless family flicker and optimize tessellation, sparse storage, and mid-pass copies	Witcher 3 bindless/tessellation/sparse storage/mid-pass copies; OoT has no sparse pools or tessellation
 83ab6824c23d	2026-12-06	skip	-	gfx/tests: compare uniform uploads with their staging bytes	t_draw_upload.m absent in this fork
-8526ddfc97e6	2026-12-06	deferred	-	ci/lint-c: shrink resolved nvn_mtl memory-comparison baseline	upstream lint_c_baseline.tsv shrink for nvn_mtl; fork's lint_c_baseline.tsv differs
+8526ddfc97e6	2026-12-06	ported	9cc00812	ci/lint-c: shrink resolved nvn_mtl memory-comparison baseline	shrank 3 resolved bugprone-suspicious-memory-comparison entries in nvn_prewarm/nvn_pso/nvn_scan (93 -> 90)
 8c7df14ba93c	2026-12-06	partial	d050f8e4	tools: recover from poisoned xcrun_db Metal toolchain cache	recover from poisoned xcrun_db Metal toolchain cache
 9502719d5224	2026-12-06	skip	-	nvn/present: re-arm GPU clock sustain on next won probe after a lapse (PR #3754)	nvn_gpu_keep.h (GPU clock keeper) is absent in this fork
 987972fea454	2026-12-06	skip	-	game: default Darkest Dungeon II to 60 fps	another game's profile; no host, graphics or tool file this tree keeps
