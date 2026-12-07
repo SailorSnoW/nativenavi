@@ -30,6 +30,21 @@ static inline int fb_shape(const fb_cache_t *e, const fb_shape_t *k) {
     return e->snap && e->snap.pixelFormat == k->pf && e->snap.textureType == k->type && e->snap.width == k->w && e->snap.height == k->h && e->snap.arrayLength == k->arr && e->snap.mipmapLevelCount == k->nl;
 }
 static inline int fb_live(const fb_cache_t *e) { return e->ser && e->bar == g_fb_bar && e->sub == g_sub_serial; }
+static fb_cache_t *fb_snap_live(uint64_t ser, int lv, int sl, const fb_shape_t *k) {
+    for (int i = 0; i < 8; i++) {
+        fb_cache_t *e = &g_fbc[i];
+        if (e->snap && e->ser == ser && e->lv == lv && e->sl == sl && fb_live(e) && fb_shape(e, k)) {
+            e->use = ++g_fbc_use; e->draw = g_draw_seq; return e;
+        }
+    }
+    return NULL;
+}
+static uint64_t g_fb_dsplit_ser, g_fb_dsplit_bar, g_fb_dsplit_sub;   // last (depth serial, barrier, submission) where fb_depth_rule ended a pass for a read-only draw
+static void fb_snap_invalidate(uint64_t ser) {
+    if (!ser) return;
+    for (int i = 0; i < 8; i++) if (g_fbc[i].ser == ser) g_fbc[i].bar = ~0ull;
+    if (g_fb_dsplit_ser == ser) g_fb_dsplit_ser = 0;
+}
 // Callers copy after rp_flush: a waiting clear becomes the load action of the pass this draw opens, and a copy before it would miss the clear.
 // An entry handed to the current draw is never taken for another key of that draw: its snapshot is bound already.
 static fb_cache_t *fb_snap_shape(uint64_t ser, int lv, int sl, const fb_shape_t *k, int force, int *fresh) {
@@ -358,9 +373,11 @@ static int fb_depth_on(void) {
     }
     return g_fb_depth_m;
 }
-// 0 when that cannot be (not a single-level 2D view of it)
-static int fb_depth_snap(NvShader *fs, const nvn_rbind *b, int tid, uint64_t ser) {
+// 0 when that cannot be (not a single-level 2D view of it).
+// reuse_only: only reuse a snapshot already live in g_fbc since the last cache-invalidating barrier (never allocate, evict, copy or end the pass).
+static int fb_depth_snap(NvShader *fs, const nvn_rbind *b, int tid, uint64_t ser, int reuse_only) {
     if (g_fb_n >= 4 || b->dtt != MTLTextureType2D) return 0;
+    if (reuse_only && (g_fb_mode != 1 || R.clear_d || R.clear_s || g_nlc)) return 0;
     uint64_t dser; int lv, sl; rt_sub(&R.rt, 8, &dser, &lv, &sl);
     os_unfair_lock_lock(&g_rmu);
     void *tv = NULL; tex_fast_rid(tid, &tv);
@@ -370,12 +387,19 @@ static int fb_depth_snap(NvShader *fs, const nvn_rbind *b, int tid, uint64_t ser
     for (int q = 0; q < g_fb_n; q++) if (g_fb_src[q] == t) return 1;
     id<MTLTexture> base = t.parentTexture ? t.parentTexture : t; NSUInteger tl = t.parentTexture ? t.parentRelativeLevel : 0, ts = t.parentTexture ? t.parentRelativeSlice : 0;
     if (base.parentTexture || tl != (NSUInteger)lv || ts != (NSUInteger)sl) return 0;
-    NSUInteger w = MAX(base.width >> lv, 1ul), h = MAX(base.height >> lv, 1ul); int fresh;
-    fb_cache_t *e = fb_snap(ser, lv, sl, base.pixelFormat, w, h, g_fb_mode == 2, &fresh); if (!e) return 0;
+    NSUInteger w = MAX(base.width >> lv, 1ul), h = MAX(base.height >> lv, 1ul); int fresh = 0;
+    fb_cache_t *e;
+    if (reuse_only) {
+        fb_shape_t k = {base.pixelFormat, MTLTextureType2D, w, h, 1, 1};
+        e = fb_snap_live(ser, lv, sl, &k);
+    } else {
+        e = fb_snap(ser, lv, sl, base.pixelFormat, w, h, g_fb_mode == 2, &fresh);
+    }
+    if (!e) return 0;
     MTLTextureSwizzleChannels sw = t.swizzle;
     int same = t.pixelFormat == e->snap.pixelFormat && sw.red == MTLTextureSwizzleRed && sw.green == MTLTextureSwizzleGreen && sw.blue == MTLTextureSwizzleBlue && sw.alpha == MTLTextureSwizzleAlpha;
     id<MTLTexture> use = same ? e->snap : [e->snap newTextureViewWithPixelFormat:t.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1) swizzle:sw];
-    if (!use) { e->ser = 0; RED_ONCE(163, "same-pass depth sampling: cannot create the snapshot view (format %lu); left as is", (unsigned long)t.pixelFormat); return 0; }
+    if (!use) { if (!reuse_only) e->ser = 0; RED_ONCE(163, "same-pass depth sampling: cannot create the snapshot view (format %lu); left as is", (unsigned long)t.pixelFormat); return 0; }
     if (fresh) {
         if (g_enc) g_fb_split++;
         rp_flush();   // lands a waiting clear too
@@ -416,12 +440,25 @@ static void fb_depth_rule(__unsafe_unretained NvShader *fs, uint32_t dsw) {
     }
     fs->fbd_dser = 0;
     if (!fb_depth_on()) { g_fb_dread |= FB_DS_BOTH; return; }
-    for (int q = 0; q < ns; q++) {
-        if (!(slot_planes[q] & dsw) || !fb_depth_snap(fs, &fs->rf.b[slot[q]], stid[q], dser)) direct |= slot_planes[q];
-    }
+    // Resolve a clear before sampling its plane, including a clear that has not reached an encoder yet.
     uint32_t earlier = g_enc ? g_fb_dwrote : (R.clear_d ? FB_DS_DEPTH : 0) | (R.clear_s ? FB_DS_STENCIL : 0);
+    int repeat_split = g_fb_mode == 1 && g_fb_dsplit_ser == dser && g_fb_dsplit_bar == g_fb_bar && g_fb_dsplit_sub == g_sub_serial;
+    for (int q = 0; q < ns; q++) {
+        if (slot_planes[q] & dsw) {
+            if (!fb_depth_snap(fs, &fs->rf.b[slot[q]], stid[q], dser, 0)) direct |= slot_planes[q];
+        } else if (g_enc && (slot_planes[q] & earlier) && !(direct & slot_planes[q]) &&
+                   (fb_depth_snap(fs, &fs->rf.b[slot[q]], stid[q], dser, 1) ||
+                    (repeat_split && fb_depth_snap(fs, &fs->rf.b[slot[q]], stid[q], dser, 0)))) {
+            // Either reuse an already-live snapshot (0 splits, 0 copies), or—on a repeated read-after-write split at the same
+            // cache-invalidating barrier—promote to a live snapshot once so interleaved depth writers and readers stop ping-ponging.
+        } else {
+            direct |= slot_planes[q];
+        }
+    }
+    earlier = g_enc ? g_fb_dwrote : (R.clear_d ? FB_DS_DEPTH : 0) | (R.clear_s ? FB_DS_STENCIL : 0);
     if (direct & earlier & ~dsw) {
         g_fb_split++; g_fb_dsplit++; rp_flush(); fb_pass_sync();
+        g_fb_dsplit_ser = dser; g_fb_dsplit_bar = g_fb_bar; g_fb_dsplit_sub = g_sub_serial;
         if (g_fb_dsplit == 1 || g_fb_dsplit == 1000 || g_fb_dsplit % 100000 == 0)
             MLOG("same-pass depth sampling: pass end #%llu, shader %s samples the depth/stencil plane of ser=%llu written earlier (frame %llu pass %llu)", (unsigned long long)g_fb_dsplit,
                  fs->key, (unsigned long long)dser, (unsigned long long)atomic_load(&g_cur_frame), g_stat_pass);
